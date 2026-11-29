@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <string>
@@ -2322,6 +2323,98 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 	std::memcpy(destination, reinterpret_cast<const void*>(vaddr), size);
 }
 
+std::atomic<uint64_t> BufferCache::s_g5_obtain_calls {0};
+std::atomic<uint64_t> BufferCache::s_g5_memo_hits {0};
+std::atomic<uint64_t> BufferCache::s_g5_memo_hits_plain {0};
+std::atomic<uint64_t> BufferCache::s_g5_memo_hits_texel {0};
+std::atomic<uint64_t> BufferCache::s_g5_stale_hits {0};
+std::atomic<uint64_t> BufferCache::s_g5_stale_hits_plain {0};
+std::atomic<uint64_t> BufferCache::s_g5_stale_hits_texel {0};
+std::atomic<uint64_t> BufferCache::s_g5_gen_advanced_hits {0};
+std::atomic<uint64_t> BufferCache::s_g5_memo_stores {0};
+
+void BufferCache::G5NoteObtainCall() {
+	// Summary every 65,536 ObtainBuffer calls, from ObtainBuffer itself: the instrument-alive
+	// proof. A session log with no NHL27G5 summary line means the counter is dead.
+	const uint64_t calls = s_g5_obtain_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+	if ((calls & 0xFFFF) != 0) {
+		return;
+	}
+	std::printf("NHL27G5: summary obtain_calls=%llu memo_hits=%llu memo_hits_plain=%llu "
+	            "memo_hits_texel=%llu stale_hits=%llu stale_hits_plain=%llu "
+	            "stale_hits_texel=%llu gen_advanced_hits=%llu memo_stores=%llu\n",
+	            static_cast<unsigned long long>(calls),
+	            static_cast<unsigned long long>(s_g5_memo_hits.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(
+	                s_g5_memo_hits_plain.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(
+	                s_g5_memo_hits_texel.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(s_g5_stale_hits.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(
+	                s_g5_stale_hits_plain.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(
+	                s_g5_stale_hits_texel.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(
+	                s_g5_gen_advanced_hits.load(std::memory_order_relaxed)),
+	            static_cast<unsigned long long>(s_g5_memo_stores.load(std::memory_order_relaxed)));
+	std::fflush(stdout);
+}
+
+void BufferCache::G5NoteFirstSeen(uint64_t vaddr, uint64_t size, bool texel, uint64_t memo_gen,
+                                  uint64_t cur_gen) {
+	// The bit gates the first-seen printf only; the totals in G5NoteHit are ungated, so a
+	// bit-off run still shows the summary (wiring control) with first-seen lines absent.
+	if (!Common::Experiments::Enabled(Common::Experiments::G5BufferMemo)) {
+		return;
+	}
+	static std::mutex            mutex;
+	static std::set<uint64_t>    seen;
+	static std::atomic<uint64_t> count {0};
+	bool                         first = false;
+	{
+		std::scoped_lock lock {mutex};
+		if (count.load(std::memory_order_relaxed) < 16 && seen.insert(vaddr).second) {
+			count.fetch_add(1, std::memory_order_relaxed);
+			first = true;
+		}
+	}
+	if (!first) {
+		return;
+	}
+	std::printf("NHL27G5: first-seen cause=stale_hit texel=%d vaddr=0x%llx size=0x%llx "
+	            "memo_gen=%llu cur_gen=%llu gpu_modified=1\n",
+	            texel ? 1 : 0, static_cast<unsigned long long>(vaddr),
+	            static_cast<unsigned long long>(size),
+	            static_cast<unsigned long long>(memo_gen),
+	            static_cast<unsigned long long>(cur_gen));
+	std::fflush(stdout);
+}
+
+void BufferCache::G5NoteHit(uint64_t vaddr, uint64_t size, bool texel, uint64_t memo_gen,
+                            uint64_t cur_gen, bool gpu_modified) {
+	// Count the hit and its sub-causes. Every hit ends in exactly one sub-total of each
+	// partition: plain/texel, stale/clean, gen-advanced/gen-same. `gpu_modified` and the
+	// generations are the hit-time observations; the hit itself is returned unchanged.
+	s_g5_memo_hits.fetch_add(1, std::memory_order_relaxed);
+	if (texel) {
+		s_g5_memo_hits_texel.fetch_add(1, std::memory_order_relaxed);
+	} else {
+		s_g5_memo_hits_plain.fetch_add(1, std::memory_order_relaxed);
+	}
+	if (gpu_modified) {
+		s_g5_stale_hits.fetch_add(1, std::memory_order_relaxed);
+		if (texel) {
+			s_g5_stale_hits_texel.fetch_add(1, std::memory_order_relaxed);
+		} else {
+			s_g5_stale_hits_plain.fetch_add(1, std::memory_order_relaxed);
+		}
+		G5NoteFirstSeen(vaddr, size, texel, memo_gen, cur_gen);
+	}
+	if (cur_gen != memo_gen) {
+		s_g5_gen_advanced_hits.fetch_add(1, std::memory_order_relaxed);
+	}
+}
+
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t size,
                                                        bool is_written, bool is_texel_buffer,
                                                        BufferId id) {
@@ -2329,6 +2422,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	if (command.IsInvalid() || !GuestRange {vaddr, size}.Valid()) {
 		EXIT("BufferCache: buffer request requires a recording command buffer\n");
 	}
+
+	G5NoteObtainCall();
 
 	FrameBreakdown::BdaBatchNoteUsed(vaddr, size);
 	// NHL27BUFFERS2: counted only inside the RebindBuffers lookup scope.
@@ -2371,6 +2466,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		if (memo->vaddr == vaddr && memo->size == size && memo->texel == texel_read &&
 		    memo->buffer_epoch == m_buffer_set_epoch &&
 		    (memo->cpu_epoch == cpu_epoch || !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
+			G5NoteHit(vaddr, size, texel_read, memo->write_generation, m_gpu_write_generation,
+			    IsRegionGpuModified(vaddr, size));
 			memo->cpu_epoch = cpu_epoch;
 			if (texel_read) memo->image_version = image_version;
 			auto& buffer = m_slot_buffers[memo->id];
@@ -2439,7 +2536,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		         .offset       = buffer.Offset(vaddr),
 		         .id           = id,
 		         .texel        = texel_read,
-		         .image_version = image_version};
+		         .image_version = image_version,
+		         .write_generation = m_gpu_write_generation};
+		s_g5_memo_stores.fetch_add(1, std::memory_order_relaxed);
 	}
 	if (is_written || is_texel_buffer) {
 		DropGpuFills(vaddr, size);

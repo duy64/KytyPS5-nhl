@@ -121,4 +121,37 @@ inline void ForceChecks() {
 
 } // namespace Libs::Graphics::PageWriteSeq
 
+// G5 fix, form C: per guest page (4 KiB), the sequence of the last guest-landing write
+// the command processor noted for an operation (DMA, labels, clocks into guest memory).
+// Unlike PageWriteSeq, this records ONLY writes that put new data into guest RAM. GPU
+// writes to host buffers, downloads/merges, and host writebacks never raise it, so the
+// buffer-read memo stays valid across them. Page table only: DMA/label writes are small
+// and precise, and a 1 MiB chunk table would reintroduce coarse over-invalidation.
+// No ~0 hazard: NoteGuestWrite always takes a real operation sequence, never
+// CurrentOperation().
+namespace Libs::Graphics::GuestWriteSeq {
+
+inline PageWriteSeq::Detail::Table<PageWriteSeq::Detail::PageBits> g_pages;
+
+// Records that operation `sequence` wrote guest-landing data to [vaddr, vaddr + size).
+inline void Raise(uint64_t vaddr, uint64_t size, uint64_t sequence) {
+	if (size == 0 || vaddr >= (uint64_t {1} << PageWriteSeq::Detail::AddressBits)) {
+		return;
+	}
+	const uint64_t end = vaddr + size - 1;
+	g_pages.Raise(vaddr >> PageWriteSeq::Detail::PageBits, end >> PageWriteSeq::Detail::PageBits,
+	              sequence);
+}
+
+// The last guest-landing write recorded for any page of [vaddr, vaddr + size).
+[[nodiscard]] inline uint64_t Last(uint64_t vaddr, uint64_t size) {
+	if (size == 0 || vaddr >= (uint64_t {1} << PageWriteSeq::Detail::AddressBits)) {
+		return ~uint64_t {0};
+	}
+	const uint64_t end = vaddr + size - 1;
+	return g_pages.Last(vaddr >> PageWriteSeq::Detail::PageBits, end >> PageWriteSeq::Detail::PageBits);
+}
+
+} // namespace Libs::Graphics::GuestWriteSeq
+
 #endif // EMULATOR_SRC_GRAPHICS_HOST_GPU_PAGEWRITESEQ_H_

@@ -531,6 +531,13 @@ private:
 		bool     texel = false; // a formatted read, while no image started at the address
 		// TextureCache::AddressIndexVersion() when no image started at the address (texel).
 		uint64_t image_version = 0;
+		// GPU-write generation when this entry was stored (NHL27G5 counter only; the hit
+		// condition never reads it).
+		uint64_t write_generation = 0;
+		// Guest-landing write sequence when this entry was stored (G5 fix, form C):
+		// only a DMA/label/clock write into guest RAM can stale the memo; GPU writes
+		// land in the live host buffer. Gated on KYTY_G5_BUFFER_MEMO (bit 61).
+		uint64_t guest_write_seq = 0;
 	};
 	// The stream copy a range got within the current draw window (see ObtainBuffer()).
 	struct StreamMemo {
@@ -547,6 +554,21 @@ private:
 	static constexpr size_t                                  ObtainMemoSlots = 4096;
 	std::unique_ptr<std::array<ObtainMemo, ObtainMemoSlots>> m_obtain_memo =
 	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
+	// NHL27G5: buffer-read memo counter (counter only; never changes a hit into a miss).
+	static void G5NoteObtainCall();
+	static void G5NoteFirstSeen(uint64_t vaddr, uint64_t size, bool texel, uint64_t memo_gen,
+	                            uint64_t cur_gen);
+	static void G5NoteHit(uint64_t vaddr, uint64_t size, bool texel, uint64_t memo_gen,
+	                      uint64_t cur_gen, bool gpu_modified);
+	static std::atomic<uint64_t> s_g5_obtain_calls;
+	static std::atomic<uint64_t> s_g5_memo_hits;
+	static std::atomic<uint64_t> s_g5_memo_hits_plain;
+	static std::atomic<uint64_t> s_g5_memo_hits_texel;
+	static std::atomic<uint64_t> s_g5_stale_hits;
+	static std::atomic<uint64_t> s_g5_stale_hits_plain;
+	static std::atomic<uint64_t> s_g5_stale_hits_texel;
+	static std::atomic<uint64_t> s_g5_gen_advanced_hits;
+	static std::atomic<uint64_t> s_g5_memo_stores;
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
 	uint64_t m_gc_tick            = 0;

@@ -412,6 +412,7 @@ void GuestGpu::ForgetExecutedWrites() {
 void GuestGpu::NoteGuestWrite(uint64_t sequence, uint64_t address, uint64_t size,
                               const void* value, const char* kind, uint8_t origin) {
 	PageWriteSeq::Raise(address, size, sequence);
+	GuestWriteSeq::Raise(address, size, sequence); // G5 fix, form C
 	ForgetExecutedWrites();
 	if (sequence <= m_executed.Load()) {
 		return;

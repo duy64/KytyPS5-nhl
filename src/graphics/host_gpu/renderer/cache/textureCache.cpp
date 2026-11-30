@@ -2651,6 +2651,12 @@ bool BufferCache::SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uin
 	return true;
 }
 
+// G6 stale-drop counter (KYTY_G6_STALE_DROP, bit 58): number of GPU-modified
+// images whose download was skipped because the guest overwrote the range
+// while the GPU data was pending. Printed as a running count in the NHL27G6
+// line, so the session total is the last line's count.
+static std::atomic<uint64_t> g_g6_stale_drops {0};
+
 bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
 	auto& image = m_slot_images[id];
 	if (image.depth_id) {
@@ -2658,6 +2664,28 @@ bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
 	}
 	if (!image.SafeToDownload() || !CanDownload(image)) {
 		return false;
+	}
+	// G6 stale-drop (KYTY_G6_STALE_DROP, bit 58): if the guest overwrote this
+	// GPU-modified image's range while the GPU data was pending, the GPU data
+	// is stale -- drop it (skip the download) instead of publishing it over
+	// the guest's newer data. The backing hash was recorded when the image
+	// became GPU-modified; IsGpuBackingStale() re-hashes the guest range and
+	// compares. This runs before the download buffer is mapped, so a
+	// stale-drop skips the whole download (buffer map, guest read, GPU copy,
+	// deferred guest write). Returns true (handled) so the GC frees the image
+	// and the stills publish counts it as resolved (the guest already has the
+	// newer data, so there is nothing to publish).
+	if (Common::Experiments::Enabled(Common::Experiments::G6StaleDrop) &&
+	    image.IsGpuBackingStale()) {
+		image.ClearGpuModified();
+		const uint64_t n = ++g_g6_stale_drops;
+		std::printf("NHL27G6: stale-drop #%llu addr=0x%llx size=0x%llx fmt=%s extent=%ux%u\n",
+		            static_cast<unsigned long long>(n),
+		            static_cast<unsigned long long>(image.info.data.address),
+		            static_cast<unsigned long long>(image.info.data.size),
+		            vk::to_string(image.info.pixel_format).c_str(), image.info.extent.width,
+		            image.info.extent.height);
+		return true;
 	}
 	const auto range    = image.info.data;
 	auto&      download = m_buffer_cache.GetUtilityBuffer(MemoryUsage::Download);

@@ -857,6 +857,97 @@ uint64_t Image::HashGuestEdges() const {
 	return XXH3_64bits(bytes.data(), static_cast<size_t>(head_size + tail_size));
 }
 
+// G6 stale-drop (KYTY_G6_STALE_DROP, bit 58): hash the full guest range of
+// this image, in 64 KiB chunks, and record it as the backing hash. Called
+// when the image becomes GPU-modified (MarkGpuModified, on the clean ->
+// GPU-modified transition only). If any chunk cannot be read, or the range
+// is empty, the hash is left invalid, so the stale-drop check is skipped
+// and the download proceeds normally (fail-safe: a missing hash never
+// blocks a download). A hash of 0 is treated as a failed read (a real hash
+// is never expected to be 0). The streaming state is heap-allocated
+// (XXH3_createState) because XXH3_state_t is an opaque type in the
+// vendored header (same as the trace's HashGuestRange).
+void Image::RecordGpuBackingHash() noexcept {
+	m_gpu_backing_hash_valid = false;
+	const auto range = info.data;
+	if (range.size == 0) {
+		return;
+	}
+	XXH3_state_t* state = XXH3_createState();
+	if (state == nullptr) {
+		return;
+	}
+	uint64_t hash = 0;
+	if (XXH3_64bits_reset(state) == XXH_OK) {
+		std::array<uint8_t, 0x10000> chunk {};
+		uint64_t offset = 0;
+		bool     ok     = true;
+		while (offset < range.size) {
+			const uint64_t want = std::min<uint64_t>(chunk.size(), range.size - offset);
+			if (!LibKernel::Memory::TryReadBacking(range.address + offset, chunk.data(), want) ||
+			    XXH3_64bits_update(state, chunk.data(), static_cast<size_t>(want)) == XXH_ERROR) {
+				ok = false;
+				break;
+			}
+			offset += want;
+		}
+		if (ok) {
+			hash = XXH3_64bits_digest(state);
+		}
+	}
+	XXH3_freeState(state);
+	if (hash == 0) {
+		return;
+	}
+	m_gpu_backing_hash       = hash;
+	m_gpu_backing_hash_valid = true;
+}
+
+// G6 stale-drop: re-hash the full guest range and compare with the backing
+// hash recorded when the image became GPU-modified. Returns true (stale)
+// only when a hash was recorded and the guest range now hashes differently,
+// meaning the guest overwrote the range while the GPU data was pending --
+// the GPU data is stale and must be dropped instead of downloaded. Returns
+// false when no hash was recorded, when the re-hash read fails, or when the
+// hashes match.
+bool Image::IsGpuBackingStale() const noexcept {
+	if (!m_gpu_backing_hash_valid) {
+		return false;
+	}
+	const auto range = info.data;
+	if (range.size == 0) {
+		return false;
+	}
+	XXH3_state_t* state = XXH3_createState();
+	if (state == nullptr) {
+		return false;
+	}
+	uint64_t hash = 0;
+	bool     ok   = false;
+	if (XXH3_64bits_reset(state) == XXH_OK) {
+		std::array<uint8_t, 0x10000> chunk {};
+		uint64_t offset = 0;
+		ok              = true;
+		while (offset < range.size) {
+			const uint64_t want = std::min<uint64_t>(chunk.size(), range.size - offset);
+			if (!LibKernel::Memory::TryReadBacking(range.address + offset, chunk.data(), want) ||
+			    XXH3_64bits_update(state, chunk.data(), static_cast<size_t>(want)) == XXH_ERROR) {
+				ok = false;
+				break;
+			}
+			offset += want;
+		}
+		if (ok) {
+			hash = XXH3_64bits_digest(state);
+		}
+	}
+	XXH3_freeState(state);
+	if (!ok || hash == 0) {
+		return false;
+	}
+	return hash != m_gpu_backing_hash;
+}
+
 Image::ShadowLevel& Image::ShadowLevelAt(uint32_t level) {
 	EXIT_IF(level >= backing.mip_levels);
 	if (m_shadow == nullptr) {

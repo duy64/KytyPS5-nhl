@@ -3,6 +3,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/experiments.h"
 #include "common/slotVector.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandRecorder.h"
@@ -120,8 +121,26 @@ public:
 	}
 
 	[[nodiscard]] bool IsGpuModified() const noexcept { return m_gpu_modified; }
-	void               MarkGpuModified() noexcept { m_gpu_modified = true; }
-	void               ClearGpuModified() noexcept { m_gpu_modified = false; }
+	void               MarkGpuModified() noexcept {
+		if (!m_gpu_modified && Common::Experiments::Enabled(Common::Experiments::G6StaleDrop)) {
+			RecordGpuBackingHash();
+		}
+		m_gpu_modified = true;
+	}
+	void               ClearGpuModified() noexcept {
+		m_gpu_modified           = false;
+		m_gpu_backing_hash_valid = false;
+	}
+
+	// G6 stale-drop (KYTY_G6_STALE_DROP, bit 58): a full-range backing hash of
+	// the guest data, recorded when the image becomes GPU-modified. At download
+	// time IsGpuBackingStale() re-hashes the guest range; if it differs, the
+	// guest overwrote the range while the GPU data was pending, so the GPU data
+	// is stale and must be dropped instead of downloaded (published) over the
+	// guest's newer data. Returns false (not stale) when no hash was recorded
+	// or the re-hash read fails, so a download proceeds normally.
+	void               RecordGpuBackingHash() noexcept;
+	[[nodiscard]] bool IsGpuBackingStale() const noexcept;
 
 	[[nodiscard]] bool IsBufferModified() const noexcept { return m_buffer_modified; }
 	void               MarkBufferModified() noexcept {
@@ -214,6 +233,11 @@ private:
 	bool              m_maybe_cpu_dirty = false;
 	bool              m_gpu_modified    = false;
 	bool              m_buffer_modified = false;
+	// G6 stale-drop backing hash (see RecordGpuBackingHash): the full-range
+	// XXH3-64 of the guest data as of when the image became GPU-modified,
+	// and whether it was recorded. Cleared with the GPU-modified flag.
+	uint64_t          m_gpu_backing_hash       = 0;
+	bool              m_gpu_backing_hash_valid = false;
 	std::unique_ptr<StorageShadow> m_shadow;
 };
 

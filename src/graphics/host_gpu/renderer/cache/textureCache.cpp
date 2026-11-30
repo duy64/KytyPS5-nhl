@@ -39,6 +39,7 @@
 #include <tuple>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
+#include <xxhash.h>
 
 namespace Libs::Graphics {
 
@@ -931,8 +932,22 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 	}
 	PrepareImageCopy(destination);
 	if (source.IsBufferModified()) {
-		if (source.info.data == destination.info.data) {
+		const bool remarked = source.info.data == destination.info.data;
+		if (remarked) {
 			destination.MarkBufferModified();
+		}
+		// Texture-upload trace (bit 62): log-only. The copy was skipped, so the
+		// destination keeps its old host content; if it was not re-marked
+		// buffer-modified it is now considered clean with stale content. For a
+		// compressed texture this is the only way content ever arrives, so a
+		// skipped copy here is a missing-texture candidate.
+		if (Common::Experiments::Enabled(Common::Experiments::TexUploadTrace)) {
+			std::printf("NHL27TEXUPLOAD: copy dest=0x%llx src=0x%llx dest_size=0x%llx src_size=0x%llx result=skipped remarked=%d tick=%llu\n",
+			            static_cast<unsigned long long>(destination.info.data.address),
+			            static_cast<unsigned long long>(source.info.data.address),
+			            static_cast<unsigned long long>(destination.info.data.size),
+			            static_cast<unsigned long long>(source.info.data.size), remarked ? 1 : 0,
+			            static_cast<unsigned long long>(m_scheduler.CurrentTick()));
 		}
 		return;
 	}
@@ -959,6 +974,16 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 		destination.MarkGpuModified();
 	}
 	destination.ClearBufferModified();
+	// Texture-upload trace (bit 62): log-only. The copy ran, so the destination's
+	// host content now comes from the source image.
+	if (Common::Experiments::Enabled(Common::Experiments::TexUploadTrace)) {
+		std::printf("NHL27TEXUPLOAD: copy dest=0x%llx src=0x%llx dest_size=0x%llx src_size=0x%llx result=performed tick=%llu\n",
+		            static_cast<unsigned long long>(destination.info.data.address),
+		            static_cast<unsigned long long>(source.info.data.address),
+		            static_cast<unsigned long long>(destination.info.data.size),
+		            static_cast<unsigned long long>(source.info.data.size),
+		            static_cast<unsigned long long>(m_scheduler.CurrentTick()));
+	}
 }
 
 void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint32_t mip,
@@ -1417,7 +1442,57 @@ bool TextureCache::CanDownload(const Image& image) const {
 	       info.LinearSize() != 0;
 }
 
+// Texture-upload trace (KYTY_TEX_UPLOAD_TRACE, bit 62): XXH3-64 of a guest range,
+// read from the backing in 64 KiB chunks. Returns 0 if any chunk cannot be read
+// (a real hash is never expected to be 0, so 0 in the log means the read failed).
+// Log-only: no rendering state is touched. The streaming state is heap-allocated
+// (XXH3_createState) because XXH3_state_t is an opaque type in the vendored header.
+static uint64_t HashGuestRange(uint64_t vaddr, uint64_t size) {
+	XXH3_state_t* state = XXH3_createState();
+	if (state == nullptr) {
+		return 0;
+	}
+	uint64_t hash = 0;
+	if (XXH3_64bits_reset(state) == XXH_OK) {
+		std::array<uint8_t, 0x10000> chunk {};
+		uint64_t offset = 0;
+		bool ok = true;
+		while (offset < size) {
+			const uint64_t want = std::min<uint64_t>(chunk.size(), size - offset);
+			if (!LibKernel::Memory::TryReadBacking(vaddr + offset, chunk.data(), want) ||
+			    XXH3_64bits_update(state, chunk.data(), static_cast<size_t>(want)) == XXH_ERROR) {
+				ok = false;
+				break;
+			}
+			offset += want;
+		}
+		if (ok) {
+			hash = XXH3_64bits_digest(state);
+		}
+	}
+	XXH3_freeState(state);
+	return hash;
+}
+
 void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_offset) {
+	// Texture-upload trace (KYTY_TEX_UPLOAD_TRACE, bit 62): log-only. Records what
+	// guest data was uploaded for this image, so a texture that is missing on screen
+	// can be looked up by guest address and its uploaded content (correct / blank /
+	// stale / never uploaded) checked against the F2 dump's guest data.
+	if (Common::Experiments::Enabled(Common::Experiments::TexUploadTrace)) {
+		const auto& info = image.info;
+		const uint64_t hash = HashGuestRange(info.data.address, info.data.size);
+		std::printf("NHL27TEXUPLOAD: upload vaddr=0x%llx size=0x%llx guest_fmt=%u vk_fmt=%s comp=%u extent=%ux%ux%u levels=%u layers=%u bpb=%u hash=0x%016llx tick=%llu\n",
+		            static_cast<unsigned long long>(info.data.address),
+		            static_cast<unsigned long long>(info.data.size),
+		            static_cast<unsigned>(info.guest_format),
+		            vk::to_string(info.pixel_format).c_str(),
+		            static_cast<unsigned>(info.metadata.compression),
+		            info.extent.width, info.extent.height, info.extent.depth,
+		            info.resources.levels, info.resources.layers, info.bytes_per_block,
+		            static_cast<unsigned long long>(hash),
+		            static_cast<unsigned long long>(m_scheduler.CurrentTick()));
+	}
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageUpload);
 	auto& destination = image.depth_id ? m_slot_images[image.depth_id] : image;
 	const auto& info        = image.info;

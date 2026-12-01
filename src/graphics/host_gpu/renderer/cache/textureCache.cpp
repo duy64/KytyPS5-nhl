@@ -59,37 +59,78 @@ constexpr uint64_t SmallTiledReadbackTexels = 64 * 64;
 
 // KYTY_DRAW_TRACE: an image is sampled (guest range hashed + one NHL27DRAWSAMPLE line) at
 // most once per this many scheduler ticks, so the per-draw cost is one tick compare and
-// the hashing rides on a ~2 Hz per-image cadence, not on every draw.
-constexpr uint64_t TraceSampleInterval = 32;
+// the hashing rides on a low per-image cadence, not on every draw. Build #257 sampled
+// every image every 32 ticks and hashed every full guest range; over 43,829 addresses
+// that cost held the game at ~3 fps, too slow for the glitch shapes (leaders board,
+// post-goal pixelation) to occur. The trim below keeps the verdict read intact while
+// cutting that cost: block-compressed textures (the leaderboard logo and the corruption
+// family) keep the exact full-range hash at a 64-tick cadence; uncompressed textures
+// sample every 256 ticks, and a large uncompressed range is hashed by sample (size +
+// head + tail, TraceHashSampleBytes each) instead of in full. Event recording (source,
+// commits, copyskip, download ticks) is untouched and still happens at event time, so
+// a sparser sample cadence only coarsens when a guest change is first observed in a
+// line, never the recorded provenance ticks.
+constexpr uint64_t TraceSampleInterval             = 64;
+constexpr uint64_t TraceSampleIntervalUncompressed = 256;
+constexpr uint64_t TraceHashSampleBytes            = 0x10000;
+constexpr uint64_t TraceFullHashMaxBytes           = 2 * TraceHashSampleBytes;
 
-// XXH3-64 of a guest range, read from the backing in 64 KiB chunks; 0 if any chunk cannot
-// be read (a real hash is never 0). The state is heap-allocated: XXH3_state_t is opaque in
-// the vendored header, so a stack state does not compile.
+// One XXH3 state per thread, created once and reset per hash: XXH3_state_t is opaque in
+// the vendored header (a stack state does not compile), and creating/freeing a state per
+// sample cost 14M allocations in the #257 run. The state is process-lifetime per thread
+// and never freed, which is fine for a default-off diagnostic.
+static XXH3_state_t* TraceHashState() {
+	static thread_local XXH3_state_t* state = XXH3_createState();
+	return state;
+}
+
+// Feed one guest span into the hash state, read from the backing in 64 KiB chunks;
+// false if any chunk cannot be read.
+static bool HashGuestSpan(XXH3_state_t* state, uint64_t vaddr, uint64_t size) {
+	std::array<uint8_t, 0x10000> chunk {};
+	uint64_t offset = 0;
+	while (offset < size) {
+		const uint64_t want = std::min<uint64_t>(chunk.size(), size - offset);
+		if (!LibKernel::Memory::TryReadBacking(vaddr + offset, chunk.data(), want) ||
+		    XXH3_64bits_update(state, chunk.data(), static_cast<size_t>(want)) == XXH_ERROR) {
+			return false;
+		}
+		offset += want;
+	}
+	return true;
+}
+
+// XXH3-64 of a full guest range; 0 if any chunk cannot be read (a real hash is never 0).
+// This is the #257 hash, byte for byte: block-compressed textures and small ranges keep
+// it, so their guest_hash values stay comparable with the #257 log.
 static uint64_t HashGuestRange(uint64_t vaddr, uint64_t size) {
-	XXH3_state_t* state = XXH3_createState();
-	if (state == nullptr) {
+	XXH3_state_t* state = TraceHashState();
+	if (state == nullptr || XXH3_64bits_reset(state) != XXH_OK) {
 		return 0;
 	}
-	uint64_t hash = 0;
-	if (XXH3_64bits_reset(state) == XXH_OK) {
-		std::array<uint8_t, 0x10000> chunk {};
-		uint64_t offset = 0;
-		bool ok = true;
-		while (offset < size) {
-			const uint64_t want = std::min<uint64_t>(chunk.size(), size - offset);
-			if (!LibKernel::Memory::TryReadBacking(vaddr + offset, chunk.data(), want) ||
-			    XXH3_64bits_update(state, chunk.data(), static_cast<size_t>(want)) == XXH_ERROR) {
-				ok = false;
-				break;
-			}
-			offset += want;
-		}
-		if (ok) {
-			hash = XXH3_64bits_digest(state);
-		}
+	return HashGuestSpan(state, vaddr, size) ? XXH3_64bits_digest(state) : 0;
+}
+
+// Sampled XXH3-64 for a large uncompressed guest range (size > TraceFullHashMaxBytes, so
+// the two spans never overlap): the size plus the head and tail TraceHashSampleBytes.
+// guest_hash for such a range is this sampled hash, not the #257 full-range hash:
+// guest_changed=1 still proves the guest data changed (in a sampled span, or the size),
+// while guest_changed=0 means the sampled spans are unchanged - a change confined to
+// the unhashed middle would be missed. That weaker negative is acceptable here: the
+// corruption family is compressed textures (full hash above) and gross render-target
+// staleness (which flips a head or tail span), and an F2 dump carries the full guest
+// bytes, so a middle-only change on a matched texture can still be settled offline.
+static uint64_t HashGuestSampled(uint64_t vaddr, uint64_t size) {
+	XXH3_state_t* state = TraceHashState();
+	if (state == nullptr || XXH3_64bits_reset(state) != XXH_OK) {
+		return 0;
 	}
-	XXH3_freeState(state);
-	return hash;
+	if (XXH3_64bits_update(state, &size, sizeof(size)) == XXH_ERROR ||
+	    !HashGuestSpan(state, vaddr, TraceHashSampleBytes) ||
+	    !HashGuestSpan(state, vaddr + size - TraceHashSampleBytes, TraceHashSampleBytes)) {
+		return 0;
+	}
+	return XXH3_64bits_digest(state);
 }
 
 // KYTY_READBACK_STILLS=0 leaves large linear images to --readback-linear-images.
@@ -2401,14 +2442,18 @@ void TextureCache::TraceDrawSample(ImageId id, bool storage) {
 		return;
 	}
 	auto&          image = *image_ptr;
+	const auto&    info  = image.info;
 	const uint64_t tick  = m_scheduler.CurrentTick();
+	const uint64_t interval =
+	    info.IsBlock() ? TraceSampleInterval : TraceSampleIntervalUncompressed;
 	if (image.trace_last_sample_tick != ~uint64_t {0} &&
-	    tick - image.trace_last_sample_tick < TraceSampleInterval) {
+	    tick - image.trace_last_sample_tick < interval) {
 		return;
 	}
-	const auto&    info = image.info;
-	const uint64_t hash =
-	    info.data.Empty() ? 0 : HashGuestRange(info.data.address, info.data.size);
+	const uint64_t hash = info.data.Empty() ? 0
+	                      : (info.IsBlock() || info.data.size <= TraceFullHashMaxBytes)
+	                            ? HashGuestRange(info.data.address, info.data.size)
+	                            : HashGuestSampled(info.data.address, info.data.size);
 	const bool guest_changed =
 	    image.trace_last_sample_tick != ~uint64_t {0} && hash != image.trace_last_sample_hash;
 	const char* source = image.trace_source_kind == 1   ? "create"

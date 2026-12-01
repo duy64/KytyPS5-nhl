@@ -116,6 +116,10 @@ public:
 		return image;
 	}
 	void MarkGpuWritten(ImageId id);
+	// KYTY_DRAW_TRACE: log one NHL27DRAWSAMPLE provenance line for a draw's image binding
+	// (rate-limited per image; a no-op while the trace is off). Called for every image
+	// binding a draw makes, sampled or storage.
+	void TraceDrawSample(ImageId id, bool storage);
 	// Copies storage writes made through block-image shadows back into the block images.
 	// Call after recording each draw or dispatch.
 	void FlushStorageShadows();
@@ -242,6 +246,9 @@ private:
 	                   uint64_t destination_size, uint32_t levels);
 	void DownloadDepth(Image& image, Buffer& destination, uint64_t destination_offset);
 	void CommitGpuWrite(Image& image);
+	// KYTY_DRAW_TRACE: record a content-source event (1 create, 2 upload, 3 copy) on an
+	// image and reset its since-source commit count. A no-op while the trace is off.
+	void TraceRecordSource(Image& image, uint8_t kind);
 	// Caller holds m_lock. Volume layer ranges select depth slices.
 	void ClearImage(CommandBuffer& command, ImageId id, vk::Format format,
 	                const vk::ImageSubresourceRange& range, const vk::ClearValue& clear);

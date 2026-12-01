@@ -176,6 +176,20 @@ public:
 	// The current stencil plane's mapping into the depth image, also retained by its association.
 	ImageSubresourceRange stencil_subresources;
 	uint64_t         tick_accessed_last = 0;
+	// Draw-trace provenance (NHL27DRAWSAMPLE), maintained only while KYTY_DRAW_TRACE is on.
+	// The source event is the last tracked event that set this image's content from a known
+	// origin (creation, a guest upload, or a performed copy into it); commits count GPU
+	// writes since that source. A sampled image whose guest hash is stable, whose source is
+	// old, and whose commit count did not move, yet renders wrong, got its content from a
+	// write no tracked path recorded (the image-space-write hypothesis).
+	uint64_t         trace_last_sample_tick   = ~uint64_t {0}; // ~0 = never sampled
+	uint64_t         trace_last_sample_hash   = 0;
+	uint64_t         trace_source_tick        = 0;
+	uint8_t          trace_source_kind        = 0; // 0 none, 1 create, 2 upload, 3 copy
+	uint64_t         trace_last_commit_tick   = 0;
+	uint64_t         trace_commits            = 0; // CommitGpuWrite count since the source
+	uint64_t         trace_last_copyskip_tick = 0;
+	uint64_t         trace_last_download_tick = 0;
 	size_t           lru_id             = 0;
 	uint64_t         lru_tick           = ~uint64_t {0}; // GC tick of the last LRU touch
 	// Resident image heap elements that select this image.

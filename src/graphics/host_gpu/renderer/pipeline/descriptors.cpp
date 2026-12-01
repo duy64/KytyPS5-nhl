@@ -1571,6 +1571,7 @@ void RenderExecutor::RebindImages(PreparedBindings& prepared) {
 		const bool storage = binding.desc.type == TextureCache::BindingType::Storage;
 		image.usage.storage |= storage;
 		image.usage.texture |= !storage;
+		texture_cache.TraceDrawSample(binding.image_id, storage);
 		if (binding.lookup != nullptr && !binding.reused) {
 			auto& found           = binding.lookup->found;
 			found.id              = binding.image_id;
@@ -1599,6 +1600,7 @@ void RenderExecutor::RebindImages(PreparedBindings& prepared) {
 		}
 		texture.image_view = texture_cache.FindTexture(texture.image_id, texture.desc);
 		texture_cache.GetImage(texture.image_id).usage.texture = true;
+		texture_cache.TraceDrawSample(texture.image_id, false);
 
 	}
 }

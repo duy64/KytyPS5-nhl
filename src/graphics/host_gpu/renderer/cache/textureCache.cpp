@@ -39,6 +39,7 @@
 #include <tuple>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
+#include <xxhash.h>
 
 namespace Libs::Graphics {
 
@@ -55,6 +56,41 @@ namespace {
 constexpr uint64_t NumFramesBeforeRemoval = 32;
 // Largest GPU-written tiled image (in texels) that is written back to guest memory on submit.
 constexpr uint64_t SmallTiledReadbackTexels = 64 * 64;
+
+// KYTY_DRAW_TRACE: an image is sampled (guest range hashed + one NHL27DRAWSAMPLE line) at
+// most once per this many scheduler ticks, so the per-draw cost is one tick compare and
+// the hashing rides on a ~2 Hz per-image cadence, not on every draw.
+constexpr uint64_t TraceSampleInterval = 32;
+
+// XXH3-64 of a guest range, read from the backing in 64 KiB chunks; 0 if any chunk cannot
+// be read (a real hash is never 0). The state is heap-allocated: XXH3_state_t is opaque in
+// the vendored header, so a stack state does not compile.
+static uint64_t HashGuestRange(uint64_t vaddr, uint64_t size) {
+	XXH3_state_t* state = XXH3_createState();
+	if (state == nullptr) {
+		return 0;
+	}
+	uint64_t hash = 0;
+	if (XXH3_64bits_reset(state) == XXH_OK) {
+		std::array<uint8_t, 0x10000> chunk {};
+		uint64_t offset = 0;
+		bool ok = true;
+		while (offset < size) {
+			const uint64_t want = std::min<uint64_t>(chunk.size(), size - offset);
+			if (!LibKernel::Memory::TryReadBacking(vaddr + offset, chunk.data(), want) ||
+			    XXH3_64bits_update(state, chunk.data(), static_cast<size_t>(want)) == XXH_ERROR) {
+				ok = false;
+				break;
+			}
+			offset += want;
+		}
+		if (ok) {
+			hash = XXH3_64bits_digest(state);
+		}
+	}
+	XXH3_freeState(state);
+	return hash;
+}
 
 // KYTY_READBACK_STILLS=0 leaves large linear images to --readback-linear-images.
 bool ReadbackStillsEnabled() {
@@ -293,6 +329,7 @@ ImageId TextureCache::InsertImage(const ImageInfo& info) {
 	// guest data are never registered, so no T# lookup can find them.
 	GenCount(FrameBreakdown::g_delta.gen_insert);
 	const auto id = m_slot_images.insert(m_graphics, m_scheduler, info);
+	TraceRecordSource(m_slot_images[id], 1);
 	if (!info.data.Empty()) {
 		RegisterImage(id);
 		BumpGeneration(info.data.address, info.data.address + info.data.size);
@@ -934,6 +971,9 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 		if (source.info.data == destination.info.data) {
 			destination.MarkBufferModified();
 		}
+		if (Common::Experiments::Enabled(Common::Experiments::DrawTrace)) {
+			destination.trace_last_copyskip_tick = m_scheduler.CurrentTick();
+		}
 		return;
 	}
 	const bool source_depth = source.info.IsDepth();
@@ -959,6 +999,7 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 		destination.MarkGpuModified();
 	}
 	destination.ClearBufferModified();
+	TraceRecordSource(destination, 3);
 }
 
 void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint32_t mip,
@@ -974,6 +1015,10 @@ void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint3
 		EXIT("TextureCache: invalid mip-copy ownership or sample count\n");
 	}
 	destination.CopyMip(source, mip, layer);
+	if (Common::Experiments::Enabled(Common::Experiments::DrawTrace)) {
+		destination.trace_last_commit_tick = m_scheduler.CurrentTick();
+		destination.trace_commits++;
+	}
 	if (source.IsGpuModified()) {
 		destination.MarkGpuModified();
 	}
@@ -1419,6 +1464,7 @@ bool TextureCache::CanDownload(const Image& image) const {
 
 void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_offset) {
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageUpload);
+	TraceRecordSource(image, 2);
 	auto& destination = image.depth_id ? m_slot_images[image.depth_id] : image;
 	const auto& info        = image.info;
 	const auto  binding     = image.depth_id ? BindingType::DepthTarget : UploadBinding(image);
@@ -2331,6 +2377,62 @@ void TextureCache::CommitGpuWrite(Image& image) {
 		image.RefreshComplete();
 	}
 	image.MarkGpuModified();
+	if (Common::Experiments::Enabled(Common::Experiments::DrawTrace)) {
+		image.trace_last_commit_tick = m_scheduler.CurrentTick();
+		image.trace_commits++;
+	}
+}
+
+void TextureCache::TraceRecordSource(Image& image, uint8_t kind) {
+	if (!Common::Experiments::Enabled(Common::Experiments::DrawTrace)) {
+		return;
+	}
+	image.trace_source_kind = kind;
+	image.trace_source_tick = m_scheduler.CurrentTick();
+	image.trace_commits     = 0;
+}
+
+void TextureCache::TraceDrawSample(ImageId id, bool storage) {
+	if (!Common::Experiments::Enabled(Common::Experiments::DrawTrace)) {
+		return;
+	}
+	auto* image_ptr = m_slot_images.try_get(id);
+	if (image_ptr == nullptr) {
+		return;
+	}
+	auto&          image = *image_ptr;
+	const uint64_t tick  = m_scheduler.CurrentTick();
+	if (image.trace_last_sample_tick != ~uint64_t {0} &&
+	    tick - image.trace_last_sample_tick < TraceSampleInterval) {
+		return;
+	}
+	const auto&    info = image.info;
+	const uint64_t hash =
+	    info.data.Empty() ? 0 : HashGuestRange(info.data.address, info.data.size);
+	const bool guest_changed =
+	    image.trace_last_sample_tick != ~uint64_t {0} && hash != image.trace_last_sample_hash;
+	const char* source = image.trace_source_kind == 1   ? "create"
+	                     : image.trace_source_kind == 2 ? "upload"
+	                     : image.trace_source_kind == 3 ? "copy"
+	                                                    : "none";
+	std::printf("NHL27DRAWSAMPLE: addr=0x%llx size=0x%llx fmt=%s extent=%ux%ux%u block=%u "
+	            "guest_hash=0x%016llx guest_changed=%u flags=%c%c%c%c source=%s@%llu commits=%llu "
+	            "last_commit=%llu copyskip=%llu download=%llu storage=%u tick=%llu\n",
+	            static_cast<unsigned long long>(info.data.address),
+	            static_cast<unsigned long long>(info.data.size),
+	            vk::to_string(info.pixel_format).c_str(), info.extent.width, info.extent.height,
+	            info.extent.depth, info.IsBlock() ? 1u : 0u,
+	            static_cast<unsigned long long>(hash), guest_changed ? 1u : 0u,
+	            image.IsDefinitelyCpuDirty() ? 'c' : '-', image.IsMaybeCpuDirty() ? 'm' : '-',
+	            image.IsGpuModified() ? 'g' : '-', image.IsBufferModified() ? 'b' : '-', source,
+	            static_cast<unsigned long long>(image.trace_source_tick),
+	            static_cast<unsigned long long>(image.trace_commits),
+	            static_cast<unsigned long long>(image.trace_last_commit_tick),
+	            static_cast<unsigned long long>(image.trace_last_copyskip_tick),
+	            static_cast<unsigned long long>(image.trace_last_download_tick), storage ? 1u : 0u,
+	            static_cast<unsigned long long>(tick));
+	image.trace_last_sample_tick = tick;
+	image.trace_last_sample_hash = hash;
 }
 
 bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address, uint64_t size,
@@ -2720,6 +2822,9 @@ m_scheduler.Context().WriteUnlessUnmapped(
 			std::fflush(stdout);
 		}
 	}, range.address, range.size);
+	if (Common::Experiments::Enabled(Common::Experiments::DrawTrace)) {
+		image.trace_last_download_tick = m_scheduler.CurrentTick();
+	}
 	return true;
 }
 

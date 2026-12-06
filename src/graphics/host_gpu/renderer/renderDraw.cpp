@@ -271,8 +271,10 @@ static uint64_t DrawStateProbeHash(uint64_t seed, uint64_t value) {
 	return hash ^ (hash >> 29u);
 }
 
-static void LogDrawStateProbe(const CommandBuffer& buffer, const DrawCallInfo& draw,
-                              const PreparedBindings* pixel,
+// The draw counts arrive by value: DrawCallInfo is defined later in this
+// translation unit, so the helper must not name the incomplete type.
+static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
+                              uint32_t instance_count, const PreparedBindings* pixel,
                               std::span<const RenderColorInfo> colors, uint64_t tick) {
 	if (pixel == nullptr || pixel->runtime == nullptr || colors.empty()) {
 		return;
@@ -401,8 +403,8 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, const DrawCallInfo& d
 		    color.desc.view_info.base_layer,
 		    static_cast<unsigned long long>(colors.size()), vp.xscale, vp.xoffset, vp.yscale,
 		    vp.yoffset, svp.screen_scissor_left, svp.screen_scissor_top,
-		    svp.screen_scissor_right, svp.screen_scissor_bottom, draw.index_count,
-		    draw.instance_count,
+		    svp.screen_scissor_right, svp.screen_scissor_bottom, index_count,
+		    instance_count,
 		    static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()),
 		    pixel->push_dwords_valid ? 1u : 0u,
 		    static_cast<unsigned long long>(push_hash), pixel->push_dwords[0],
@@ -2081,7 +2083,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	BufferCache::PerfTimerScope resolve_section(BufferCache::PerfTimer::DrawBindResolve);
 	PrepareGraphicsBindings(stages, std::span {state.colors, state.color_count});
 	if (Common::Experiments::Enabled(Common::Experiments::DrawStateProbe)) {
-		LogDrawStateProbe(buffer, draw, bindings.pixel ? &*bindings.pixel : nullptr,
+		LogDrawStateProbe(buffer, draw.index_count, draw.instance_count,
+		                  bindings.pixel ? &*bindings.pixel : nullptr,
 		                  std::span {state.colors, state.color_count},
 		                  m_context.GetCommandScheduler().CurrentTick());
 	}

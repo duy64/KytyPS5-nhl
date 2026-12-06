@@ -114,6 +114,7 @@ uint64_t EnvironmentMask() {
 	set("KYTY_UNMAP_BUFFER_WAIT", UnmapBufferWait, false);
 	set("KYTY_FILL_PATTERNS", FillPatterns, false);
 	set("KYTY_DRAW_TRACE", DrawTrace, false);
+	set("KYTY_DRAW_STATE_PROBE", DrawStateProbe, false);
 	return mask;
 }
 

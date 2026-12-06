@@ -249,6 +249,183 @@ static void LogDrawTargetState(const char* draw_name, const RenderColorInfo& col
 	LogMrtState(draw_name, buffer, ps_input_info);
 }
 
+
+// KYTY_DRAW_STATE_PROBE (build #259, log-only): the missing-logo board defect lives in
+// the board draw's own state (the logo guest bytes are static and correct, and the same
+// texture renders correctly into panel RTs seconds after a board rotates away; see
+// logo-trace-comparison.md). This probe logs, for every draw that binds a Bc3Unorm
+// logo-family texture (guest format 173, at least 128x128), the full state the draw
+// samples it with: descriptor view (base mip/layer, counts, min LOD, aspect, component
+// mapping, view handle), the paired sampler (raw S# words plus decoded clamp/filter/LOD
+// fields), blend and colour control, the target RT (address, extent, format, guest
+// mip/layer, view base), viewport/scissor, push constants (UI UV rects ride there),
+// and the draw shape. Draws into panel-sized R8G8B8A8Unorm targets (the UI composition
+// path, board windows included) are logged unconditionally so a short board episode is
+// captured whole; draws into any other target are logged only when their state tuple
+// changes for that texture/target pair. One board episode then diffs field-by-field
+// against a known-good composition draw of the same texture. No rendering behaviour
+// changes: the probe only reads state PrepareGraphicsBindings already resolved.
+static uint64_t DrawStateProbeHash(uint64_t seed, uint64_t value) {
+	uint64_t hash = seed ^ value;
+	hash *= 0x100000001b3ull;
+	return hash ^ (hash >> 29u);
+}
+
+static void LogDrawStateProbe(const CommandBuffer& buffer, const DrawCallInfo& draw,
+                              const PreparedBindings* pixel,
+                              std::span<const RenderColorInfo> colors, uint64_t tick) {
+	if (pixel == nullptr || pixel->runtime == nullptr || colors.empty()) {
+		return;
+	}
+	const auto& program  = *pixel->runtime->program;
+	const auto& snapshot = *pixel->runtime->resources;
+	const auto& ctx      = buffer.GetRegisters();
+	const auto& color    = colors[0];
+	const auto& rt_info  = color.desc.info;
+	const bool  panel_rt = rt_info.pixel_format == vk::Format::eR8G8B8A8Unorm &&
+	                      rt_info.extent.width <= 2048u && rt_info.extent.height <= 1024u;
+	const auto& blend = ctx.GetBlendControl(color.target_slot);
+	const auto& bcol  = ctx.GetBlendColor();
+	const auto& cctrl = ctx.GetColorControl();
+	const auto& svp   = ctx.GetScreenViewport();
+	const auto& vp    = svp.viewports[0];
+	uint64_t    push_hash = 0;
+	if (pixel->push_dwords_valid) {
+		for (const auto dword: pixel->push_dwords) {
+			push_hash = DrawStateProbeHash(push_hash, dword);
+		}
+	}
+	static uint64_t probe_seq = 0;
+	// (texture address, RT address) -> last logged state hash, for non-panel targets.
+	static std::unordered_map<uint64_t, uint64_t> last_state;
+
+	const auto log_binding = [&](const TextureBinding& binding, int64_t slot, int64_t table_root) {
+		const auto& info = binding.desc.info;
+		if (info.guest_format != Prospero::BufferFormat::kBc3UNorm ||
+		    binding.desc.type != TextureCache::BindingType::Texture ||
+		    info.extent.width < 128u || info.extent.height < 128u) {
+			return;
+		}
+		const auto& view = binding.desc.view_info;
+		uint32_t    mip_mode = 0;
+		if (slot >= 0 && static_cast<size_t>(slot) < program.info.images.size()) {
+			mip_mode = program.info.images[static_cast<size_t>(slot)].mip_mode ==
+			                   ShaderRecompiler::IR::ImageMipMode::Dynamic
+			               ? 1u
+			               : 0u;
+		}
+		// Samplers paired with this image slot by the shader (sampled_pairs); -1: none.
+		int64_t             samp_index = -1;
+		ShaderSamplerResource samp {};
+		for (const auto& pair: program.info.sampled_pairs) {
+			if (slot < 0 || pair.image != static_cast<uint32_t>(slot)) {
+				continue;
+			}
+			if (pair.sampler >= program.info.samplers.size()) {
+				continue;
+			}
+			const auto snap = program.info.samplers[pair.sampler].snapshot_index;
+			if (snap >= snapshot.samplers.size()) {
+				continue;
+			}
+			samp_index = static_cast<int64_t>(pair.sampler);
+			samp       = DecodeNativeDescriptor<ShaderSamplerResource>(snapshot.samplers[snap]);
+			break;
+		}
+		uint64_t state_hash = 0xcbf29ce484222325ull;
+		state_hash = DrawStateProbeHash(state_hash, info.data.address);
+		state_hash = DrawStateProbeHash(state_hash, rt_info.data.address);
+		state_hash = DrawStateProbeHash(state_hash, view.base_level);
+		state_hash = DrawStateProbeHash(state_hash, view.level_count);
+		state_hash = DrawStateProbeHash(state_hash, view.min_lod);
+		state_hash = DrawStateProbeHash(state_hash, view.base_layer);
+		state_hash = DrawStateProbeHash(state_hash, view.layer_count);
+		state_hash = DrawStateProbeHash(state_hash, static_cast<uint32_t>(view.aspect));
+		state_hash = DrawStateProbeHash(state_hash, static_cast<uint32_t>(view.format));
+		state_hash = DrawStateProbeHash(state_hash, samp.fields[0]);
+		state_hash = DrawStateProbeHash(state_hash, samp.fields[1]);
+		state_hash = DrawStateProbeHash(state_hash, samp.fields[2]);
+		state_hash = DrawStateProbeHash(state_hash, samp.fields[3]);
+		state_hash = DrawStateProbeHash(state_hash, blend.enable ? 1u : 0u);
+		state_hash = DrawStateProbeHash(state_hash, blend.color_srcblend);
+		state_hash = DrawStateProbeHash(state_hash, blend.color_comb_fcn);
+		state_hash = DrawStateProbeHash(state_hash, blend.color_destblend);
+		state_hash = DrawStateProbeHash(state_hash, blend.alpha_srcblend);
+		state_hash = DrawStateProbeHash(state_hash, blend.alpha_comb_fcn);
+		state_hash = DrawStateProbeHash(state_hash, blend.alpha_destblend);
+		state_hash = DrawStateProbeHash(state_hash, push_hash);
+		if (!panel_rt) {
+			const uint64_t pair_key = info.data.address ^ (rt_info.data.address >> 4u);
+			const auto     it       = last_state.find(pair_key);
+			if (it != last_state.end() && it->second == state_hash) {
+				return;
+			}
+			last_state[pair_key] = state_hash;
+		}
+		std::printf(
+		    "NHL27DRAWSTATE: seq=%llu tick=%llu tex=0x%llx fmt=%u extent=%ux%u levels=%u "
+		    "layers=%u slot=%lld table=%lld mipmode=%u mipviews=%llu viewfmt=%s viewtype=%u "
+		    "aspect=0x%x base_level=%u level_count=%u min_lod=%u base_layer=%u layer_count=%u "
+		    "map=%u,%u,%u,%u view=0x%llx desc_serial=%llu samp=%lld sraw=%08x,%08x,%08x,%08x "
+		    "clamp=%u,%u,%u filt=%u xyfilt=%u,%u mipfilt=%u lod=%u,%u bias=%u srgb=%u border=%u "
+		    "blend=%u,%u,%u,%u,%u,%u,%u,%u bcol=%.3f,%.3f,%.3f,%.3f cctrl=%u,%u rt=0x%llx "
+		    "rtextent=%ux%u rtfmt=%s rtslot=%u rtmip=%u rtlayer=%u rtview=%u,%u rtcount=%llu "
+		    "vp=%.1f,%.1f,%.1f,%.1f scissor=%d,%d,%d,%d draw=%u,%u,%u push=%u:%016llx:"
+		    "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x panel=%u state=0x%016llx\n",
+		    static_cast<unsigned long long>(++probe_seq),
+		    static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(info.data.address),
+		    static_cast<uint32_t>(info.guest_format), info.extent.width, info.extent.height,
+		    info.resources.levels, info.resources.layers, static_cast<long long>(slot),
+		    static_cast<long long>(table_root), mip_mode,
+		    static_cast<unsigned long long>(binding.mip_views.size()),
+		    vk::to_string(view.format).c_str(), static_cast<uint32_t>(view.type),
+		    static_cast<uint32_t>(view.aspect), view.base_level, view.level_count, view.min_lod,
+		    view.base_layer, view.layer_count, static_cast<uint32_t>(view.mapping.r),
+		    static_cast<uint32_t>(view.mapping.g), static_cast<uint32_t>(view.mapping.b),
+		    static_cast<uint32_t>(view.mapping.a),
+		    static_cast<unsigned long long>(
+		        reinterpret_cast<uint64_t>(static_cast<VkImageView>(binding.image_view))),
+		    static_cast<unsigned long long>(binding.desc_serial),
+		    static_cast<long long>(samp_index), samp.fields[0], samp.fields[1], samp.fields[2],
+		    samp.fields[3], samp.ClampX(), samp.ClampY(), samp.ClampZ(), samp.FilterMode(),
+		    samp.XyMagFilter(), samp.XyMinFilter(), samp.MipFilter(), samp.MinLod(), samp.MaxLod(),
+		    samp.LodBias(), samp.ForceSrgb() ? 1u : 0u, samp.BorderColorType(),
+		    blend.enable ? 1u : 0u, blend.color_srcblend, blend.color_comb_fcn,
+		    blend.color_destblend, blend.alpha_srcblend, blend.alpha_comb_fcn,
+		    blend.alpha_destblend, blend.separate_alpha_blend ? 1u : 0u, bcol.red, bcol.green,
+		    bcol.blue, bcol.alpha, cctrl.mode, cctrl.op,
+		    static_cast<unsigned long long>(rt_info.data.address), rt_info.extent.width,
+		    rt_info.extent.height, vk::to_string(rt_info.pixel_format).c_str(), color.target_slot,
+		    color.guest_mip_level, color.guest_array_layer, color.desc.view_info.base_level,
+		    color.desc.view_info.base_layer,
+		    static_cast<unsigned long long>(colors.size()), vp.xscale, vp.xoffset, vp.yscale,
+		    vp.yoffset, svp.screen_scissor_left, svp.screen_scissor_top,
+		    svp.screen_scissor_right, svp.screen_scissor_bottom, draw.index_count,
+		    draw.instance_count,
+		    static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()),
+		    pixel->push_dwords_valid ? 1u : 0u,
+		    static_cast<unsigned long long>(push_hash), pixel->push_dwords[0],
+		    pixel->push_dwords[1], pixel->push_dwords[2], pixel->push_dwords[3],
+		    pixel->push_dwords[4], pixel->push_dwords[5], pixel->push_dwords[6],
+		    pixel->push_dwords[7], panel_rt ? 1u : 0u,
+		    static_cast<unsigned long long>(state_hash));
+	};
+	for (size_t i = 0; i < pixel->images.size(); i++) {
+		if (pixel->images[i].image_id) {
+			log_binding(pixel->images[i], static_cast<int64_t>(i), -1);
+		}
+	}
+	for (size_t k = 0; k < pixel->table_images.size(); k++) {
+		if (pixel->table_images[k].image_id) {
+			log_binding(pixel->table_images[k], -1,
+			            k < pixel->table_roots.size()
+			                ? static_cast<int64_t>(pixel->table_roots[k])
+			                : -1);
+		}
+	}
+}
+
 static void LogDrawInputState(const CommandBuffer& buffer, const RenderColorInfo& color,
                               const ShaderVertexInputInfo& vs_input_info,
                               uint32_t index_type_and_size, uint32_t index_count,
@@ -1903,6 +2080,11 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	section.Stop();
 	BufferCache::PerfTimerScope resolve_section(BufferCache::PerfTimer::DrawBindResolve);
 	PrepareGraphicsBindings(stages, std::span {state.colors, state.color_count});
+	if (Common::Experiments::Enabled(Common::Experiments::DrawStateProbe)) {
+		LogDrawStateProbe(buffer, draw, bindings.pixel ? &*bindings.pixel : nullptr,
+		                  std::span {state.colors, state.color_count},
+		                  m_context.GetCommandScheduler().CurrentTick());
+	}
 	resolve_section.Stop();
 	BufferCache::PerfTimerScope vertex_section(BufferCache::PerfTimer::DrawVertex);
 	PreparedVertexBuffers vertex_bindings;

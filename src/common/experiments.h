@@ -71,6 +71,7 @@ enum Bit : uint64_t {
 	DirectGpuReads       = uint64_t {1} << 55u, // KYTY_DIRECT_GPU_READS (default off; downloads of bytes whose GPU writer already finished read the mapped game buffer, needs the same variable at startup; moved from bit 41 in the 2026-10-27 collision fix, was aliased to DispatchResolver)
 	AsyncReadback        = uint64_t {1} << 56u, // KYTY_ASYNC_READBACK (default off; guest and command-processor downloads wait on their own thread, not the execution thread; moved from bit 42 in the 2026-10-27 collision fix, was aliased to BdaLoadGroups)
 	SpeculateStrict      = uint64_t {1} << 57u, // KYTY_SPECULATE_STRICT (default off; with SpeculateDirtyReads, never guess bytes that changed twice or were guessed wrong once; moved from bit 43 in the 2026-10-27 collision fix, was aliased to DrawResolver)
+	DrawStateProbe       = uint64_t {1} << 60u, // KYTY_DRAW_STATE_PROBE (default off; log-only NHL27DRAWSTATE probe of the draw state bound with Bc3Unorm logo-family textures on panel-composition draws: descriptor view, sampler, blend, RT, viewport, push constants; bit 60 is free on main: 63 is the Uninitialized sentinel)
 	// A/B only (no environment variable): selects the code a pending change replaces.
 	AbLegacy = 1u << 31u,
 	// A/B only, like AbLegacy, for the changes made after it was taken (AbLegacy also turns off
@@ -119,7 +120,7 @@ inline constexpr Bit kAllBits[] = {
 	LdsLaneSlots, ProtectSharedLock, ClockWaitPredict, FalseShareAnyThread,
 	CpCleanRegReads, CpSkipIdleSpin, ExecBranches, ExecBranchMemory,
 	DispatchResolver, BdaLoadGroups, DrawResolver, SpeculateDirtyReads,
-	DirectGpuReads, AsyncReadback, SpeculateStrict, AbLegacy, AbPending,
+	DirectGpuReads, AsyncReadback, SpeculateStrict, DrawStateProbe, AbLegacy, AbPending,
 	AbPending2, AbPending3, AbPending4, GuestOffStageCores, GuestOffCopyCore,
 	GuestOffCpCores, ExecBranchContinue, F16LaneViews,
 };

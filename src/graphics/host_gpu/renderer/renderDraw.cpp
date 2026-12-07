@@ -275,7 +275,9 @@ static uint64_t DrawStateProbeHash(uint64_t seed, uint64_t value) {
 // translation unit, so the helper must not name the incomplete type.
 static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
                               uint32_t instance_count, const PreparedBindings* pixel,
-                              std::span<const RenderColorInfo> colors, uint64_t tick) {
+                              std::span<const RenderColorInfo> colors, uint64_t tick,
+                              const ShaderVertexInputInfo* vs_info, uint64_t index_addr,
+                              uint32_t index_elem_size) {
 	if (pixel == nullptr || pixel->runtime == nullptr || colors.empty()) {
 		return;
 	}
@@ -300,6 +302,73 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 	static uint64_t probe_seq = 0;
 	// (texture address, RT address) -> last logged state hash, for non-panel targets.
 	static std::unordered_map<uint64_t, uint64_t> last_state;
+	bool vb_dumped = false;
+
+	// Crest-class draws (256x256 Bc3 logo textures) also dump the draw's vertex
+	// and index inputs, bounded, so quad positions/UV rects can be decoded
+	// offline. Guest vertex buffers are read the same way LogDrawInputState
+	// reads them; every read is capped by stride/record/index-count guards.
+	const auto dump_crest_vertices = [&](uint64_t seq) {
+		if (vb_dumped || vs_info == nullptr) {
+			return;
+		}
+		vb_dumped = true;
+		std::printf("NHL27CRESTVB: seq=%llu tick=%llu vbs=%d index_addr=0x%llx "
+		            "index_elem=%u index_count=%u\n",
+		            static_cast<unsigned long long>(seq),
+		            static_cast<unsigned long long>(tick), vs_info->buffers_num,
+		            static_cast<unsigned long long>(index_addr), index_elem_size, index_count);
+		if (index_addr != 0 && (index_elem_size == 2u || index_elem_size == 4u)) {
+			const auto* ibytes = reinterpret_cast<const uint8_t*>(index_addr);
+			const uint32_t shown = std::min<uint32_t>(index_count, 48u);
+			std::printf("NHL27CRESTVB: seq=%llu idx=", static_cast<unsigned long long>(seq));
+			for (uint32_t i = 0; i < shown; i++) {
+				uint32_t v = 0;
+				std::memcpy(&v, ibytes + static_cast<uint64_t>(i) * index_elem_size,
+				            index_elem_size);
+				std::printf("%s%u", i == 0 ? "" : ",", v);
+			}
+			std::printf("\n");
+		}
+		const int vb_shown = std::min<int>(vs_info->buffers_num, 4);
+		for (int bi = 0; bi < vb_shown; bi++) {
+			const auto& b = vs_info->buffers[bi];
+			std::printf("NHL27CRESTVB: seq=%llu vb[%d] addr=0x%llx stride=%u records=%u "
+			            "fetch_index=%u\n",
+			            static_cast<unsigned long long>(seq), bi,
+			            static_cast<unsigned long long>(b.addr), b.stride, b.num_records,
+			            b.fetch_index);
+			for (int ai = 0; ai < vs_info->resources_num; ai++) {
+				const auto& r  = vs_info->resources[ai];
+				const auto& rd = vs_info->resources_dst[ai];
+				if (rd.buffer_index != bi) {
+					continue;
+				}
+				std::printf("NHL27CRESTVB: seq=%llu vb[%d].attr[%d] offset=%u dst=v%d "
+				            "regs=%d fmt=%u\n",
+				            static_cast<unsigned long long>(seq), bi, ai,
+				            static_cast<uint32_t>(r.Base48() - b.addr), rd.register_start,
+				            rd.registers_num, static_cast<uint32_t>(r.Format()));
+			}
+			const auto* bytes = reinterpret_cast<const uint8_t*>(b.addr);
+			if (bytes == nullptr || b.stride == 0 || b.stride > 256u) {
+				continue;
+			}
+			const uint32_t records = std::min<uint32_t>(b.num_records, 16u);
+			const uint32_t dwords  = std::min<uint32_t>(b.stride / 4u, 12u);
+			for (uint32_t rec = 0; rec < records; rec++) {
+				const auto* rec_bytes = bytes + static_cast<uint64_t>(rec) * b.stride;
+				std::printf("NHL27CRESTVB: seq=%llu vb[%d].rec[%u] dwords=%u raw=",
+				            static_cast<unsigned long long>(seq), bi, rec, dwords);
+				for (uint32_t i = 0; i < dwords; i++) {
+					uint32_t raw = 0;
+					std::memcpy(&raw, rec_bytes + i * 4u, sizeof(raw));
+					std::printf("%s%08x", i == 0 ? "" : ",", raw);
+				}
+				std::printf("\n");
+			}
+		}
+	};
 
 	const auto log_binding = [&](const TextureBinding& binding, int64_t slot, int64_t table_root) {
 		const auto& info = binding.desc.info;
@@ -356,7 +425,8 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		state_hash = DrawStateProbeHash(state_hash, blend.alpha_comb_fcn);
 		state_hash = DrawStateProbeHash(state_hash, blend.alpha_destblend);
 		state_hash = DrawStateProbeHash(state_hash, push_hash);
-		if (!panel_rt) {
+		const bool crest_class = info.extent.width == 256u && info.extent.height == 256u;
+		if (!panel_rt && !crest_class) {
 			const uint64_t pair_key = info.data.address ^ (rt_info.data.address >> 4u);
 			const auto     it       = last_state.find(pair_key);
 			if (it != last_state.end() && it->second == state_hash) {
@@ -373,7 +443,7 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    "blend=%u,%u,%u,%u,%u,%u,%u,%u bcol=%.3f,%.3f,%.3f,%.3f cctrl=%u,%u rt=0x%llx "
 		    "rtextent=%ux%u rtfmt=%s rtslot=%u rtmip=%u rtlayer=%u rtview=%u,%u rtcount=%llu "
 		    "vp=%.1f,%.1f,%.1f,%.1f scissor=%d,%d,%d,%d draw=%u,%u,%u push=%u:%016llx:"
-		    "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x panel=%u state=0x%016llx\n",
+		    "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x panel=%u crest=%u state=0x%016llx\n",
 		    static_cast<unsigned long long>(++probe_seq),
 		    static_cast<unsigned long long>(tick),
 		    static_cast<unsigned long long>(info.data.address),
@@ -410,8 +480,11 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    static_cast<unsigned long long>(push_hash), pixel->push_dwords[0],
 		    pixel->push_dwords[1], pixel->push_dwords[2], pixel->push_dwords[3],
 		    pixel->push_dwords[4], pixel->push_dwords[5], pixel->push_dwords[6],
-		    pixel->push_dwords[7], panel_rt ? 1u : 0u,
+		    pixel->push_dwords[7], panel_rt ? 1u : 0u, crest_class ? 1u : 0u,
 		    static_cast<unsigned long long>(state_hash));
+		if (crest_class) {
+			dump_crest_vertices(probe_seq);
+		}
 	};
 	for (size_t i = 0; i < pixel->images.size(); i++) {
 		if (pixel->images[i].image_id) {
@@ -2086,7 +2159,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		LogDrawStateProbe(buffer, draw.index_count, draw.instance_count,
 		                  bindings.pixel ? &*bindings.pixel : nullptr,
 		                  std::span {state.colors, state.color_count},
-		                  m_context.GetCommandScheduler().CurrentTick());
+		                  m_context.GetCommandScheduler().CurrentTick(), &state.vertex_info[0],
+		                  index_source.address, index_source.guest_element_size);
 	}
 	resolve_section.Stop();
 	BufferCache::PerfTimerScope vertex_section(BufferCache::PerfTimer::DrawVertex);

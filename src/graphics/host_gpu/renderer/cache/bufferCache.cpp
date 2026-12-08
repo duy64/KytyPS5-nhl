@@ -2343,6 +2343,25 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	// it), the lookup finds the same buffer and has nothing to upload. The epoch is read before
 	// the dirty check: a page dirtied after it advances it.
 	const bool  plain_read = !is_written && !is_texel_buffer;
+	// NHL27BUFUPLOAD (#267): small read-only buffers (the UI element-buffer
+	// class the leaders-board logo quads read through push addresses) are
+	// re-uploaded from current guest bytes on every bind. Uploads are
+	// otherwise driven by fault-tracked CPU-dirty pages behind the memos
+	// below; a guest write that does not fault leaves the range "clean"
+	// and the host buffer keeps stale bytes (a zeroed element transform
+	// renders as an invisible quad). Marking the pages CPU-modified here
+	// makes the memo checks miss and SynchronizeBuffer upload the range.
+	// GPU-modified pages are skipped by MarkCpuDirtyAhead, so GPU-written
+	// ranges keep the ordinary path.
+	if (plain_read && size <= 4096) {
+		const auto marked = m_memory_tracker.MarkCpuDirtyAhead(vaddr, size);
+		static std::atomic<uint64_t> s_bufupload_marks {0};
+		const auto total = s_bufupload_marks.fetch_add(marked, std::memory_order_relaxed) + marked;
+		if (marked != 0 && (total % 100000) < marked) {
+			std::printf("NHL27BUFUPLOAD: forced small-buffer marks total=%llu\n",
+			            static_cast<unsigned long long>(total));
+		}
+	}
 	// Texel (formatted) reads too, while no image starts at the address: only such an image is
 	// copied into the buffer (SynchronizeBufferFromImage), and they are most of the bindings.
 	// The memo keeps the image registration version its answer was found at: asking the texture
@@ -2483,6 +2502,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
                                                              BufferId id) {
 	if (is_written || is_texel_buffer || !Common::RuntimeFlags::Current().buffer_fast) {
 		return ObtainBuffer(vaddr, size, is_written, is_texel_buffer, id);
+	}
+	// NHL27BUFUPLOAD (#267): same forced re-upload as ObtainBuffer; the
+	// cache entry below must not serve a small read-only range whose
+	// guest bytes may have changed without a tracked CPU write.
+	if (size <= 4096) {
+		m_memory_tracker.MarkCpuDirtyAhead(vaddr, size);
 	}
 	// The slot comes from the high bits of the product: its low bits only depend on the low bits of
 	// the address, and with 256-byte aligned ranges the old index (the low bits, 512 slots) used

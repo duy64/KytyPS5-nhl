@@ -330,6 +330,34 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			std::printf("\n");
 		}
+		// Probe v3: the UI quads are shader-generated (vbs=0); quad rects
+		// and UVs come from the guest element buffer addressed by push
+		// dwords 0-1. Dump its first dwords so board-vs-good contents
+		// can be diffed offline. Guarded to the guest address range the
+		// UI buffers live in; bounded to 96 dwords.
+		if (pixel->push_dwords_valid) {
+			const uint64_t buf_addr =
+			    static_cast<uint64_t>(pixel->push_dwords[0]) |
+			    (static_cast<uint64_t>(pixel->push_dwords[1]) << 32u);
+			const uint64_t buf_hi = buf_addr >> 32u;
+			if (buf_addr != 0 && buf_hi >= 0x10u && buf_hi < 0x20u) {
+				const auto* bbytes = reinterpret_cast<const uint8_t*>(buf_addr);
+				std::printf("NHL27CRESTBUF: seq=%llu tick=%llu addr=0x%llx dwords=96\n",
+				            static_cast<unsigned long long>(seq),
+				            static_cast<unsigned long long>(tick),
+				            static_cast<unsigned long long>(buf_addr));
+				for (uint32_t row = 0; row < 8u; row++) {
+					std::printf("NHL27CRESTBUF: seq=%llu row=%u raw=",
+					            static_cast<unsigned long long>(seq), row);
+					for (uint32_t i = 0; i < 12u; i++) {
+						uint32_t raw = 0;
+						std::memcpy(&raw, bbytes + (row * 12u + i) * 4u, sizeof(raw));
+						std::printf("%s%08x", i == 0 ? "" : ",", raw);
+					}
+					std::printf("\n");
+				}
+			}
+		}
 		const int vb_shown = std::min<int>(vs_info->buffers_num, 4);
 		for (int bi = 0; bi < vb_shown; bi++) {
 			const auto& b = vs_info->buffers[bi];

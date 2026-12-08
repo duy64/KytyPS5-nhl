@@ -2322,6 +2322,18 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 	std::memcpy(destination, reinterpret_cast<const void*>(vaddr), size);
 }
 
+// NHL27BUFUPLOAD (#268): MarkCpuDirtyAhead walks tracker pages from the
+// range offset; an unaligned range whose last page run crosses the
+// tracking-region end trips RegionManager::GetPageRange's EXIT
+// ("range lies outside its tracking region", #267 r1 BOOT_EXIT).
+// Marking the CACHING_PAGESIZE-aligned cover of the range keeps every
+// per-region chunk page-aligned and inside its region.
+static uint64_t MarkSmallBufferCpuDirty(MemoryTracker& tracker, uint64_t vaddr, uint64_t size) {
+	const uint64_t begin = Common::AlignDown(vaddr, BufferCache::CACHING_PAGESIZE);
+	const uint64_t end   = Common::AlignUp(vaddr + size, BufferCache::CACHING_PAGESIZE);
+	return tracker.MarkCpuDirtyAhead(begin, end - begin);
+}
+
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t size,
                                                        bool is_written, bool is_texel_buffer,
                                                        BufferId id) {
@@ -2354,7 +2366,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	// GPU-modified pages are skipped by MarkCpuDirtyAhead, so GPU-written
 	// ranges keep the ordinary path.
 	if (plain_read && size <= 4096) {
-		const auto marked = m_memory_tracker.MarkCpuDirtyAhead(vaddr, size);
+		const auto marked = MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
 		static std::atomic<uint64_t> s_bufupload_marks {0};
 		const auto total = s_bufupload_marks.fetch_add(marked, std::memory_order_relaxed) + marked;
 		if (marked != 0 && (total % 100000) < marked) {
@@ -2507,7 +2519,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	// cache entry below must not serve a small read-only range whose
 	// guest bytes may have changed without a tracked CPU write.
 	if (size <= 4096) {
-		m_memory_tracker.MarkCpuDirtyAhead(vaddr, size);
+		MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
 	}
 	// The slot comes from the high bits of the product: its low bits only depend on the low bits of
 	// the address, and with 256-byte aligned ranges the old index (the low bits, 512 slots) used

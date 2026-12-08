@@ -335,7 +335,10 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		// dwords 0-1. Dump its first dwords so board-vs-good contents
 		// can be diffed offline. Guarded to the guest address range the
 		// UI buffers live in; bounded to 96 dwords.
-		if (pixel->push_dwords_valid) {
+		// NOTE: pixel->push_dwords_valid is 0 on crest draws live while
+		// the dword array still carries the real push constants, so the
+		// dump must not gate on it; the address guards below bound it.
+		{
 			const uint64_t buf_addr =
 			    static_cast<uint64_t>(pixel->push_dwords[0]) |
 			    (static_cast<uint64_t>(pixel->push_dwords[1]) << 32u);

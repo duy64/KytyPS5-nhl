@@ -2214,6 +2214,17 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		    source = UploadCopies(buffer, copies, total_size);
 	    });
 	walk_timer.Stop();
+	g_last_sync_bytes = total_size;
+	if (source && size <= 8192) {
+		for (const auto& copy: copies) {
+			const auto address = buffer.CpuAddress() + copy.dstOffset;
+			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync\n",
+			            static_cast<unsigned long long>(address),
+			            static_cast<unsigned long long>(copy.size),
+			            static_cast<unsigned long long>(
+			                HostBufHash(reinterpret_cast<const void*>(address), copy.size)));
+		}
+	}
 	if (source) {
 		PerfCount(PerfEvent::BufferUpload);
 		FrameBreakdown::Add(FrameBreakdown::g_counters.sync_uploads);
@@ -2322,6 +2333,92 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 	std::memcpy(destination, reinterpret_cast<const void*>(vaddr), size);
 }
 
+// NHL27HOSTBUF probe v4 (#269): #268 forced small-buffer re-uploads and
+// the leaders boards stayed defective, so the fault is in what the draw
+// actually reads: a bind path serving stale host bytes (memo / stream
+// memo / obtain-cache hit after a guest rewrite), a copy source that
+// diverges from the guest bytes (backing store), or BDA binding /
+// sampling downstream. This probe hashes the guest bytes at bind time,
+// tracks the hash of the bytes the host buffer holds per (vaddr,size),
+// and logs every bind where the two diverge on a hit path (a stale
+// serve), every backing-store divergence, and a 1/1024 baseline.
+// Fresh paths (stream copy, sync upload) update the host hash.
+static uint64_t HostBufHash(const void* data, uint64_t size) {
+	uint64_t h = 0xcbf29ce484222325ull;
+	const auto* p = static_cast<const uint8_t*>(data);
+	for (uint64_t i = 0; i < size; i++) {
+		h ^= p[i];
+		h *= 0x100000001b3ull;
+	}
+	return h;
+}
+
+static std::atomic<uint64_t> g_bind_probe_seq {0};
+static thread_local uint64_t g_last_sync_bytes = 0;
+
+static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vaddr, uint64_t size,
+                         uint64_t marked, const char* host_kind, uint64_t host_id,
+                         uint64_t host_off, uint64_t uploaded, bool fresh,
+                         uint64_t host_bytes_hash) {
+	if (size == 0 || size > 4096) {
+		return;
+	}
+	static std::unordered_map<uint64_t, uint64_t> host_hash;
+	static std::mutex                             host_hash_mutex;
+	const uint64_t seq        = g_bind_probe_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+	const uint64_t guest_hash = HostBufHash(reinterpret_cast<const void*>(vaddr), size);
+	uint64_t       backing_hash = 0;
+	bool           has_backing  = false;
+	if (const void* backing = Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
+		has_backing  = true;
+		backing_hash = HostBufHash(backing, size);
+	}
+	const bool cpu_mod = tracker.IsRegionCpuModified(vaddr, size);
+	const bool gpu_mod = tracker.IsRegionGpuModified(vaddr, size);
+	const uint64_t key = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
+	const char*    why = nullptr;
+	uint64_t       known_host = 0;
+	bool           have_host  = false;
+	{
+		std::lock_guard<std::mutex> lock(host_hash_mutex);
+		const auto it = host_hash.find(key);
+		if (it != host_hash.end()) {
+			have_host  = true;
+			known_host = it->second;
+		}
+		if (fresh) {
+			if (host_hash.size() > 65536) {
+				host_hash.clear();
+			}
+			host_hash[key] = host_bytes_hash;
+			known_host     = host_bytes_hash;
+			have_host      = true;
+		}
+	}
+	if (!fresh && have_host && known_host != guest_hash) {
+		why = "stale-serve";
+	} else if (has_backing && backing_hash != guest_hash && (seq % 16u) == 0u) {
+		why = "backing-diverge";
+	} else if ((seq % 1024u) == 0u) {
+		why = "baseline";
+	}
+	if (why == nullptr) {
+		return;
+	}
+	std::printf("NHL27BIND: seq=%llu vaddr=0x%llx size=%llu path=%s marked=%llu cpu=%u gpu=%u "
+	            "ghash=%016llx bhash=%016llx bpres=%u hhash=%016llx hknown=%u host=%s%llu+%llu "
+	            "up=%llu why=%s\n",
+	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(vaddr),
+	            static_cast<unsigned long long>(size), path,
+	            static_cast<unsigned long long>(marked), cpu_mod ? 1u : 0u, gpu_mod ? 1u : 0u,
+	            static_cast<unsigned long long>(guest_hash),
+	            static_cast<unsigned long long>(backing_hash), has_backing ? 1u : 0u,
+	            static_cast<unsigned long long>(known_host), have_host ? 1u : 0u, host_kind,
+	            static_cast<unsigned long long>(host_id),
+	            static_cast<unsigned long long>(host_off),
+	            static_cast<unsigned long long>(uploaded), why);
+}
+
 // NHL27BUFUPLOAD (#268): MarkCpuDirtyAhead walks tracker pages from the
 // range offset; an unaligned range whose last page run crosses the
 // tracking-region end trips RegionManager::GetPageRange's EXIT
@@ -2365,8 +2462,10 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	// makes the memo checks miss and SynchronizeBuffer upload the range.
 	// GPU-modified pages are skipped by MarkCpuDirtyAhead, so GPU-written
 	// ranges keep the ordinary path.
+	uint64_t bufupload_marked = 0;
 	if (plain_read && size <= 4096) {
 		const auto marked = MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
+		bufupload_marked  = marked;
 		static std::atomic<uint64_t> s_bufupload_marks {0};
 		const auto total = s_bufupload_marks.fetch_add(marked, std::memory_order_relaxed) + marked;
 		if (marked != 0 && (total % 100000) < marked) {
@@ -2406,6 +2505,10 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			if (texel_read) memo->image_version = image_version;
 			auto& buffer = m_slot_buffers[memo->id];
 			TouchBuffer(buffer);
+			if (plain_read) {
+				LogBindProbe(m_memory_tracker, "memohit", vaddr, size, bufupload_marked, "slot",
+				             static_cast<uint64_t>(memo->id), memo->offset, 0, false, 0);
+			}
 			return {&buffer, memo->offset};
 		}
 	}
@@ -2422,6 +2525,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		if (stream.vaddr == vaddr && stream.size == size && stream.window == window &&
 		    stream.lap == m_stream_buffer.Lap() &&
 		    stream.write_generation == m_gpu_write_generation) {
+			LogBindProbe(m_memory_tracker, "streammemo", vaddr, size, bufupload_marked, "stream",
+			             0, stream.offset, 0, false, 0);
 			return {&m_stream_buffer, stream.offset};
 		}
 		const auto alignment = std::max<uint64_t>(
@@ -2433,7 +2538,10 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			} else {
 				std::memcpy(mapped, reinterpret_cast<const void*>(vaddr), size);
 			}
+			const uint64_t stream_host_hash = HostBufHash(mapped, size);
 			m_stream_buffer.Commit();
+			LogBindProbe(m_memory_tracker, "streamcopy", vaddr, size, bufupload_marked, "stream",
+			             0, offset, size, true, stream_host_hash);
 			if (bon) bs.ob_stream.fetch_add(1, std::memory_order_relaxed);
 			stream = {.vaddr            = vaddr,
 			          .size             = size,
@@ -2460,6 +2568,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		FrameBreakdown::Timer sync_timer(bs.ob_sync_ns, bon);
 		if (bon) bs.ob_syncs.fetch_add(1, std::memory_order_relaxed);
 		synced_from_image = SynchronizeBuffer(buffer, vaddr, size, is_written, is_texel_buffer);
+	}
+	if (plain_read) {
+		const uint64_t up = g_last_sync_bytes;
+		LogBindProbe(m_memory_tracker, "sync", vaddr, size, bufupload_marked, "slot",
+		             static_cast<uint64_t>(id), buffer.Offset(vaddr), up, up != 0,
+		             up != 0 ? HostBufHash(reinterpret_cast<const void*>(vaddr), size) : 0);
 	}
 	FrameBreakdown::Timer book_timer(bs.ob_book_ns, bon);
 	if (plain_read || (texel_read && !synced_from_image)) {
@@ -2518,8 +2632,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	// NHL27BUFUPLOAD (#267): same forced re-upload as ObtainBuffer; the
 	// cache entry below must not serve a small read-only range whose
 	// guest bytes may have changed without a tracked CPU write.
+	uint64_t cached_marked = 0;
 	if (size <= 4096) {
-		MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
+		cached_marked = MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
 	}
 	// The slot comes from the high bits of the product: its low bits only depend on the low bits of
 	// the address, and with 256-byte aligned ranges the old index (the low bits, 512 slots) used
@@ -2537,6 +2652,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 		FrameBreakdown::BdaBatchNoteUsed(vaddr, size);
 		auto& buffer         = m_slot_buffers[entry.id];
 		TouchBuffer(buffer);
+		LogBindProbe(m_memory_tracker, "cachedhit", vaddr, size, cached_marked, "slot",
+		             static_cast<uint64_t>(entry.id), entry.offset, 0, false, 0);
 		FrameBreakdown::VAdd(FrameBreakdown::g_counters.obtain_cache_hits);
 		return {&buffer, entry.offset};
 	}

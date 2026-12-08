@@ -308,11 +308,18 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 	// and index inputs, bounded, so quad positions/UV rects can be decoded
 	// offline. Guest vertex buffers are read the same way LogDrawInputState
 	// reads them; every read is capped by stride/record/index-count guards.
+	static std::atomic<uint64_t> crest_dump_counter {0};
 	const auto dump_crest_vertices = [&](uint64_t seq) {
 		if (vb_dumped || vs_info == nullptr) {
 			return;
 		}
 		vb_dumped = true;
+		// Probe v4: sample the crest dump 1/16; DRAWSTATE stays full so
+		// seq joins hold, HOSTBUF/BIND carry the volume-critical evidence.
+		const bool dump_sampled = (crest_dump_counter.fetch_add(1, std::memory_order_relaxed) % 16u) == 0u;
+		if (!dump_sampled) {
+			return;
+		}
 		std::printf("NHL27CRESTVB: seq=%llu tick=%llu vbs=%d index_addr=0x%llx "
 		            "index_elem=%u index_count=%u\n",
 		            static_cast<unsigned long long>(seq),
@@ -351,21 +358,27 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 			    (static_cast<uint64_t>(pixel->push_dwords[1]) << 32u);
 			const uint64_t buf_hi = buf_addr >> 32u;
 			if (buf_addr != 0 && buf_hi >= 0x10u && buf_hi < 0x20u) {
+				// Probe v4: hash the 384 guest bytes the draw reads through
+				// the push address, plus the first transform row, so the
+				// offline join can compare against NHL27BIND host hashes.
 				const auto* bbytes = reinterpret_cast<const uint8_t*>(buf_addr);
-				std::printf("NHL27CRESTBUF: seq=%llu tick=%llu addr=0x%llx dwords=96\n",
+				uint64_t    ghash  = 0xcbf29ce484222325ull;
+				for (uint32_t i = 0; i < 384u; i++) {
+					ghash ^= bbytes[i];
+					ghash *= 0x100000001b3ull;
+				}
+				uint32_t d36 = 0, d37 = 0, d38 = 0, d39 = 0;
+				std::memcpy(&d36, bbytes + 36u * 4u, sizeof(d36));
+				std::memcpy(&d37, bbytes + 37u * 4u, sizeof(d37));
+				std::memcpy(&d38, bbytes + 38u * 4u, sizeof(d38));
+				std::memcpy(&d39, bbytes + 39u * 4u, sizeof(d39));
+				std::printf("NHL27HOSTBUF: seq=%llu tick=%llu addr=0x%llx ghash=%016llx "
+				            "d36=%08x,%08x,%08x,%08x rt=%ux%u\n",
 				            static_cast<unsigned long long>(seq),
 				            static_cast<unsigned long long>(tick),
-				            static_cast<unsigned long long>(buf_addr));
-				for (uint32_t row = 0; row < 8u; row++) {
-					std::printf("NHL27CRESTBUF: seq=%llu row=%u raw=",
-					            static_cast<unsigned long long>(seq), row);
-					for (uint32_t i = 0; i < 12u; i++) {
-						uint32_t raw = 0;
-						std::memcpy(&raw, bbytes + (row * 12u + i) * 4u, sizeof(raw));
-						std::printf("%s%08x", i == 0 ? "" : ",", raw);
-					}
-					std::printf("\n");
-				}
+				            static_cast<unsigned long long>(buf_addr),
+				            static_cast<unsigned long long>(ghash), d36, d37, d38, d39,
+				            rt_info.extent.width, rt_info.extent.height);
 			}
 			}
 		}

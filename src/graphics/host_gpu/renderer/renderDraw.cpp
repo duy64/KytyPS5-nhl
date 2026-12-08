@@ -339,6 +339,13 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		// the dword array still carries the real push constants, so the
 		// dump must not gate on it; the address guards below bound it.
 		{
+			// NHL27CRESTBUF sampling (#267): the full dump produced 213 GB
+			// of log in #266 r1 and filled the test drive. Dump the first
+			// 3000 blocks (instrument proof) and one in every 1000 crest
+			// draws after that; the board diff needs samples, not volume.
+			static uint64_t s_crestbuf_seen = 0;
+			const bool crestbuf_sample = (s_crestbuf_seen++ < 3000) || (seq % 1000 == 0);
+			if (crestbuf_sample) {
 			const uint64_t buf_addr =
 			    static_cast<uint64_t>(pixel->push_dwords[0]) |
 			    (static_cast<uint64_t>(pixel->push_dwords[1]) << 32u);
@@ -359,6 +366,7 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 					}
 					std::printf("\n");
 				}
+			}
 			}
 		}
 		const int vb_shown = std::min<int>(vs_info->buffers_num, 4);

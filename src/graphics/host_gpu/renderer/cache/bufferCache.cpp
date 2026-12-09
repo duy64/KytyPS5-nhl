@@ -2261,6 +2261,28 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 // diverge/baseline cadence), preserving join semantics. The
 // baseline/protected cadence (seq%1024) is a subset of the sampled
 // seqs, so the readable-share sample stays unbiased.
+// v4.5 (#275 in-game crawl, ~0.1 fps): v4.4's menus ran fast and
+// the probe armed in game (seq=745899, rt=1281x720), then frame
+// rate collapsed during game load. The v4.3 check-then-read is
+// racy twice over. (1) IsReadWatched validates a thread-local
+// cache against read_watch_version, but UpdateRegionWatchersLocked
+// applies Protect(NoAccess) BEFORE incrementing that version, and
+// a cache hit takes no lock: a page already NoAccess can still
+// answer "readable", and preemption between the version load and
+// the dereference widens the window arbitrarily. A faulted probe
+// read lands the GPU thread in a ReadMemory download waiting on
+// its own queued work. (2) Version churn in game (every watcher
+// edge bumps the global version) invalidates the cache
+// constantly, so nearly every per-page check spins unbounded
+// (SpinGuard) on the region guard while guest CPU threads'
+// fault downloads, the host copy thread's deferred applies, and
+// GPU-dirty marking hold it across Protect syscalls - thousands
+// of binds a frame serialize behind protection batches. v4.5
+// makes the read atomic: TryCopyGuestBytes holds the region
+// guard(s) - the same guard watcher adds Protect() under -
+// across the watcher check and a bounded memcpy, with try-lock
+// semantics (contended -> busy=1 inconclusive, never a spin).
+// The probe hashes the copy; no guest dereference remains.
 static std::atomic<uint32_t> g_hostbuf_probe_state {0}; // 0 unarmed, 1 armed, 2 disabled
 
 bool HostBufProbeArmed() noexcept {
@@ -2294,12 +2316,15 @@ static uint64_t HostBufHash(const void* data, uint64_t size) {
 	return h;
 }
 
-// v4.3: a guest range is hashed only when no page of it is
-// read-protected. Dereferencing a protected page faults into
-// ReadMemory, a download that waits for queued GPU work - the
-// stall this probe must never cause.
-static bool ProbeGuestReadable(MemoryTracker& tracker, uint64_t vaddr, uint64_t size) {
-	return !tracker.IsRangeReadProtected(vaddr, size);
+// v4.5: guest bytes are hashed from an atomic copy taken under
+// the PageManager region guard (TryCopyGuestBytes). The v4.3
+// check-then-dereference could fault (cache/version race) and
+// spun on the guard under contention - the #275 crawl. A copy
+// that cannot be taken logs inconclusive: prot=1 (read-watched),
+// busy=1 (guard contended), big=1 (over the copy cap).
+static GuestCopyResult ProbeCopyGuest(MemoryTracker& tracker, uint64_t vaddr, uint64_t size,
+                                      uint8_t* out, uint64_t cap) {
+	return tracker.TryCopyGuestBytes(vaddr, size, out, cap);
 }
 
 static std::atomic<uint64_t> g_bind_probe_seq {0};
@@ -2331,9 +2356,12 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	if ((seq % stride) != 0u) {
 		return;
 	}
-	const bool readable = ProbeGuestReadable(tracker, vaddr, size);
-	const uint64_t guest_hash =
-	    readable ? HostBufHash(reinterpret_cast<const void*>(vaddr), size) : 0;
+	uint8_t copy[4096];
+	const auto copy_result = ProbeCopyGuest(tracker, vaddr, size, copy, sizeof(copy));
+	const bool readable    = copy_result == GuestCopyResult::Copied;
+	const bool busy        = copy_result == GuestCopyResult::Busy;
+	const bool big         = copy_result == GuestCopyResult::TooBig;
+	const uint64_t guest_hash = readable ? HostBufHash(copy, size) : 0;
 	uint64_t backing_hash = 0;
 	bool     has_backing  = false;
 	// v4.1: no tracker-lock queries here (see header note). The v4.3
@@ -2373,7 +2401,7 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	}
 	if (!readable) {
 		if ((seq % 1024u) == 0u) {
-			why = "protected";
+			why = busy ? "busy" : big ? "big" : "protected";
 		}
 	} else if (stale) {
 		why = "stale-serve";
@@ -2386,12 +2414,13 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		return;
 	}
 	std::printf("NHL27BIND: seq=%llu vaddr=0x%llx size=%llu path=%s marked=%llu cpu=%u gpu=%u "
-	            "prot=%u stride=%u ghash=%016llx bhash=%016llx bpres=%u hhash=%016llx "
-	            "hknown=%u host=%s%llu+%llu up=%llu why=%s\n",
+	            "prot=%u busy=%u big=%u stride=%u ghash=%016llx bhash=%016llx bpres=%u "
+	            "hhash=%016llx hknown=%u host=%s%llu+%llu up=%llu why=%s\n",
 	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(vaddr),
 	            static_cast<unsigned long long>(size), path,
 	            static_cast<unsigned long long>(marked), cpu_mod ? 1u : 0u, gpu_mod ? 1u : 0u,
-	            readable ? 0u : 1u, stride, static_cast<unsigned long long>(guest_hash),
+	            readable ? 0u : 1u, busy ? 1u : 0u, big ? 1u : 0u, stride,
+	            static_cast<unsigned long long>(guest_hash),
 	            static_cast<unsigned long long>(backing_hash), has_backing ? 1u : 0u,
 	            static_cast<unsigned long long>(known_host), have_host ? 1u : 0u, host_kind,
 	            static_cast<unsigned long long>(host_id),
@@ -2428,17 +2457,19 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		g_last_sync_bytes = total_size;
 	}
 	if (source && size <= 8192 && HostBufProbeArmed()) {
+		uint8_t upload_copy[8192];
 		for (const auto& copy: copies) {
-			const auto address  = buffer.CpuAddress() + copy.dstOffset;
-			const bool readable = ProbeGuestReadable(m_memory_tracker, address, copy.size);
-			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync prot=%u\n",
+			const auto address = buffer.CpuAddress() + copy.dstOffset;
+			const auto result  = ProbeCopyGuest(m_memory_tracker, address, copy.size,
+			                                    upload_copy, sizeof(upload_copy));
+			const bool readable = result == GuestCopyResult::Copied;
+			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync prot=%u "
+			            "busy=%u big=%u\n",
 			            static_cast<unsigned long long>(address),
 			            static_cast<unsigned long long>(copy.size),
-			            static_cast<unsigned long long>(
-			                readable ? HostBufHash(reinterpret_cast<const void*>(address),
-			                                       copy.size)
-			                         : 0),
-			            readable ? 0u : 1u);
+			            static_cast<unsigned long long>(readable ? HostBufHash(upload_copy, copy.size) : 0),
+			            readable ? 0u : 1u, result == GuestCopyResult::Busy ? 1u : 0u,
+			            result == GuestCopyResult::TooBig ? 1u : 0u);
 		}
 	}
 	if (source) {
@@ -2704,9 +2735,11 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		const uint64_t up = g_last_sync_bytes;
 		uint64_t       host_hash       = 0;
 		bool           host_hash_valid = false;
-		if (up != 0) {
-			if (ProbeGuestReadable(m_memory_tracker, vaddr, size)) {
-				host_hash       = HostBufHash(reinterpret_cast<const void*>(vaddr), size);
+		if (up != 0 && size <= 4096) {
+			uint8_t sync_copy[4096];
+			if (ProbeCopyGuest(m_memory_tracker, vaddr, size, sync_copy, sizeof(sync_copy)) ==
+			    GuestCopyResult::Copied) {
+				host_hash       = HostBufHash(sync_copy, size);
 				host_hash_valid = true;
 			} else if (const void* backing =
 			               Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {

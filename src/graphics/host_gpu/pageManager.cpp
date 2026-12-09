@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -456,6 +457,58 @@ bool PageManager::IsWatched(uint64_t vaddr) const {
 	const auto page = static_cast<size_t>((vaddr % REGION_SIZE) / PAGE_SIZE);
 	SpinGuard  lock(region->lock);
 	return region->pages[page].write_watchers != 0 || region->pages[page].access_watchers != 0;
+}
+
+GuestCopyResult PageManager::TryCopyGuestBytes(uint64_t vaddr, uint64_t size, uint8_t* out,
+                                               uint64_t cap) {
+	if (size > cap) {
+		return GuestCopyResult::TooBig;
+	}
+	if (size == 0) {
+		return GuestCopyResult::Copied;
+	}
+	ValidateRange(vaddr, size);
+	// Regions spanned, in ascending order (cap bounds this to at most two at the
+	// probe's 8 KiB cap; more would mean a cap above the region size).
+	const auto first_region = vaddr / REGION_SIZE;
+	const auto last_region  = (vaddr + size - 1) / REGION_SIZE;
+	if (last_region - first_region > 3) {
+		return GuestCopyResult::TooBig;
+	}
+	Impl::Region* regions[4] = {};
+	uint32_t      locked     = 0;
+	const auto    unlock_all = [&] {
+		for (uint32_t i = 0; i < locked; i++) {
+			regions[i]->lock.clear(std::memory_order_release);
+		}
+	};
+	for (auto index = first_region; index <= last_region; index++) {
+		// GetOrCreate, not Find: a region created concurrently by a watcher add must
+		// serialize with this copy on the same guard (adds take it before Protect()).
+		auto* region = m_impl->GetOrCreateRegion(index * REGION_SIZE);
+		regions[locked] = region;
+		if (region->lock.test_and_set(std::memory_order_acquire)) {
+			unlock_all();
+			return GuestCopyResult::Busy;
+		}
+		locked++;
+	}
+	const auto first_page = vaddr & ~(PAGE_SIZE - 1);
+	const auto last_page  = (vaddr + size - 1) & ~(PAGE_SIZE - 1);
+	for (auto page = first_page; page <= last_page; page += PAGE_SIZE) {
+		auto*      region = regions[(page / REGION_SIZE) - first_region];
+		const auto slot   = static_cast<size_t>((page % REGION_SIZE) / PAGE_SIZE);
+		if (region->pages[slot].access_watchers != 0) {
+			unlock_all();
+			return GuestCopyResult::Protected;
+		}
+	}
+	// No page is read-watched and the guard(s) exclude every Protect() that could
+	// change that (watcher adds and deferred applies both Protect under the guard),
+	// so this copy reads Read/ReadWrite pages and cannot fault.
+	std::memcpy(out, reinterpret_cast<const void*>(vaddr), static_cast<size_t>(size));
+	unlock_all();
+	return GuestCopyResult::Copied;
 }
 
 bool PageManager::IsReadWatched(uint64_t vaddr) const {

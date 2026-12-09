@@ -300,8 +300,15 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		}
 	}
 	static uint64_t probe_seq = 0;
-	// (texture address, RT address) -> last logged state hash, for non-panel targets.
-	static std::unordered_map<uint64_t, uint64_t> last_state;
+	// (texture address, RT address) -> last logged state hash + repeat count.
+	// Probe v4.5: repeats cap for every target except the in-game 1281x720 board
+	// target, whose lines always print (board evidence). #275 logged 753k
+	// DRAWSTATE lines in ~15 minutes, nearly all repeated crest/panel states.
+	struct DrawStateRepeat {
+		uint64_t state   = 0;
+		uint64_t repeats = 0;
+	};
+	static std::unordered_map<uint64_t, DrawStateRepeat> last_state;
 	bool vb_dumped = false;
 
 	// Crest-class draws (256x256 Bc3 logo textures) also dump the draw's vertex
@@ -326,18 +333,19 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		            static_cast<unsigned long long>(tick), vs_info->buffers_num,
 		            static_cast<unsigned long long>(index_addr), index_elem_size, index_count);
 		const uint32_t idx_shown = std::min<uint32_t>(index_count, 48u);
-		// v4.3: guest reads in this dump run only on ranges no page of
-		// which is read-protected (a protected read faults into a
-		// ReadMemory download and stalls the frame).
+		// v4.5: guest reads in this dump come from an atomic copy under the
+		// PageManager region guard (TryCopyGuestBytes); a protected or
+		// contended range is skipped, never dereferenced.
+		uint8_t idx_copy[48u * 4u];
 		if (index_addr != 0 && (index_elem_size == 2u || index_elem_size == 4u) &&
-		    buffer.GetContext().GetBufferCache().GuestRangeReadable(
-		        index_addr, static_cast<uint64_t>(idx_shown) * index_elem_size)) {
-			const auto* ibytes = reinterpret_cast<const uint8_t*>(index_addr);
+		    buffer.GetContext().GetBufferCache().TryCopyGuestBytes(
+		        index_addr, static_cast<uint64_t>(idx_shown) * index_elem_size, idx_copy,
+		        sizeof(idx_copy)) == GuestCopyResult::Copied) {
 			const uint32_t shown = idx_shown;
 			std::printf("NHL27CRESTVB: seq=%llu idx=", static_cast<unsigned long long>(seq));
 			for (uint32_t i = 0; i < shown; i++) {
 				uint32_t v = 0;
-				std::memcpy(&v, ibytes + static_cast<uint64_t>(i) * index_elem_size,
+				std::memcpy(&v, idx_copy + static_cast<uint64_t>(i) * index_elem_size,
 				            index_elem_size);
 				std::printf("%s%u", i == 0 ? "" : ",", v);
 			}
@@ -367,31 +375,37 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 				// Probe v4: hash the 384 guest bytes the draw reads through
 				// the push address, plus the first transform row, so the
 				// offline join can compare against NHL27BIND host hashes.
-				// v4.3: a read-protected range is never dereferenced; it
-				// logs prot=1 and the join reads the draw as inconclusive.
-				const bool readable =
-				    buffer.GetContext().GetBufferCache().GuestRangeReadable(buf_addr, 384u);
+				// v4.5: the bytes come from an atomic copy under the
+				// PageManager region guard; a protected or contended range
+				// logs prot=1/busy=1 and the join reads the draw as
+				// inconclusive. The guest range is never dereferenced.
+				uint8_t buf_copy[384];
+				const auto copy_result =
+				    buffer.GetContext().GetBufferCache().TryCopyGuestBytes(
+				        buf_addr, 384u, buf_copy, sizeof(buf_copy));
+				const bool readable = copy_result == GuestCopyResult::Copied;
 				uint64_t ghash = 0;
 				uint32_t d36 = 0, d37 = 0, d38 = 0, d39 = 0;
 				if (readable) {
-					const auto* bbytes = reinterpret_cast<const uint8_t*>(buf_addr);
 					ghash = 0xcbf29ce484222325ull;
 					for (uint32_t i = 0; i < 384u; i++) {
-						ghash ^= bbytes[i];
+						ghash ^= buf_copy[i];
 						ghash *= 0x100000001b3ull;
 					}
-					std::memcpy(&d36, bbytes + 36u * 4u, sizeof(d36));
-					std::memcpy(&d37, bbytes + 37u * 4u, sizeof(d37));
-					std::memcpy(&d38, bbytes + 38u * 4u, sizeof(d38));
-					std::memcpy(&d39, bbytes + 39u * 4u, sizeof(d39));
+					std::memcpy(&d36, buf_copy + 36u * 4u, sizeof(d36));
+					std::memcpy(&d37, buf_copy + 37u * 4u, sizeof(d37));
+					std::memcpy(&d38, buf_copy + 38u * 4u, sizeof(d38));
+					std::memcpy(&d39, buf_copy + 39u * 4u, sizeof(d39));
 				}
 				std::printf("NHL27HOSTBUF: seq=%llu tick=%llu addr=0x%llx ghash=%016llx "
-				            "prot=%u d36=%08x,%08x,%08x,%08x rt=%ux%u\n",
+				            "prot=%u busy=%u big=%u d36=%08x,%08x,%08x,%08x rt=%ux%u\n",
 				            static_cast<unsigned long long>(seq),
 				            static_cast<unsigned long long>(tick),
 				            static_cast<unsigned long long>(buf_addr),
-				            static_cast<unsigned long long>(ghash), readable ? 0u : 1u, d36,
-				            d37, d38, d39, rt_info.extent.width, rt_info.extent.height);
+				            static_cast<unsigned long long>(ghash), readable ? 0u : 1u,
+				            copy_result == GuestCopyResult::Busy ? 1u : 0u,
+				            copy_result == GuestCopyResult::TooBig ? 1u : 0u, d36, d37, d38,
+				            d39, rt_info.extent.width, rt_info.extent.height);
 			}
 			}
 		}
@@ -415,18 +429,19 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 				            static_cast<uint32_t>(r.Base48() - b.addr), rd.register_start,
 				            rd.registers_num, static_cast<uint32_t>(r.Format()));
 			}
-			const auto* bytes = reinterpret_cast<const uint8_t*>(b.addr);
-			if (bytes == nullptr || b.stride == 0 || b.stride > 256u) {
+			if (b.addr == 0 || b.stride == 0 || b.stride > 256u) {
 				continue;
 			}
 			const uint32_t records = std::min<uint32_t>(b.num_records, 16u);
-			if (!buffer.GetContext().GetBufferCache().GuestRangeReadable(
-			        b.addr, static_cast<uint64_t>(records) * b.stride)) {
+			uint8_t vb_copy[16u * 256u];
+			if (buffer.GetContext().GetBufferCache().TryCopyGuestBytes(
+			        b.addr, static_cast<uint64_t>(records) * b.stride, vb_copy,
+			        sizeof(vb_copy)) != GuestCopyResult::Copied) {
 				continue;
 			}
 			const uint32_t dwords  = std::min<uint32_t>(b.stride / 4u, 12u);
 			for (uint32_t rec = 0; rec < records; rec++) {
-				const auto* rec_bytes = bytes + static_cast<uint64_t>(rec) * b.stride;
+				const auto* rec_bytes = vb_copy + static_cast<uint64_t>(rec) * b.stride;
 				std::printf("NHL27CRESTVB: seq=%llu vb[%d].rec[%u] dwords=%u raw=",
 				            static_cast<unsigned long long>(seq), bi, rec, dwords);
 				for (uint32_t i = 0; i < dwords; i++) {
@@ -495,14 +510,26 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		state_hash = DrawStateProbeHash(state_hash, blend.alpha_destblend);
 		state_hash = DrawStateProbeHash(state_hash, push_hash);
 		const bool crest_class = info.extent.width == 256u && info.extent.height == 256u;
-		if (!panel_rt && !crest_class) {
+		const bool board_rt = rt_info.extent.width == 1281u && rt_info.extent.height == 720u;
+		// Probe v4.5 repeat cap: identical states reprint only every 1024th repeat
+		// (rep= carries the count), except on the 1281x720 board target, whose
+		// lines always print. seq advances on every gated draw so crest dumps
+		// keep unique seqs; the join keys on HOSTBUF/BIND, not DRAWSTATE.
+		const uint64_t seq = ++probe_seq;
+		uint64_t       rep = 0;
+		bool           print_state = true;
+		if (!board_rt) {
 			const uint64_t pair_key = info.data.address ^ (rt_info.data.address >> 4u);
-			const auto     it       = last_state.find(pair_key);
-			if (it != last_state.end() && it->second == state_hash) {
-				return;
+			auto&          entry    = last_state[pair_key];
+			if (entry.state == state_hash && entry.repeats != 0) {
+				entry.repeats++;
+				rep         = entry.repeats;
+				print_state = (rep % 1024u) == 0u;
+			} else {
+				entry = {state_hash, 1};
 			}
-			last_state[pair_key] = state_hash;
 		}
+		if (print_state) {
 		std::printf(
 		    "NHL27DRAWSTATE: seq=%llu tick=%llu tex=0x%llx fmt=%u extent=%ux%u levels=%u "
 		    "layers=%u slot=%lld table=%lld mipmode=%u mipviews=%llu viewfmt=%s viewtype=%u "
@@ -512,8 +539,9 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    "blend=%u,%u,%u,%u,%u,%u,%u,%u bcol=%.3f,%.3f,%.3f,%.3f cctrl=%u,%u rt=0x%llx "
 		    "rtextent=%ux%u rtfmt=%s rtslot=%u rtmip=%u rtlayer=%u rtview=%u,%u rtcount=%llu "
 		    "vp=%.1f,%.1f,%.1f,%.1f scissor=%d,%d,%d,%d draw=%u,%u,%u push=%u:%016llx:"
-		    "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x panel=%u crest=%u state=0x%016llx\n",
-		    static_cast<unsigned long long>(++probe_seq),
+		    "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x panel=%u crest=%u state=0x%016llx "
+		    "rep=%llu\n",
+		    static_cast<unsigned long long>(seq),
 		    static_cast<unsigned long long>(tick),
 		    static_cast<unsigned long long>(info.data.address),
 		    static_cast<uint32_t>(info.guest_format), info.extent.width, info.extent.height,
@@ -550,7 +578,9 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    pixel->push_dwords[1], pixel->push_dwords[2], pixel->push_dwords[3],
 		    pixel->push_dwords[4], pixel->push_dwords[5], pixel->push_dwords[6],
 		    pixel->push_dwords[7], panel_rt ? 1u : 0u, crest_class ? 1u : 0u,
-		    static_cast<unsigned long long>(state_hash));
+		    static_cast<unsigned long long>(state_hash),
+		    static_cast<unsigned long long>(rep));
+		}
 		if (crest_class) {
 			// Probe v4.4: only a crest draw into the in-game
 			// 1281x720 target arms the bind probe. Menus draw
@@ -559,11 +589,10 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 			// Arm first so this draw's own HOSTBUF joins against
 			// live BIND state; the crest dump runs only armed.
 			if (rt_info.extent.width == 1281u && rt_info.extent.height == 720u) {
-				ArmHostBufProbe(probe_seq, tick, rt_info.extent.width,
-				                rt_info.extent.height);
+				ArmHostBufProbe(seq, tick, rt_info.extent.width, rt_info.extent.height);
 			}
 			if (HostBufProbeArmed()) {
-				dump_crest_vertices(probe_seq);
+				dump_crest_vertices(seq);
 			}
 		}
 	};

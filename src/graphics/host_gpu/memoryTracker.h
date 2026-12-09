@@ -50,9 +50,10 @@ public:
 	// not yet downloaded), so a direct CPU read of it would fault. Asks the PageManager,
 	// which owns the watchers; takes only its per-region spin guard, never a tracker lock,
 	// so it is safe inside bind paths (the established order is tracker lock -> page-manager
-	// lock, see RegionManager::UpdateProtection). Read watchers are gained only by GPU-dirty
-	// marking and lost immediately, so a false answer on the GPU thread stays false until
-	// that thread itself marks the range GPU modified.
+	// lock, see RegionManager::UpdateProtection). NOTE (probe v4.5): a false answer does
+	// NOT make a following direct read safe - IsReadWatched validates a thread-local cache
+	// against a version that Protect() precedes, and another thread can protect the range
+	// between the check and the read. Callers that must not fault use TryCopyGuestBytes.
 	[[nodiscard]] bool IsRangeReadProtected(uint64_t vaddr, uint64_t size) const {
 		if (size == 0) {
 			return false;
@@ -65,6 +66,13 @@ public:
 			}
 		}
 		return false;
+	}
+
+	// Atomically copies guest bytes that no page of the range read-protects (see
+	// PageManager::TryCopyGuestBytes). NHL27HOSTBUF probe v4.5 hashes the copy.
+	[[nodiscard]] GuestCopyResult TryCopyGuestBytes(uint64_t vaddr, uint64_t size, uint8_t* out,
+	                                                uint64_t cap) {
+		return m_page_manager.TryCopyGuestBytes(vaddr, size, out, cap);
 	}
 
 	// Releases the GPU's claim on the range's pages and gives them to the CPU in one critical

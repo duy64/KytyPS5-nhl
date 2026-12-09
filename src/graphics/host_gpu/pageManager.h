@@ -10,6 +10,9 @@ namespace Libs::Graphics {
 
 enum class PageFaultAccess { Read, Write, Execute, Unknown };
 
+// Result of PageManager::TryCopyGuestBytes (NHL27HOSTBUF probe v4.5).
+enum class GuestCopyResult { Copied, Protected, Busy, TooBig };
+
 // KYTY_PERF_STATS diagnostics: page-protection changes and GPU-tracking faults.
 struct ProtectStats {
 	static void Count(uint64_t bytes) noexcept;
@@ -55,6 +58,14 @@ public:
 	[[nodiscard]] bool IsWatched(uint64_t vaddr) const;
 	// Whether reads of the page holding vaddr fault (it holds GPU-written bytes not downloaded).
 	[[nodiscard]] bool IsReadWatched(uint64_t vaddr) const;
+	// Atomically copies [vaddr, vaddr + size) into out when no page of the range is
+	// read-watched: the region guard(s) that watcher updates take (UpdateRegionWatchersLocked
+	// and ApplyStale apply Protect() under the same guard) are held across the watcher check
+	// and the copy, so the copy can never fault. Try-lock semantics: a contended guard
+	// returns Busy instead of spinning; size > cap returns TooBig. NHL27HOSTBUF probe v4.5:
+	// the probe hashes the copy, never the guest range directly.
+	[[nodiscard]] GuestCopyResult TryCopyGuestBytes(uint64_t vaddr, uint64_t size, uint8_t* out,
+	                                                uint64_t cap);
 
 	template <bool track>
 	void UpdatePageWatchers(uint64_t vaddr, uint64_t size);

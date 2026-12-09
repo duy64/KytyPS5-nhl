@@ -75,6 +75,11 @@ public:
 	// Writes a small CPU-visible label into an existing buffer without a page readback.
 	bool                   TryWriteLabel(uint64_t vaddr, const void* data, uint64_t size);
 	void                   InvalidateMemory(uint64_t vaddr, uint64_t size);
+	// NHL27HOSTBUF probe v4.3: whether the guest range can be read directly without a
+	// protection fault (see MemoryTracker::IsRangeReadProtected).
+	[[nodiscard]] bool GuestRangeReadable(uint64_t vaddr, uint64_t size) const {
+		return !m_memory_tracker.IsRangeReadProtected(vaddr, size);
+	}
 	// See MemoryTracker::MarkCpuDirtyAhead.
 	uint64_t MarkCpuDirtyAhead(uint64_t vaddr, uint64_t size) noexcept {
 		return m_memory_tracker.MarkCpuDirtyAhead(vaddr, size);

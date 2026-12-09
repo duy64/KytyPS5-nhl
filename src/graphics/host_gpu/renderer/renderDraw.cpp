@@ -325,9 +325,15 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		            static_cast<unsigned long long>(seq),
 		            static_cast<unsigned long long>(tick), vs_info->buffers_num,
 		            static_cast<unsigned long long>(index_addr), index_elem_size, index_count);
-		if (index_addr != 0 && (index_elem_size == 2u || index_elem_size == 4u)) {
+		const uint32_t idx_shown = std::min<uint32_t>(index_count, 48u);
+		// v4.3: guest reads in this dump run only on ranges no page of
+		// which is read-protected (a protected read faults into a
+		// ReadMemory download and stalls the frame).
+		if (index_addr != 0 && (index_elem_size == 2u || index_elem_size == 4u) &&
+		    buffer.GetContext().GetBufferCache().GuestRangeReadable(
+		        index_addr, static_cast<uint64_t>(idx_shown) * index_elem_size)) {
 			const auto* ibytes = reinterpret_cast<const uint8_t*>(index_addr);
-			const uint32_t shown = std::min<uint32_t>(index_count, 48u);
+			const uint32_t shown = idx_shown;
 			std::printf("NHL27CRESTVB: seq=%llu idx=", static_cast<unsigned long long>(seq));
 			for (uint32_t i = 0; i < shown; i++) {
 				uint32_t v = 0;
@@ -361,24 +367,31 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 				// Probe v4: hash the 384 guest bytes the draw reads through
 				// the push address, plus the first transform row, so the
 				// offline join can compare against NHL27BIND host hashes.
-				const auto* bbytes = reinterpret_cast<const uint8_t*>(buf_addr);
-				uint64_t    ghash  = 0xcbf29ce484222325ull;
-				for (uint32_t i = 0; i < 384u; i++) {
-					ghash ^= bbytes[i];
-					ghash *= 0x100000001b3ull;
-				}
+				// v4.3: a read-protected range is never dereferenced; it
+				// logs prot=1 and the join reads the draw as inconclusive.
+				const bool readable =
+				    buffer.GetContext().GetBufferCache().GuestRangeReadable(buf_addr, 384u);
+				uint64_t ghash = 0;
 				uint32_t d36 = 0, d37 = 0, d38 = 0, d39 = 0;
-				std::memcpy(&d36, bbytes + 36u * 4u, sizeof(d36));
-				std::memcpy(&d37, bbytes + 37u * 4u, sizeof(d37));
-				std::memcpy(&d38, bbytes + 38u * 4u, sizeof(d38));
-				std::memcpy(&d39, bbytes + 39u * 4u, sizeof(d39));
+				if (readable) {
+					const auto* bbytes = reinterpret_cast<const uint8_t*>(buf_addr);
+					ghash = 0xcbf29ce484222325ull;
+					for (uint32_t i = 0; i < 384u; i++) {
+						ghash ^= bbytes[i];
+						ghash *= 0x100000001b3ull;
+					}
+					std::memcpy(&d36, bbytes + 36u * 4u, sizeof(d36));
+					std::memcpy(&d37, bbytes + 37u * 4u, sizeof(d37));
+					std::memcpy(&d38, bbytes + 38u * 4u, sizeof(d38));
+					std::memcpy(&d39, bbytes + 39u * 4u, sizeof(d39));
+				}
 				std::printf("NHL27HOSTBUF: seq=%llu tick=%llu addr=0x%llx ghash=%016llx "
-				            "d36=%08x,%08x,%08x,%08x rt=%ux%u\n",
+				            "prot=%u d36=%08x,%08x,%08x,%08x rt=%ux%u\n",
 				            static_cast<unsigned long long>(seq),
 				            static_cast<unsigned long long>(tick),
 				            static_cast<unsigned long long>(buf_addr),
-				            static_cast<unsigned long long>(ghash), d36, d37, d38, d39,
-				            rt_info.extent.width, rt_info.extent.height);
+				            static_cast<unsigned long long>(ghash), readable ? 0u : 1u, d36,
+				            d37, d38, d39, rt_info.extent.width, rt_info.extent.height);
 			}
 			}
 		}
@@ -407,6 +420,10 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 				continue;
 			}
 			const uint32_t records = std::min<uint32_t>(b.num_records, 16u);
+			if (!buffer.GetContext().GetBufferCache().GuestRangeReadable(
+			        b.addr, static_cast<uint64_t>(records) * b.stride)) {
+				continue;
+			}
 			const uint32_t dwords  = std::min<uint32_t>(b.stride / 4u, 12u);
 			for (uint32_t rec = 0; rec < records; rec++) {
 				const auto* rec_bytes = bytes + static_cast<uint64_t>(rec) * b.stride;

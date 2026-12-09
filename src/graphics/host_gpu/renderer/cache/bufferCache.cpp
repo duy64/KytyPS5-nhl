@@ -2229,6 +2229,19 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 // first crest draw: before ArmHostBufProbe, bind paths do one
 // atomic load and nothing else - no guest reads, no hashing, no
 // locks, no printf. After the arm, v4.1 behaviour is unchanged.
+// v4.3 (#272 freeze at frame 4587): the gate alone did not save the
+// run - menus draw crests, so the first crest draw armed the probe
+// at boot (seq=1), and the armed probe's direct guest reads faulted
+// on re-protected pages through the title-to-menu load until the
+// frame starved. Gating by time cannot fix a read that faults;
+// v4.3 makes the reads fault-safe instead. Every guest-byte hash
+// first asks MemoryTracker::IsRangeReadProtected (the PageManager's
+// read watchers, per page, no tracker lock); a protected range is
+// never dereferenced and logs prot=1 with why=protected at baseline
+// cadence, so the offline join reads it as inconclusive and reports
+// the readable share. Backing-store reads stay unguarded (the
+// backing store is never protected), and fresh-path host hashes
+// fall back to the backing bytes the upload actually copied.
 static std::atomic<uint32_t> g_hostbuf_probe_state {0}; // 0 unarmed, 1 armed, 2 disabled
 
 bool HostBufProbeArmed() noexcept {
@@ -2261,6 +2274,14 @@ static uint64_t HostBufHash(const void* data, uint64_t size) {
 	return h;
 }
 
+// v4.3: a guest range is hashed only when no page of it is
+// read-protected. Dereferencing a protected page faults into
+// ReadMemory, a download that waits for queued GPU work - the
+// stall this probe must never cause.
+static bool ProbeGuestReadable(MemoryTracker& tracker, uint64_t vaddr, uint64_t size) {
+	return !tracker.IsRangeReadProtected(vaddr, size);
+}
+
 static std::atomic<uint64_t> g_bind_probe_seq {0};
 static thread_local uint64_t g_last_sync_bytes = 0;
 
@@ -2271,7 +2292,7 @@ static uint64_t SlotKey(Common::SlotId id) {
 static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vaddr, uint64_t size,
                          uint64_t marked, const char* host_kind, uint64_t host_id,
                          uint64_t host_off, uint64_t uploaded, bool fresh,
-                         uint64_t host_bytes_hash) {
+                         uint64_t host_bytes_hash, bool host_hash_valid) {
 	// v4.2: inert until the first crest draw arms the probe.
 	if (!HostBufProbeArmed()) {
 		return;
@@ -2281,17 +2302,18 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	}
 	static std::unordered_map<uint64_t, uint64_t> host_hash;
 	static std::mutex                             host_hash_mutex;
-	const uint64_t seq        = g_bind_probe_seq.fetch_add(1, std::memory_order_relaxed) + 1;
-	const uint64_t guest_hash = HostBufHash(reinterpret_cast<const void*>(vaddr), size);
+	const uint64_t seq      = g_bind_probe_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+	const bool     readable = ProbeGuestReadable(tracker, vaddr, size);
+	const uint64_t guest_hash =
+	    readable ? HostBufHash(reinterpret_cast<const void*>(vaddr), size) : 0;
 	uint64_t       backing_hash = 0;
 	bool           has_backing  = false;
 	if (const void* backing = Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
 		has_backing  = true;
 		backing_hash = HostBufHash(backing, size);
 	}
-	// v4.1: no tracker queries here (see header note) - the tracker
-	// spinlock must not be taken unconditionally inside bind paths.
-	(void)tracker;
+	// v4.1: no tracker-lock queries here (see header note). The v4.3
+	// protection check above takes only the PageManager's spin guard.
 	const bool cpu_mod = false;
 	const bool gpu_mod = false;
 	const uint64_t key = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
@@ -2305,7 +2327,7 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 			have_host  = true;
 			known_host = it->second;
 		}
-		if (fresh) {
+		if (fresh && host_hash_valid) {
 			if (host_hash.size() > 65536) {
 				host_hash.clear();
 			}
@@ -2314,7 +2336,11 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 			have_host      = true;
 		}
 	}
-	if (!fresh && have_host && known_host != guest_hash) {
+	if (!readable) {
+		if ((seq % 1024u) == 0u) {
+			why = "protected";
+		}
+	} else if (!fresh && have_host && known_host != guest_hash) {
 		why = "stale-serve";
 	} else if (has_backing && backing_hash != guest_hash && (seq % 16u) == 0u) {
 		why = "backing-diverge";
@@ -2325,12 +2351,12 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		return;
 	}
 	std::printf("NHL27BIND: seq=%llu vaddr=0x%llx size=%llu path=%s marked=%llu cpu=%u gpu=%u "
-	            "ghash=%016llx bhash=%016llx bpres=%u hhash=%016llx hknown=%u host=%s%llu+%llu "
-	            "up=%llu why=%s\n",
+	            "prot=%u ghash=%016llx bhash=%016llx bpres=%u hhash=%016llx hknown=%u "
+	            "host=%s%llu+%llu up=%llu why=%s\n",
 	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(vaddr),
 	            static_cast<unsigned long long>(size), path,
 	            static_cast<unsigned long long>(marked), cpu_mod ? 1u : 0u, gpu_mod ? 1u : 0u,
-	            static_cast<unsigned long long>(guest_hash),
+	            readable ? 0u : 1u, static_cast<unsigned long long>(guest_hash),
 	            static_cast<unsigned long long>(backing_hash), has_backing ? 1u : 0u,
 	            static_cast<unsigned long long>(known_host), have_host ? 1u : 0u, host_kind,
 	            static_cast<unsigned long long>(host_id),
@@ -2368,12 +2394,16 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 	}
 	if (source && size <= 8192 && HostBufProbeArmed()) {
 		for (const auto& copy: copies) {
-			const auto address = buffer.CpuAddress() + copy.dstOffset;
-			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync\n",
+			const auto address  = buffer.CpuAddress() + copy.dstOffset;
+			const bool readable = ProbeGuestReadable(m_memory_tracker, address, copy.size);
+			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync prot=%u\n",
 			            static_cast<unsigned long long>(address),
 			            static_cast<unsigned long long>(copy.size),
 			            static_cast<unsigned long long>(
-			                HostBufHash(reinterpret_cast<const void*>(address), copy.size)));
+			                readable ? HostBufHash(reinterpret_cast<const void*>(address),
+			                                       copy.size)
+			                         : 0),
+			            readable ? 0u : 1u);
 		}
 	}
 	if (source) {
@@ -2572,7 +2602,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			TouchBuffer(buffer);
 			if (plain_read) {
 				LogBindProbe(m_memory_tracker, "memohit", vaddr, size, bufupload_marked, "slot",
-				             SlotKey(memo->id), memo->offset, 0, false, 0);
+				             SlotKey(memo->id), memo->offset, 0, false, 0, false);
 			}
 			return {&buffer, memo->offset};
 		}
@@ -2591,7 +2621,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		    stream.lap == m_stream_buffer.Lap() &&
 		    stream.write_generation == m_gpu_write_generation) {
 			LogBindProbe(m_memory_tracker, "streammemo", vaddr, size, bufupload_marked, "stream",
-			             0, stream.offset, 0, false, 0);
+			             0, stream.offset, 0, false, 0, false);
 			return {&m_stream_buffer, stream.offset};
 		}
 		const auto alignment = std::max<uint64_t>(
@@ -2607,7 +2637,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			    HostBufProbeArmed() ? HostBufHash(mapped, size) : 0;
 			m_stream_buffer.Commit();
 			LogBindProbe(m_memory_tracker, "streamcopy", vaddr, size, bufupload_marked, "stream",
-			             0, offset, size, true, stream_host_hash);
+			             0, offset, size, true, stream_host_hash, true);
 			if (bon) bs.ob_stream.fetch_add(1, std::memory_order_relaxed);
 			stream = {.vaddr            = vaddr,
 			          .size             = size,
@@ -2637,9 +2667,22 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	}
 	if (plain_read && HostBufProbeArmed()) {
 		const uint64_t up = g_last_sync_bytes;
+		uint64_t       host_hash       = 0;
+		bool           host_hash_valid = false;
+		if (up != 0) {
+			if (ProbeGuestReadable(m_memory_tracker, vaddr, size)) {
+				host_hash       = HostBufHash(reinterpret_cast<const void*>(vaddr), size);
+				host_hash_valid = true;
+			} else if (const void* backing =
+			               Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
+				// The upload copied from the backing store, so its hash is
+				// the bytes the host buffer now holds.
+				host_hash       = HostBufHash(backing, size);
+				host_hash_valid = true;
+			}
+		}
 		LogBindProbe(m_memory_tracker, "sync", vaddr, size, bufupload_marked, "slot",
-		             SlotKey(id), buffer.Offset(vaddr), up, up != 0,
-		             up != 0 ? HostBufHash(reinterpret_cast<const void*>(vaddr), size) : 0);
+		             SlotKey(id), buffer.Offset(vaddr), up, up != 0, host_hash, host_hash_valid);
 	}
 	FrameBreakdown::Timer book_timer(bs.ob_book_ns, bon);
 	if (plain_read || (texel_read && !synced_from_image)) {
@@ -2719,7 +2762,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 		auto& buffer         = m_slot_buffers[entry.id];
 		TouchBuffer(buffer);
 		LogBindProbe(m_memory_tracker, "cachedhit", vaddr, size, cached_marked, "slot",
-		             SlotKey(entry.id), entry.offset, 0, false, 0);
+		             SlotKey(entry.id), entry.offset, 0, false, 0, false);
 		FrameBreakdown::VAdd(FrameBreakdown::g_counters.obtain_cache_hits);
 		return {&buffer, entry.offset};
 	}

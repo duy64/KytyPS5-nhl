@@ -98,6 +98,12 @@ struct Counters {
 	std::atomic<uint64_t> probe_busy {0};       // TryCopyGuestBytes Busy results
 	std::atomic<uint64_t> probe_budget {0};     // binds/uploads skipped by the per-frame budget
 	std::atomic<uint64_t> ds_lines {0};         // NHL27DRAWSTATE lines printed
+	// NHL27HOSTBUF probe v4.7: #277 priced draw_prep at 4963.6us/draw at the Ice load
+	// with all timed probe buckets trivial (0.79ms/frame) and ds_lines=2. The DRAWSTATE
+	// block was the one probe cost inside draw_prep with no timer; these fields price it
+	// (and how many bindings pass its Bc3 gate) directly on the FRAME line.
+	std::atomic<uint64_t> ds_probe_ns {0};      // LogDrawStateProbe wall time (inside draw_prep)
+	std::atomic<uint64_t> ds_gated {0};         // bindings passing the DRAWSTATE Bc3>=128 gate
 	// These are inclusive aggregates: graphics program lookup and color-target resolution
 	// contain shared graphics work, while descriptor preparation also includes compute paths.
 	std::atomic<uint64_t> prep_graphics_programs_ns {0};
@@ -988,6 +994,8 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	const uint64_t probe_busy        = Take(c.probe_busy);
 	const uint64_t probe_budget      = Take(c.probe_budget);
 	const uint64_t ds_lines          = Take(c.ds_lines);
+	const uint64_t ds_probe_ns       = Take(c.ds_probe_ns);
+	const uint64_t ds_gated          = Take(c.ds_gated);
 	uint64_t gb[GB_COUNT];
 	for (size_t i = 0; i < GB_COUNT; ++i) {
 		gb[i] = Take(g_gpu_busy_ns[i]);
@@ -1006,7 +1014,7 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	            "faults=%.2fms(%.2f) compile=%.2fms(%.3f) draw_prep=%.2fms(%.1fus/draw) "
 	            "draws=%.1f dispatches=%.1f vblanks=%llu,%llu,%llu,%llu,%llu idle=%.2fms gaps=%.1f,%.1f,%.1f,%.1f "
 	            "probe_copy=%.2fms probe_bind=%.2fms probe_hostbuf=%.2fms probe_calls=%.1f probe_busy=%.1f "
-	            "probe_budget=%.1f ds_lines=%.1f\n",
+	            "probe_budget=%.1f ds_lines=%.1f ds_probe=%.2fms ds_gated=%.1f\n",
 	            static_cast<double>(frames) / seconds, ms(frame_ns), frames, ms(busy_ns),
 	            ms(wait_ns), per(wait_count), ms(readback_ns), per(readback_n), ms(fault_ns),
 	            per(fault_n), ms(compile_ns), per(compile_n), ms(draw_prep_ns), draw_us,
@@ -1017,7 +1025,8 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	            static_cast<unsigned long long>(Take(c.flip_vblanks[4])), ms(Take(c.idle_ns)),
 	            per(Take(c.idle_gaps[0])), per(Take(c.idle_gaps[1])), per(Take(c.idle_gaps[2])),
 	            per(Take(c.idle_gaps[3])), ms(probe_copy_ns), ms(probe_bind_ns), ms(probe_hostbuf_ns),
-	            per(probe_calls), per(probe_busy), per(probe_budget), per(ds_lines));
+	            per(probe_calls), per(probe_busy), per(probe_budget), per(ds_lines),
+	            ms(ds_probe_ns), per(ds_gated));
 	// Flush every line: when stdout is a pipe (the launcher pipes into
 	// Tee-Object) libc uses a block buffer, so without this the window lines
 	// arrive minutes late and an automated collector cannot attribute them.

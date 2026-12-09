@@ -278,6 +278,10 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
                               std::span<const RenderColorInfo> colors, uint64_t tick,
                               const ShaderVertexInputInfo* vs_info, uint64_t index_addr,
                               uint32_t index_elem_size) {
+	// Probe v4.7: price this block on the FRAME line (ds_probe). It runs inside the
+	// draw_prep bracket after PrepareGraphicsBindings, outside every dp_* sub-bucket,
+	// so without this timer its cost hides in DRAWPREP "other".
+	FrameBreakdown::Timer ds_timer(FrameBreakdown::g_counters.ds_probe_ns);
 	if (pixel == nullptr || pixel->runtime == nullptr || colors.empty()) {
 		return;
 	}
@@ -463,6 +467,7 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    info.extent.width < 128u || info.extent.height < 128u) {
 			return;
 		}
+		FrameBreakdown::Add(FrameBreakdown::g_counters.ds_gated);
 		const auto& view = binding.desc.view_info;
 		uint32_t    mip_mode = 0;
 		if (slot >= 0 && static_cast<size_t>(slot) < program.info.images.size()) {
@@ -517,11 +522,23 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		// (rep= carries the count), except on the 1281x720 board target, whose
 		// lines always print. seq advances on every gated draw so crest dumps
 		// keep unique seqs; the join keys on HOSTBUF/BIND, not DRAWSTATE.
+		// Probe v4.7: the board-target exception narrows to crest-class bindings.
+		// 1281x720 is also the in-game scene target, so every Bc3 scene binding
+		// (1024/2048 arena textures) printed a full DRAWSTATE line every draw -
+		// pure log volume (265 MB by #277's Ice stall) with no conviction value:
+		// the join keys on HOSTBUF/BIND and the board diff needs crest lines.
+		// Non-crest board bindings now take the same repeat cap as other targets.
+		// The pair key is splitmix64-mixed: raw guest addresses are page-aligned,
+		// so their low bits are zero and an identity hash clusters them.
 		const uint64_t seq = ++probe_seq;
 		uint64_t       rep = 0;
 		bool           print_state = true;
-		if (!board_rt) {
-			const uint64_t pair_key = info.data.address ^ (rt_info.data.address >> 4u);
+		if (!board_rt || !crest_class) {
+			uint64_t pair_key = info.data.address ^ (rt_info.data.address >> 4u);
+			pair_key += 0x9e3779b97f4a7c15ull;
+			pair_key = (pair_key ^ (pair_key >> 30u)) * 0xbf58476d1ce4e5b9ull;
+			pair_key = (pair_key ^ (pair_key >> 27u)) * 0x94d049bb133111ebull;
+			pair_key = pair_key ^ (pair_key >> 31u);
 			auto&          entry    = last_state[pair_key];
 			if (entry.state == state_hash && entry.repeats != 0) {
 				entry.repeats++;

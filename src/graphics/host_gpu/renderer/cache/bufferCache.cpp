@@ -2209,6 +2209,48 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 // never leaves the title screen. The probe now takes no tracker
 // lock: hashes are lock-free reads of ranges the callers have
 // already proven tracker-clean or just uploaded from.
+// v4.2 (#270/#271 title-screen stall, 4 NAV_FAILs): v4.1 removed the
+// tracker-lock queries, but the probe still ran on every small bind
+// from boot: a direct guest-VA hash read, a FindBackingPointer call
+// (address-space shared lock), and a mutex-guarded map lookup, plus
+// an NHL27UPLOAD hash+printf per sync copy. Guest pages carrying
+// GPU-dirty bytes are protected NoAccess (PageManager access
+// watchers); existing code reads those ranges through the backing
+// store, which is never protected (see the host-copy note below).
+// The probe's direct dereference faults on such pages - including
+// clean ranges sharing a page with GPU-dirty bytes - and every
+// fault lands in HandleGpuFault -> ReadMemory, a download that
+// waits for queued GPU work. At the title screen the same pages
+// re-protect after every GPU write, so the GPU thread spends its
+// frame budget in probe-triggered fault downloads, frame fences
+// starve, and the guest never leaves the title screen (flips spin,
+// draws stop, BIND stays 0 because the thread is fault-bound
+// before any baseline line). v4.2 makes the probe inert until the
+// first crest draw: before ArmHostBufProbe, bind paths do one
+// atomic load and nothing else - no guest reads, no hashing, no
+// locks, no printf. After the arm, v4.1 behaviour is unchanged.
+static std::atomic<uint32_t> g_hostbuf_probe_state {0}; // 0 unarmed, 1 armed, 2 disabled
+
+bool HostBufProbeArmed() noexcept {
+	return g_hostbuf_probe_state.load(std::memory_order_acquire) == 1u;
+}
+
+void ArmHostBufProbe(uint64_t seq, uint64_t tick) noexcept {
+	if (g_hostbuf_probe_state.load(std::memory_order_acquire) != 0u) {
+		return;
+	}
+	const char*    kill   = std::getenv("KYTY_HOSTBUF_PROBE");
+	const bool     off    = kill != nullptr && kill[0] == '0';
+	uint32_t       expected = 0u;
+	if (!g_hostbuf_probe_state.compare_exchange_strong(expected, off ? 2u : 1u,
+	                                                   std::memory_order_acq_rel)) {
+		return;
+	}
+	std::printf("NHL27PROBEARM: seq=%llu tick=%llu armed=%u%s\n",
+	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(tick),
+	            off ? 0u : 1u, off ? " reason=killswitch" : "");
+}
+
 static uint64_t HostBufHash(const void* data, uint64_t size) {
 	uint64_t h = 0xcbf29ce484222325ull;
 	const auto* p = static_cast<const uint8_t*>(data);
@@ -2230,6 +2272,10 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
                          uint64_t marked, const char* host_kind, uint64_t host_id,
                          uint64_t host_off, uint64_t uploaded, bool fresh,
                          uint64_t host_bytes_hash) {
+	// v4.2: inert until the first crest draw arms the probe.
+	if (!HostBufProbeArmed()) {
+		return;
+	}
 	if (size == 0 || size > 4096) {
 		return;
 	}
@@ -2317,8 +2363,10 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		    source = UploadCopies(buffer, copies, total_size);
 	    });
 	walk_timer.Stop();
-	g_last_sync_bytes = total_size;
-	if (source && size <= 8192) {
+	if (HostBufProbeArmed()) {
+		g_last_sync_bytes = total_size;
+	}
+	if (source && size <= 8192 && HostBufProbeArmed()) {
 		for (const auto& copy: copies) {
 			const auto address = buffer.CpuAddress() + copy.dstOffset;
 			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync\n",
@@ -2555,7 +2603,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			} else {
 				std::memcpy(mapped, reinterpret_cast<const void*>(vaddr), size);
 			}
-			const uint64_t stream_host_hash = HostBufHash(mapped, size);
+			const uint64_t stream_host_hash =
+			    HostBufProbeArmed() ? HostBufHash(mapped, size) : 0;
 			m_stream_buffer.Commit();
 			LogBindProbe(m_memory_tracker, "streamcopy", vaddr, size, bufupload_marked, "stream",
 			             0, offset, size, true, stream_host_hash);
@@ -2586,7 +2635,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		if (bon) bs.ob_syncs.fetch_add(1, std::memory_order_relaxed);
 		synced_from_image = SynchronizeBuffer(buffer, vaddr, size, is_written, is_texel_buffer);
 	}
-	if (plain_read) {
+	if (plain_read && HostBufProbeArmed()) {
 		const uint64_t up = g_last_sync_bytes;
 		LogBindProbe(m_memory_tracker, "sync", vaddr, size, bufupload_marked, "slot",
 		             SlotKey(id), buffer.Offset(vaddr), up, up != 0,

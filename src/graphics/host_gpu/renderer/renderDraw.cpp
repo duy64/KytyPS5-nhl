@@ -535,6 +535,10 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    pixel->push_dwords[7], panel_rt ? 1u : 0u, crest_class ? 1u : 0u,
 		    static_cast<unsigned long long>(state_hash));
 		if (crest_class) {
+			// Probe v4.2: the first crest draw arms the bind probe;
+			// before this, boot/title ran probe-free. Arm first so
+			// this draw's own HOSTBUF joins against live BIND state.
+			ArmHostBufProbe(probe_seq, tick);
 			dump_crest_vertices(probe_seq);
 		}
 	};

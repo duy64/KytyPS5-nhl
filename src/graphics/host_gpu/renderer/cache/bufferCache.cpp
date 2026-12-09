@@ -2199,6 +2199,16 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 // and logs every bind where the two diverge on a hit path (a stale
 // serve), every backing-store divergence, and a 1/1024 baseline.
 // Fresh paths (stream copy, sync upload) update the host hash.
+// v4.1 (#270 r1 boot stall, attempts 1-2 NAV_FAIL at the title
+// screen): v4.0 called tracker.IsRegionCpuModified/GpuModified on
+// every small bind. Existing bind paths short-circuit those queries
+// behind epoch equality; taken unconditionally they invert lock
+// order against the fault thread (tracker spinlock held during
+// host-buffer invalidation while waiting on GPU progress) and the
+// GPU thread spins forever - flips continue, draws stop, the guest
+// never leaves the title screen. The probe now takes no tracker
+// lock: hashes are lock-free reads of ranges the callers have
+// already proven tracker-clean or just uploaded from.
 static uint64_t HostBufHash(const void* data, uint64_t size) {
 	uint64_t h = 0xcbf29ce484222325ull;
 	const auto* p = static_cast<const uint8_t*>(data);
@@ -2233,8 +2243,11 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		has_backing  = true;
 		backing_hash = HostBufHash(backing, size);
 	}
-	const bool cpu_mod = tracker.IsRegionCpuModified(vaddr, size);
-	const bool gpu_mod = tracker.IsRegionGpuModified(vaddr, size);
+	// v4.1: no tracker queries here (see header note) - the tracker
+	// spinlock must not be taken unconditionally inside bind paths.
+	(void)tracker;
+	const bool cpu_mod = false;
+	const bool gpu_mod = false;
 	const uint64_t key = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
 	const char*    why = nullptr;
 	uint64_t       known_host = 0;

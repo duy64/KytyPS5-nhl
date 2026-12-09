@@ -2242,13 +2242,33 @@ BufferId BufferCache::CreateBuffer(uint64_t vaddr, uint64_t size) {
 // the readable share. Backing-store reads stay unguarded (the
 // backing store is never protected), and fresh-path host hashes
 // fall back to the backing bytes the upload actually copied.
+// v4.4 (#274 menu crawl, avg_fps=1.4): fault-safe reads fixed the
+// freeze but not the cost - armed at boot, the probe ran its
+// protection walk, guest hash, backing lookup and printf on every
+// small bind through the menus (90,847 BIND lines in ~18 minutes),
+// frame rate collapsed to 1-2 fps, and the GameExperience confirm's
+// pace guard never passed, so the run never reached a game. v4.4
+// cuts the cost where the measurement does not live: (1) the arm
+// fires only on a crest draw into the in-game 1281x720 target -
+// menus and hub (whose boards render logos fine and are not the
+// defect surface) run probe-free, one atomic load per bind;
+// (2) after the arm, binds above the 384-byte board class on
+// non-fresh paths are sampled 1-in-8 (stride logged on every BIND
+// line), while fresh binds - the host-hash map writers - and
+// 384-byte-class binds stay full-coverage, so board-window
+// evidence is unchanged; (3) the backing hash is computed only
+// when a line can print (stale-serve candidate or the seq%16
+// diverge/baseline cadence), preserving join semantics. The
+// baseline/protected cadence (seq%1024) is a subset of the sampled
+// seqs, so the readable-share sample stays unbiased.
 static std::atomic<uint32_t> g_hostbuf_probe_state {0}; // 0 unarmed, 1 armed, 2 disabled
 
 bool HostBufProbeArmed() noexcept {
 	return g_hostbuf_probe_state.load(std::memory_order_acquire) == 1u;
 }
 
-void ArmHostBufProbe(uint64_t seq, uint64_t tick) noexcept {
+void ArmHostBufProbe(uint64_t seq, uint64_t tick, uint32_t rt_width,
+                     uint32_t rt_height) noexcept {
 	if (g_hostbuf_probe_state.load(std::memory_order_acquire) != 0u) {
 		return;
 	}
@@ -2259,9 +2279,9 @@ void ArmHostBufProbe(uint64_t seq, uint64_t tick) noexcept {
 	                                                   std::memory_order_acq_rel)) {
 		return;
 	}
-	std::printf("NHL27PROBEARM: seq=%llu tick=%llu armed=%u%s\n",
+	std::printf("NHL27PROBEARM: seq=%llu tick=%llu armed=%u rt=%ux%u%s\n",
 	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(tick),
-	            off ? 0u : 1u, off ? " reason=killswitch" : "");
+	            off ? 0u : 1u, rt_width, rt_height, off ? " reason=killswitch" : "");
 }
 
 static uint64_t HostBufHash(const void* data, uint64_t size) {
@@ -2302,16 +2322,20 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	}
 	static std::unordered_map<uint64_t, uint64_t> host_hash;
 	static std::mutex                             host_hash_mutex;
-	const uint64_t seq      = g_bind_probe_seq.fetch_add(1, std::memory_order_relaxed) + 1;
-	const bool     readable = ProbeGuestReadable(tracker, vaddr, size);
+	const uint64_t seq = g_bind_probe_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+	// v4.4 sampling: fresh binds (host-hash map writers) and the
+	// 384-byte board class stay full-coverage; larger non-fresh
+	// binds are probed 1-in-8. Sampled-out binds do no protection
+	// walk, no hashing, no backing lookup, no map access.
+	const uint32_t stride = (size <= 384 || fresh) ? 1u : 8u;
+	if ((seq % stride) != 0u) {
+		return;
+	}
+	const bool readable = ProbeGuestReadable(tracker, vaddr, size);
 	const uint64_t guest_hash =
 	    readable ? HostBufHash(reinterpret_cast<const void*>(vaddr), size) : 0;
-	uint64_t       backing_hash = 0;
-	bool           has_backing  = false;
-	if (const void* backing = Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
-		has_backing  = true;
-		backing_hash = HostBufHash(backing, size);
-	}
+	uint64_t backing_hash = 0;
+	bool     has_backing  = false;
 	// v4.1: no tracker-lock queries here (see header note). The v4.3
 	// protection check above takes only the PageManager's spin guard.
 	const bool cpu_mod = false;
@@ -2336,11 +2360,22 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 			have_host      = true;
 		}
 	}
+	const bool stale = readable && !fresh && have_host && known_host != guest_hash;
+	// v4.4: the backing hash feeds only printable lines - a
+	// stale-serve line (the join checks backing first) or the
+	// seq%16 diverge/baseline cadence (seq%1024 is a subset).
+	// Protected lines are inconclusive in the join regardless.
+	if (readable && (stale || (seq % 16u) == 0u)) {
+		if (const void* backing = Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
+			has_backing  = true;
+			backing_hash = HostBufHash(backing, size);
+		}
+	}
 	if (!readable) {
 		if ((seq % 1024u) == 0u) {
 			why = "protected";
 		}
-	} else if (!fresh && have_host && known_host != guest_hash) {
+	} else if (stale) {
 		why = "stale-serve";
 	} else if (has_backing && backing_hash != guest_hash && (seq % 16u) == 0u) {
 		why = "backing-diverge";
@@ -2351,12 +2386,12 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		return;
 	}
 	std::printf("NHL27BIND: seq=%llu vaddr=0x%llx size=%llu path=%s marked=%llu cpu=%u gpu=%u "
-	            "prot=%u ghash=%016llx bhash=%016llx bpres=%u hhash=%016llx hknown=%u "
-	            "host=%s%llu+%llu up=%llu why=%s\n",
+	            "prot=%u stride=%u ghash=%016llx bhash=%016llx bpres=%u hhash=%016llx "
+	            "hknown=%u host=%s%llu+%llu up=%llu why=%s\n",
 	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(vaddr),
 	            static_cast<unsigned long long>(size), path,
 	            static_cast<unsigned long long>(marked), cpu_mod ? 1u : 0u, gpu_mod ? 1u : 0u,
-	            readable ? 0u : 1u, static_cast<unsigned long long>(guest_hash),
+	            readable ? 0u : 1u, stride, static_cast<unsigned long long>(guest_hash),
 	            static_cast<unsigned long long>(backing_hash), has_backing ? 1u : 0u,
 	            static_cast<unsigned long long>(known_host), have_host ? 1u : 0u, host_kind,
 	            static_cast<unsigned long long>(host_id),

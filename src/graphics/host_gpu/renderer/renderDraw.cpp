@@ -552,11 +552,19 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		    pixel->push_dwords[7], panel_rt ? 1u : 0u, crest_class ? 1u : 0u,
 		    static_cast<unsigned long long>(state_hash));
 		if (crest_class) {
-			// Probe v4.2: the first crest draw arms the bind probe;
-			// before this, boot/title ran probe-free. Arm first so
-			// this draw's own HOSTBUF joins against live BIND state.
-			ArmHostBufProbe(probe_seq, tick);
-			dump_crest_vertices(probe_seq);
+			// Probe v4.4: only a crest draw into the in-game
+			// 1281x720 target arms the bind probe. Menus draw
+			// crests into other targets (512x512 at boot) and run
+			// probe-free; hub boards are not the defect surface.
+			// Arm first so this draw's own HOSTBUF joins against
+			// live BIND state; the crest dump runs only armed.
+			if (rt_info.extent.width == 1281u && rt_info.extent.height == 720u) {
+				ArmHostBufProbe(probe_seq, tick, rt_info.extent.width,
+				                rt_info.extent.height);
+			}
+			if (HostBufProbeArmed()) {
+				dump_crest_vertices(probe_seq);
+			}
 		}
 	};
 	for (size_t i = 0; i < pixel->images.size(); i++) {

@@ -31,12 +31,15 @@ struct GraphicContext;
 class CommandScheduler;
 class TextureCache;
 
-// NHL27HOSTBUF probe v4.2 arm gate: the probe does no work until the
-// first crest draw arms it (renderDraw calls ArmHostBufProbe). Bind
-// paths check HostBufProbeArmed() - one atomic load - and return.
+// NHL27HOSTBUF probe arm gate: the probe does no work until
+// renderDraw arms it. v4.4: the arm fires only on a crest draw into
+// the in-game 1281x720 target (menus draw crests into other targets,
+// e.g. 512x512 at boot, and must run probe-free). Bind paths check
+// HostBufProbeArmed() - one atomic load - and return.
 // KYTY_HOSTBUF_PROBE=0 latches the probe off at the first arm attempt.
 [[nodiscard]] bool HostBufProbeArmed() noexcept;
-void               ArmHostBufProbe(uint64_t seq, uint64_t tick) noexcept;
+void               ArmHostBufProbe(uint64_t seq, uint64_t tick, uint32_t rt_width,
+                                   uint32_t rt_height) noexcept;
 
 using BufferId = Common::SlotId;
 inline constexpr BufferId NULL_BUFFER_ID {0};

@@ -327,6 +327,8 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 		if (!dump_sampled) {
 			return;
 		}
+		// Probe v4.6: time the crest dump (HOSTBUF + CRESTVB) for the FRAME line.
+		FrameBreakdown::Timer hostbuf_timer(FrameBreakdown::g_counters.probe_hostbuf_ns);
 		std::printf("NHL27CRESTVB: seq=%llu tick=%llu vbs=%d index_addr=0x%llx "
 		            "index_elem=%u index_count=%u\n",
 		            static_cast<unsigned long long>(seq),
@@ -530,6 +532,7 @@ static void LogDrawStateProbe(const CommandBuffer& buffer, uint32_t index_count,
 			}
 		}
 		if (print_state) {
+		FrameBreakdown::Add(FrameBreakdown::g_counters.ds_lines);
 		std::printf(
 		    "NHL27DRAWSTATE: seq=%llu tick=%llu tex=0x%llx fmt=%u extent=%ux%u levels=%u "
 		    "layers=%u slot=%lld table=%lld mipmode=%u mipviews=%llu viewfmt=%s viewtype=%u "

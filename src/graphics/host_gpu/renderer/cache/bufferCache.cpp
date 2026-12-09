@@ -2322,8 +2322,42 @@ static uint64_t HostBufHash(const void* data, uint64_t size) {
 // spun on the guard under contention - the #275 crawl. A copy
 // that cannot be taken logs inconclusive: prot=1 (read-watched),
 // busy=1 (guard contended), big=1 (over the copy cap).
+// Probe v4.6 per-frame copy budget: at most 64 budgeted copies per presented frame.
+// Fresh 384-byte board-class binds (the conviction surface) are exempt. The frame id is
+// FaultCost::epoch, bumped on every presented flip under KYTY_PERF_STATS; if the epoch
+// never moves (perf stats off), the budget refills after 4096 skips so it can never wedge
+// shut - the bound becomes a rate bound instead of a frame bound. Races on the counters
+// are benign: the budget is a cost bound, not an exact count.
+static std::atomic<uint64_t> g_probe_budget_epoch {0};
+static std::atomic<uint64_t> g_probe_budget_count {0};
+static std::atomic<uint64_t> g_probe_budget_skips {0};
+
+static bool ProbeBudgetTake(bool exempt) noexcept {
+	if (exempt) {
+		return true;
+	}
+	const uint64_t epoch = FrameBreakdown::g_fault_cost.epoch.load(std::memory_order_relaxed);
+	if (g_probe_budget_epoch.load(std::memory_order_relaxed) != epoch) {
+		g_probe_budget_epoch.store(epoch, std::memory_order_relaxed);
+		g_probe_budget_count.store(0, std::memory_order_relaxed);
+	}
+	if (g_probe_budget_count.fetch_add(1, std::memory_order_relaxed) < 64u) {
+		return true;
+	}
+	if (g_probe_budget_skips.fetch_add(1, std::memory_order_relaxed) >= 4096u) {
+		g_probe_budget_skips.store(0, std::memory_order_relaxed);
+		g_probe_budget_count.store(0, std::memory_order_relaxed);
+		return true;
+	}
+	FrameBreakdown::Add(FrameBreakdown::g_counters.probe_budget);
+	return false;
+}
+
 static GuestCopyResult ProbeCopyGuest(MemoryTracker& tracker, uint64_t vaddr, uint64_t size,
-                                      uint8_t* out, uint64_t cap) {
+                                      uint8_t* out, uint64_t cap, bool exempt = false) {
+	if (!ProbeBudgetTake(exempt)) {
+		return GuestCopyResult::Budget;
+	}
 	return tracker.TryCopyGuestBytes(vaddr, size, out, cap);
 }
 
@@ -2356,11 +2390,15 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	if ((seq % stride) != 0u) {
 		return;
 	}
+	FrameBreakdown::Timer bind_timer(FrameBreakdown::g_counters.probe_bind_ns);
 	uint8_t copy[4096];
-	const auto copy_result = ProbeCopyGuest(tracker, vaddr, size, copy, sizeof(copy));
+	// v4.6 budget: fresh 384-byte board-class binds are exempt (conviction surface).
+	const auto copy_result =
+	    ProbeCopyGuest(tracker, vaddr, size, copy, sizeof(copy), fresh && size <= 384);
 	const bool readable    = copy_result == GuestCopyResult::Copied;
 	const bool busy        = copy_result == GuestCopyResult::Busy;
 	const bool big         = copy_result == GuestCopyResult::TooBig;
+	const bool budget      = copy_result == GuestCopyResult::Budget;
 	const uint64_t guest_hash = readable ? HostBufHash(copy, size) : 0;
 	uint64_t backing_hash = 0;
 	bool     has_backing  = false;
@@ -2401,7 +2439,7 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	}
 	if (!readable) {
 		if ((seq % 1024u) == 0u) {
-			why = busy ? "busy" : big ? "big" : "protected";
+			why = budget ? "budget" : busy ? "busy" : big ? "big" : "protected";
 		}
 	} else if (stale) {
 		why = "stale-serve";
@@ -2414,12 +2452,12 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		return;
 	}
 	std::printf("NHL27BIND: seq=%llu vaddr=0x%llx size=%llu path=%s marked=%llu cpu=%u gpu=%u "
-	            "prot=%u busy=%u big=%u stride=%u ghash=%016llx bhash=%016llx bpres=%u "
+	            "prot=%u busy=%u big=%u budget=%u stride=%u ghash=%016llx bhash=%016llx bpres=%u "
 	            "hhash=%016llx hknown=%u host=%s%llu+%llu up=%llu why=%s\n",
 	            static_cast<unsigned long long>(seq), static_cast<unsigned long long>(vaddr),
 	            static_cast<unsigned long long>(size), path,
 	            static_cast<unsigned long long>(marked), cpu_mod ? 1u : 0u, gpu_mod ? 1u : 0u,
-	            readable ? 0u : 1u, busy ? 1u : 0u, big ? 1u : 0u, stride,
+	            readable ? 0u : 1u, busy ? 1u : 0u, big ? 1u : 0u, budget ? 1u : 0u, stride,
 	            static_cast<unsigned long long>(guest_hash),
 	            static_cast<unsigned long long>(backing_hash), has_backing ? 1u : 0u,
 	            static_cast<unsigned long long>(known_host), have_host ? 1u : 0u, host_kind,
@@ -2464,12 +2502,13 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 			                                    upload_copy, sizeof(upload_copy));
 			const bool readable = result == GuestCopyResult::Copied;
 			std::printf("NHL27UPLOAD: vaddr=0x%llx size=%llu hash=%016llx path=sync prot=%u "
-			            "busy=%u big=%u\n",
+			            "busy=%u big=%u budget=%u\n",
 			            static_cast<unsigned long long>(address),
 			            static_cast<unsigned long long>(copy.size),
 			            static_cast<unsigned long long>(readable ? HostBufHash(upload_copy, copy.size) : 0),
 			            readable ? 0u : 1u, result == GuestCopyResult::Busy ? 1u : 0u,
-			            result == GuestCopyResult::TooBig ? 1u : 0u);
+			            result == GuestCopyResult::TooBig ? 1u : 0u,
+			            result == GuestCopyResult::Budget ? 1u : 0u);
 		}
 	}
 	if (source) {

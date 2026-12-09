@@ -88,6 +88,16 @@ struct Counters {
 	std::atomic<uint64_t> draw_prep_ns {0};     // PrepareDrawRenderState entry -> vkCmd draw
 	std::atomic<uint64_t> draws {0};            // draw calls emitted (indirect = 1 call)
 	std::atomic<uint64_t> dispatches {0};       // guest compute dispatches emitted
+	// NHL27HOSTBUF probe v4.6: probe cost visibility. #276 crawled at the Ice transition with
+	// faults at 10 ms and gpu_thread_busy at 1.17 s of a 10.6 s frame; these fields name the
+	// probe's own share of busy time and its guard traffic so one run attributes the stall.
+	std::atomic<uint64_t> probe_copy_ns {0};    // TryCopyGuestBytes wall time, all probe callers
+	std::atomic<uint64_t> probe_bind_ns {0};    // LogBindProbe body after stride sampling
+	std::atomic<uint64_t> probe_hostbuf_ns {0}; // crest dump body (HOSTBUF + CRESTVB)
+	std::atomic<uint64_t> probe_calls {0};      // TryCopyGuestBytes calls
+	std::atomic<uint64_t> probe_busy {0};       // TryCopyGuestBytes Busy results
+	std::atomic<uint64_t> probe_budget {0};     // binds/uploads skipped by the per-frame budget
+	std::atomic<uint64_t> ds_lines {0};         // NHL27DRAWSTATE lines printed
 	// These are inclusive aggregates: graphics program lookup and color-target resolution
 	// contain shared graphics work, while descriptor preparation also includes compute paths.
 	std::atomic<uint64_t> prep_graphics_programs_ns {0};
@@ -971,6 +981,13 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	const uint64_t port_fpages       = Take(c.port_fault_pages);
 	const uint64_t port_gcs          = Take(c.port_gc_scans);
 	const uint64_t port_gcskip       = Take(c.port_gc_sparse_skips);
+	const uint64_t probe_copy_ns     = Take(c.probe_copy_ns);
+	const uint64_t probe_bind_ns     = Take(c.probe_bind_ns);
+	const uint64_t probe_hostbuf_ns  = Take(c.probe_hostbuf_ns);
+	const uint64_t probe_calls       = Take(c.probe_calls);
+	const uint64_t probe_busy        = Take(c.probe_busy);
+	const uint64_t probe_budget      = Take(c.probe_budget);
+	const uint64_t ds_lines          = Take(c.ds_lines);
 	uint64_t gb[GB_COUNT];
 	for (size_t i = 0; i < GB_COUNT; ++i) {
 		gb[i] = Take(g_gpu_busy_ns[i]);
@@ -987,7 +1004,9 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	std::printf("NHL27FRAME fps=%.1f frame=%.2fms frames=%" PRIu64
 	            " gpu_thread_busy=%.2fms wait_gpu=%.2fms(%.2f) readback=%.2fms(%.2f) "
 	            "faults=%.2fms(%.2f) compile=%.2fms(%.3f) draw_prep=%.2fms(%.1fus/draw) "
-	            "draws=%.1f dispatches=%.1f vblanks=%llu,%llu,%llu,%llu,%llu idle=%.2fms gaps=%.1f,%.1f,%.1f,%.1f\n",
+	            "draws=%.1f dispatches=%.1f vblanks=%llu,%llu,%llu,%llu,%llu idle=%.2fms gaps=%.1f,%.1f,%.1f,%.1f "
+	            "probe_copy=%.2fms probe_bind=%.2fms probe_hostbuf=%.2fms probe_calls=%.1f probe_busy=%.1f "
+	            "probe_budget=%.1f ds_lines=%.1f\n",
 	            static_cast<double>(frames) / seconds, ms(frame_ns), frames, ms(busy_ns),
 	            ms(wait_ns), per(wait_count), ms(readback_ns), per(readback_n), ms(fault_ns),
 	            per(fault_n), ms(compile_ns), per(compile_n), ms(draw_prep_ns), draw_us,
@@ -997,7 +1016,8 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	            static_cast<unsigned long long>(Take(c.flip_vblanks[3])),
 	            static_cast<unsigned long long>(Take(c.flip_vblanks[4])), ms(Take(c.idle_ns)),
 	            per(Take(c.idle_gaps[0])), per(Take(c.idle_gaps[1])), per(Take(c.idle_gaps[2])),
-	            per(Take(c.idle_gaps[3])));
+	            per(Take(c.idle_gaps[3])), ms(probe_copy_ns), ms(probe_bind_ns), ms(probe_hostbuf_ns),
+	            per(probe_calls), per(probe_busy), per(probe_budget), per(ds_lines));
 	// Flush every line: when stdout is a pipe (the launcher pipes into
 	// Tee-Object) libc uses a block buffer, so without this the window lines
 	// arrive minutes late and an automated collector cannot attribute them.

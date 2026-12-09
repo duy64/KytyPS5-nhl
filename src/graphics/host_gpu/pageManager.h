@@ -10,8 +10,10 @@ namespace Libs::Graphics {
 
 enum class PageFaultAccess { Read, Write, Execute, Unknown };
 
-// Result of PageManager::TryCopyGuestBytes (NHL27HOSTBUF probe v4.5).
-enum class GuestCopyResult { Copied, Protected, Busy, TooBig };
+// Result of PageManager::TryCopyGuestBytes (NHL27HOSTBUF probe v4.5). Budget is never
+// returned by PageManager itself: the v4.6 probe budget layer in bufferCache.cpp returns
+// it when the per-frame copy budget is exhausted (inconclusive, like Busy).
+enum class GuestCopyResult { Copied, Protected, Busy, TooBig, Budget };
 
 // KYTY_PERF_STATS diagnostics: page-protection changes and GPU-tracking faults.
 struct ProtectStats {

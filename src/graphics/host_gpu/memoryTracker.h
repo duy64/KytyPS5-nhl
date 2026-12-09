@@ -43,6 +43,9 @@ public:
 		}
 		return false;
 	}
+	void               MarkRegionAsCpuModified(uint64_t vaddr, uint64_t size);
+	void               MarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
+	void               UnmarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
 	// Whether any page of [vaddr, vaddr + size) is read-protected (holds GPU-written bytes
 	// not yet downloaded), so a direct CPU read of it would fault. Asks the PageManager,
 	// which owns the watchers; takes only its per-region spin guard, never a tracker lock,
@@ -63,9 +66,13 @@ public:
 		}
 		return false;
 	}
-	void               MarkRegionAsCpuModified(uint64_t vaddr, uint64_t size);
-	void               MarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
-	void               UnmarkRegionAsGpuModified(uint64_t vaddr, uint64_t size);
+
+	// Releases the GPU's claim on the range's pages and gives them to the CPU in one critical
+	// section (upstream PR 1412). As two calls the halves are not atomic: an upload on another
+	// thread can mark a page GPU-dirty in between, and RegionManager then exits on "CPU dirty
+	// state conflicts with GPU dirty state". The guest is writing these bytes, so a GPU write
+	// in between is superseded; the claim covers whole pages (only redundant uploads).
+	void               TakeGpuPagesForCpu(uint64_t vaddr, uint64_t size);
 	void               UntrackMemory(uint64_t vaddr, uint64_t size);
 	// CPU writes/invalidations and newly published initially-dirty regions invalidate BDA preparation.
 	[[nodiscard]] uint64_t CpuModificationGeneration() const noexcept {
@@ -268,20 +275,8 @@ public:
 	                               Func&& func) {
 		ValidateRange(vaddr, size);
 		CheckNotInUploadCallback();
-		const auto end = vaddr + size;
-		// [begin, end). The outermost call of a thread reuses one vector (an allocation per call was
-		// 0.4% of the execution thread); func may call back in, which then takes its own.
-		thread_local std::vector<std::pair<uint64_t, uint64_t>> t_spans;
-		thread_local uint32_t                                   t_depth = 0;
-		std::vector<std::pair<uint64_t, uint64_t>>              local;
-		const bool reuse = t_depth == 0;
-		auto&      spans = reuse ? t_spans : local;
-		spans.clear();
-		struct Depth {
-			uint32_t& depth;
-			explicit Depth(uint32_t& d): depth(d) { depth++; }
-			~Depth() { depth--; }
-		} const nesting(t_depth);
+		const auto                                  end = vaddr + size;
+		std::vector<std::pair<uint64_t, uint64_t>> spans; // [begin, end)
 		const auto add = [&](uint64_t begin, uint64_t finish) {
 			begin  = std::max(begin, vaddr);
 			finish = std::min(finish, end);

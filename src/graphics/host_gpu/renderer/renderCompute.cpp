@@ -1397,6 +1397,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	bool indirect_writes = false;
 	{
 		FrameBreakdown::Timer buffers_timer(FrameBreakdown::g_counters.dc_buffers_ns);
+		FrameBreakdown::DcBufScope buf_scope(FrameBreakdown::DcBufScope::Kind::Find);
 		FindBuffers(std::span {&descriptor_stage, 1u});
 		// New target buffers must exist before PrepareBda uploads the CPU writes of cached buffers.
 		indirect_writes = PrepareIndirectWriteTargets(m_context, bindings);
@@ -1415,6 +1416,7 @@ void RenderExecutor::DispatchDirect(uint64_t submit_id, CommandBuffer& buffer,
 	}
 	{
 		FrameBreakdown::Timer buffers_timer(FrameBreakdown::g_counters.dc_buffers_ns);
+		FrameBreakdown::DcBufScope buf_scope(FrameBreakdown::DcBufScope::Kind::Rebind);
 		BindSharedMemory(m_context, input_info, bindings);
 		RebindBuffers(bindings);
 	}
@@ -1808,6 +1810,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	bool indirect_writes = false;
 	{
 		FrameBreakdown::Timer buffers_timer(FrameBreakdown::g_counters.dc_buffers_ns);
+		FrameBreakdown::DcBufScope buf_scope(FrameBreakdown::DcBufScope::Kind::Find);
 		FindBuffers(std::span {&descriptor_stage, 1u});
 		// New target buffers must exist before PrepareBda uploads the CPU writes of cached buffers.
 		indirect_writes = PrepareIndirectWriteTargets(m_context, bindings);
@@ -1828,6 +1831,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 
 	// Acquiring arguments can merge cache buffers; finalize shader bindings afterward.
 	FrameBreakdown::Timer args_timer(FrameBreakdown::g_counters.dc_buffers_ns);
+	FrameBreakdown::DcBufScope buf_scope(FrameBreakdown::DcBufScope::Kind::Rebind);
 	const auto [args_buffer, args_offset] = m_context.GetBufferCache().ObtainBuffer(
 	    args_addr, sizeof(vk::DispatchIndirectCommand), false);
 	EXIT_IF(args_buffer == nullptr || (args_offset & 3u) != 0);
@@ -1846,6 +1850,7 @@ void RenderExecutor::DispatchIndirect(uint64_t submit_id, CommandBuffer& buffer,
 		    m_dispatch_guard->Record(buffer, *args_buffer, args_offset, args_addr);
 	}
 	RebindBuffers(bindings);
+	buf_scope.Stop();
 	args_timer.Stop();
 	{
 		FrameBreakdown::Timer descriptors_timer(FrameBreakdown::g_counters.dc_descriptors_ns);

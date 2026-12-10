@@ -2391,6 +2391,9 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		return;
 	}
 	FrameBreakdown::Timer bind_timer(FrameBreakdown::g_counters.probe_bind_ns);
+	// v4.8: also charge the dispatch buffers split when inside a dispatch scope.
+	FrameBreakdown::Timer dc_probe_timer(FrameBreakdown::g_counters.dc_buf_probe_ns,
+	                                     FrameBreakdown::g_dc_buf_scope > 0);
 	uint8_t copy[4096];
 	// v4.6 budget: fresh 384-byte board-class binds are exempt (conviction surface).
 	const auto copy_result =

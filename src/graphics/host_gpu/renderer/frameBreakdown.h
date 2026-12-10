@@ -166,6 +166,16 @@ struct Counters {
 	std::atomic<uint64_t> dc_textures_ns {0};     // RebindImages
 	std::atomic<uint64_t> dc_buffers_ns {0};      // FindBuffers + PrepareBda + shared memory + RebindBuffers
 	std::atomic<uint64_t> dc_bda_ns {0};          // PrepareBda (subset of buffers)
+	// NHL27HOSTBUF probe v4.8: split of dc_buffers_ns. find = FindBuffers +
+	// PrepareIndirectWriteTargets scope; rebind = BindSharedMemory + RebindBuffers
+	// scope; probe = probe-hook time inside either scope (LogBindProbe body +
+	// TryCopyGuestBytes); sync_uploads/sync_bytes = SynchronizeBuffer uploads
+	// recorded inside either scope (delta of the global sync counters).
+	std::atomic<uint64_t> dc_buf_find_ns {0};
+	std::atomic<uint64_t> dc_buf_rebind_ns {0};
+	std::atomic<uint64_t> dc_buf_probe_ns {0};
+	std::atomic<uint64_t> dc_buf_sync_uploads {0};
+	std::atomic<uint64_t> dc_buf_sync_bytes {0};
 	std::atomic<uint64_t> dc_descriptors_ns {0};  // CommitBindings
 	std::atomic<uint64_t> dc_pipeline_ns {0};     // GetComputePipeline + PrepareBindings + bindPipeline
 	std::atomic<uint64_t> dc_barrier_ns {0};      // write-hazard and access barriers
@@ -679,6 +689,46 @@ private:
 	bool                   m_active;
 };
 
+// NHL27HOSTBUF probe v4.8: RAII for one dispatch buffers scope. Times the scope
+// into dc_buf_find_ns or dc_buf_rebind_ns, snapshots the global sync counters so
+// uploads recorded inside the scope are attributed to it, and raises
+// g_dc_buf_scope so probe hooks inside the scope also charge dc_buf_probe_ns.
+inline thread_local int g_dc_buf_scope = 0;
+struct DcBufScope {
+	enum class Kind { Find, Rebind };
+	Timer    timer;
+	uint64_t sync_uploads0;
+	uint64_t sync_bytes0;
+	bool     on;
+	explicit DcBufScope(Kind kind) noexcept
+	    : timer(kind == Kind::Find ? g_counters.dc_buf_find_ns : g_counters.dc_buf_rebind_ns),
+	      sync_uploads0(g_counters.sync_uploads.load(std::memory_order_relaxed)),
+	      sync_bytes0(g_counters.sync_bytes.load(std::memory_order_relaxed)), on(Enabled()) {
+		if (on) {
+			++g_dc_buf_scope;
+		}
+	}
+	~DcBufScope() { Stop(); }
+	void Stop() {
+		if (!on) {
+			return;
+		}
+		on = false;
+		--g_dc_buf_scope;
+		const uint64_t uploads =
+		    g_counters.sync_uploads.load(std::memory_order_relaxed) - sync_uploads0;
+		const uint64_t bytes = g_counters.sync_bytes.load(std::memory_order_relaxed) - sync_bytes0;
+		if (uploads != 0) {
+			g_counters.dc_buf_sync_uploads.fetch_add(uploads, std::memory_order_relaxed);
+		}
+		if (bytes != 0) {
+			g_counters.dc_buf_sync_bytes.fetch_add(bytes, std::memory_order_relaxed);
+		}
+	}
+	DcBufScope(const DcBufScope&)            = delete;
+	DcBufScope& operator=(const DcBufScope&) = delete;
+};
+
 // NHL27TEXTURES: breakdown of dp_textures_ns. Everything is gated on TexScope, which is held by the three
 // dp_textures_ns blocks (so compute / other callers of the same functions are not counted).
 // Top level (sequential, inside dp_textures_ns): resolve, bind, rebind, rt_rediscover, rt_color, rt_depth.
@@ -938,6 +988,11 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 	const uint64_t dc_textures_ns    = Take(c.dc_textures_ns);
 	const uint64_t dc_buffers_ns     = Take(c.dc_buffers_ns);
 	const uint64_t dc_bda_ns         = Take(c.dc_bda_ns);
+	const uint64_t dc_buf_find_ns    = Take(c.dc_buf_find_ns);
+	const uint64_t dc_buf_rebind_ns  = Take(c.dc_buf_rebind_ns);
+	const uint64_t dc_buf_probe_ns   = Take(c.dc_buf_probe_ns);
+	const uint64_t dc_buf_sync_uploads = Take(c.dc_buf_sync_uploads);
+	const uint64_t dc_buf_sync_bytes   = Take(c.dc_buf_sync_bytes);
 	const uint64_t dc_descriptors_ns = Take(c.dc_descriptors_ns);
 	const uint64_t dc_pipeline_ns    = Take(c.dc_pipeline_ns);
 	const uint64_t dc_barrier_ns     = Take(c.dc_barrier_ns);
@@ -1152,11 +1207,13 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 			                        ms(dc_record_ns);
 			std::printf("NHL27DISPATCHPREP total=%.2fms materialize=%.2fms textures=%.2fms buffers=%.2fms "
 			            "bda=%.2fms descriptors=%.2fms pipeline=%.2fms barrier=%.2fms record=%.2fms "
-			            "other=%.2fms count=%.1f bind_skipped=%.1f\n",
+			            "other=%.2fms count=%.1f bind_skipped=%.1f "
+			            "buf_find=%.2fms buf_rebind=%.2fms buf_probe=%.2fms buf_syncs=%.1f buf_kb=%.1f\n",
 			            ms(dc_total_ns), ms(dc_materialize_ns), ms(dc_textures_ns), ms(dc_buffers_ns),
 			            ms(dc_bda_ns), ms(dc_descriptors_ns), ms(dc_pipeline_ns), ms(dc_barrier_ns),
 			            ms(dc_record_ns), std::max(0.0, ms(dc_total_ns) - dc_named), per(dc_handled),
-			            per(dc_bind_skipped));
+			            per(dc_bind_skipped), ms(dc_buf_find_ns), ms(dc_buf_rebind_ns),
+			            ms(dc_buf_probe_ns), per(dc_buf_sync_uploads), per(dc_buf_sync_bytes) / 1024.0);
 			if (dc_ahead_attempts || dc_ahead_hits || dc_ahead_invalid) {
 				std::printf("NHL27COMPUTEAHEAD attempts=%.1f ready=%.1f hits=%.1f invalid=%.1f "
 				            "resolve=%.2fms validate=%.2fms\n", per(dc_ahead_attempts), per(dc_ahead_ready),

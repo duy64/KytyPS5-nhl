@@ -464,6 +464,8 @@ GuestCopyResult PageManager::TryCopyGuestBytes(uint64_t vaddr, uint64_t size, ui
 	// Probe v4.6: time every copy so the FRAME line attributes probe cost. The timer is
 	// gated on KYTY_PERF_STATS like every other FRAME bucket; the copy itself is unchanged.
 	FrameBreakdown::Timer copy_timer(FrameBreakdown::g_counters.probe_copy_ns);
+	FrameBreakdown::Timer dc_probe_timer(FrameBreakdown::g_counters.dc_buf_probe_ns,
+	                                     FrameBreakdown::g_dc_buf_scope > 0);
 	FrameBreakdown::Add(FrameBreakdown::g_counters.probe_calls);
 	if (size > cap) {
 		return GuestCopyResult::TooBig;

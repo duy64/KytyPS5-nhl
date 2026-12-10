@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 
 #include <array>
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 
@@ -566,9 +567,28 @@ private:
 	static constexpr size_t                                  StreamMemoSlots = 1024;
 	std::unique_ptr<std::array<StreamMemo, StreamMemoSlots>> m_stream_memo =
 	    std::make_unique<std::array<StreamMemo, StreamMemoSlots>>();
-	static constexpr size_t                                  ObtainMemoSlots = 4096;
-	std::unique_ptr<std::array<ObtainMemo, ObtainMemoSlots>> m_obtain_memo =
-	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
+	// NHL27VMEMO (#280 r1: vertex_index = 181 us/draw, 96% of draw_prep): the obtain memo is
+	// 4-way set-associative. A frame issues ~11k distinct plain-read range obtains (vertex/index
+	// merged ranges plus descriptor binds) against 4096 single-entry slots, so ranges evict each
+	// other and every eviction re-runs the IsRegionCpuModified walk + SynchronizeBuffer. Ways
+	// keep the same validity rule per entry; KYTY_OBTAIN_MEMO_WAYS=1 restores single-entry.
+	static constexpr size_t ObtainMemoSlots = 4096;
+	static constexpr size_t ObtainMemoWays  = 4;
+	struct ObtainMemoSet {
+		ObtainMemo ways[ObtainMemoWays] {};
+		uint64_t   last_used[ObtainMemoWays] {};
+		uint64_t   tick = 0;
+	};
+	std::unique_ptr<std::array<ObtainMemoSet, ObtainMemoSlots>> m_obtain_memo =
+	    std::make_unique<std::array<ObtainMemoSet, ObtainMemoSlots>>();
+	static uint32_t ObtainMemoWayCount() {
+		static const uint32_t ways = [] {
+			const char* env = std::getenv("KYTY_OBTAIN_MEMO_WAYS");
+			const long  v   = env != nullptr ? std::strtol(env, nullptr, 10) : 4;
+			return static_cast<uint32_t>(v < 1 ? 1 : (v > 4 ? 4 : v));
+		}();
+		return ways;
+	}
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
 	uint64_t m_gc_tick            = 0;

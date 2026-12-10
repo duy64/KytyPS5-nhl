@@ -2379,8 +2379,26 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	if (size == 0 || size > 4096) {
 		return;
 	}
-	static std::unordered_map<uint64_t, uint64_t> host_hash;
-	static std::mutex                             host_hash_mutex;
+	// Probe v5 (#280 r1 join confound): the host-hash map is keyed by guest range AND host
+	// placement (slot id + offset). v4.x keyed by vaddr+size only: at the two hottest
+	// 384-byte addresses the guest hash was constant across 3,051 samples while the map
+	// cycled through 15-17 hashes, because overlapping larger binds and partial uploads
+	// move host bytes without a matching map update. v5: an entry baselines only on a
+	// full-coverage fresh upload; any fresh bind erases entries whose guest range overlaps
+	// its own (their host bytes may have moved); a bind resolving to a different slot or
+	// offset than its entry reports slot-moved (inconclusive), never stale-serve.
+	struct HostHashEntry {
+		uint64_t hash;
+		uint64_t vaddr;
+		uint64_t size;
+		uint64_t host_id;
+		uint64_t host_off;
+	};
+	static std::unordered_map<uint64_t, HostHashEntry> host_hash;
+	// 64 KiB-block index of map keys, so overlap invalidation touches only nearby entries
+	// (bind sizes are <= 4096, so a range spans at most two blocks).
+	static std::unordered_map<uint64_t, std::vector<uint64_t>> host_hash_blocks;
+	static std::mutex                                          host_hash_mutex;
 	const uint64_t seq = g_bind_probe_seq.fetch_add(1, std::memory_order_relaxed) + 1;
 	// v4.4 sampling: fresh binds (host-hash map writers) and the
 	// 384-byte board class stay full-coverage; larger non-fresh
@@ -2413,20 +2431,62 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	const char*    why = nullptr;
 	uint64_t       known_host = 0;
 	bool           have_host  = false;
+	bool           slot_moved = false;
 	{
 		std::lock_guard<std::mutex> lock(host_hash_mutex);
 		const auto it = host_hash.find(key);
-		if (it != host_hash.end()) {
-			have_host  = true;
-			known_host = it->second;
-		}
-		if (fresh && host_hash_valid) {
-			if (host_hash.size() > 65536) {
-				host_hash.clear();
+		if (it != host_hash.end() && it->second.vaddr == vaddr && it->second.size == size) {
+			if (it->second.host_id == host_id && it->second.host_off == host_off) {
+				have_host  = true;
+				known_host = it->second.hash;
+			} else {
+				slot_moved = true;
 			}
-			host_hash[key] = host_bytes_hash;
-			known_host     = host_bytes_hash;
-			have_host      = true;
+		}
+		if (fresh) {
+			// Any fresh upload may have rewritten host bytes under overlapping entries.
+			const uint64_t block_lo = vaddr >> 16u;
+			const uint64_t block_hi = (vaddr + size - 1) >> 16u;
+			for (uint64_t block = block_lo; block <= block_hi; block++) {
+				const auto bit = host_hash_blocks.find(block);
+				if (bit == host_hash_blocks.end()) {
+					continue;
+				}
+				for (const uint64_t other_key : bit->second) {
+					const auto e = host_hash.find(other_key);
+					if (e == host_hash.end()) {
+						continue;
+					}
+					const auto& en = e->second;
+					if (en.vaddr < vaddr + size && vaddr < en.vaddr + en.size &&
+					    !(en.vaddr == vaddr && en.size == size)) {
+						host_hash.erase(e);
+					}
+				}
+			}
+			// Baseline only on full coverage: a partial upload leaves host bytes outside the
+			// uploaded ranges at whatever the slot held before, so a full-window hash would
+			// misstate them. Partial fresh uploads erase the entry instead.
+			if (host_hash_valid && uploaded >= size) {
+				if (host_hash.size() > 65536) {
+					host_hash.clear();
+					host_hash_blocks.clear();
+				}
+				if (host_hash.find(key) == host_hash.end()) {
+					host_hash_blocks[vaddr >> 16u].push_back(key);
+					const uint64_t block_hi = (vaddr + size - 1) >> 16u;
+					if (block_hi != (vaddr >> 16u)) {
+						host_hash_blocks[block_hi].push_back(key);
+					}
+				}
+				host_hash[key] = {host_bytes_hash, vaddr, size, host_id, host_off};
+				known_host     = host_bytes_hash;
+				have_host      = true;
+				slot_moved     = false;
+			} else {
+				host_hash.erase(key);
+				have_host = false;
+			}
 		}
 	}
 	const bool stale = readable && !fresh && have_host && known_host != guest_hash;
@@ -2446,6 +2506,8 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 		}
 	} else if (stale) {
 		why = "stale-serve";
+	} else if (slot_moved && (seq % 1024u) == 0u) {
+		why = "slot-moved";
 	} else if (has_backing && backing_hash != guest_hash && (seq % 16u) == 0u) {
 		why = "backing-diverge";
 	} else if ((seq % 1024u) == 0u) {
@@ -2739,17 +2801,41 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	const bool  texel_candidate = !is_written && is_texel_buffer;
 	bool        texel_read      = false;
 	uint64_t    image_version   = 0;
-	ObtainMemo* memo            = nullptr;
-	uint64_t    cpu_epoch       = 0;
+	ObtainMemo*    memo     = nullptr;
+	ObtainMemoSet* memo_set = nullptr;
+	uint64_t       cpu_epoch = 0;
+	const uint32_t memo_ways = ObtainMemoWayCount();
+	// NHL27VMEMO counters price the vertex/index obtain class (plain reads above the small-buffer
+	// stream class): slot_miss = no entry (eviction or first sight), epoch_miss = entry found but
+	// its validity failed (buffer set moved, or range epoch moved and pages are dirty).
+	const bool vobt = plain_read && size > 4096;
+	if (vobt) {
+		FrameBreakdown::g_counters.vobt_calls.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (plain_read || texel_candidate) {
 		const auto hash = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
-		memo            = &(*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots];
+		memo_set        = &(*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots];
 		if (texel_candidate) {
 			// Only registrations of images at addresses sharing the filter bit change the answer (the
 			// version of every registration made the memo miss most texel binds).
 			image_version = m_texture_cache.AddressBucketVersion(vaddr);
-			texel_read    = (memo->vaddr == vaddr && memo->texel && memo->image_version == image_version) ||
-			             !m_texture_cache.HasImageAt(vaddr);
+			bool texel_entry = false;
+			for (uint32_t w = 0; w < memo_ways; w++) {
+				const auto& e = memo_set->ways[w];
+				if (e.vaddr == vaddr && e.texel && e.image_version == image_version) {
+					texel_entry = true;
+					break;
+				}
+			}
+			texel_read = texel_entry || !m_texture_cache.HasImageAt(vaddr);
+		}
+		for (uint32_t w = 0; w < memo_ways; w++) {
+			if (memo_set->ways[w].vaddr == vaddr && memo_set->ways[w].size == size &&
+			    memo_set->ways[w].texel == texel_read) {
+				memo = &memo_set->ways[w];
+				memo_set->last_used[w] = ++memo_set->tick;
+				break;
+			}
 		}
 	}
 	if (plain_read || texel_read) {
@@ -2757,9 +2843,14 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		// The epochs move whenever the game writes other bytes of the 64 KiB blocks: a range with
 		// no CPU-dirty page has nothing to upload either (about 4,000 synchronizations a frame in
 		// play found nothing).
-		if (memo->vaddr == vaddr && memo->size == size && memo->texel == texel_read &&
-		    memo->buffer_epoch == m_buffer_set_epoch &&
+		if (vobt && memo == nullptr) {
+			FrameBreakdown::g_counters.vobt_slot_miss.fetch_add(1, std::memory_order_relaxed);
+		}
+		if (memo != nullptr && memo->buffer_epoch == m_buffer_set_epoch &&
 		    (memo->cpu_epoch == cpu_epoch || !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
+			if (vobt) {
+				FrameBreakdown::g_counters.vobt_hits.fetch_add(1, std::memory_order_relaxed);
+			}
 			memo->cpu_epoch = cpu_epoch;
 			if (texel_read) memo->image_version = image_version;
 			auto& buffer = m_slot_buffers[memo->id];
@@ -2851,7 +2942,20 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		             SlotKey(id), buffer.Offset(vaddr), up, up != 0, host_hash, host_hash_valid);
 	}
 	FrameBreakdown::Timer book_timer(bs.ob_book_ns, bon);
+	if (vobt && memo != nullptr) {
+		FrameBreakdown::g_counters.vobt_epoch_miss.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (plain_read || (texel_read && !synced_from_image)) {
+		if (memo == nullptr) {
+			uint32_t lru = 0;
+			for (uint32_t w = 1; w < memo_ways; w++) {
+				if (memo_set->last_used[w] < memo_set->last_used[lru]) {
+					lru = w;
+				}
+			}
+			memo = &memo_set->ways[lru];
+			memo_set->last_used[lru] = ++memo_set->tick;
+		}
 		*memo = {.vaddr        = vaddr,
 		         .size         = size,
 		         .buffer_epoch = m_buffer_set_epoch,

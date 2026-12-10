@@ -572,7 +572,11 @@ private:
 	// merged ranges plus descriptor binds) against 4096 single-entry slots, so ranges evict each
 	// other and every eviction re-runs the IsRegionCpuModified walk + SynchronizeBuffer. Ways
 	// keep the same validity rule per entry; KYTY_OBTAIN_MEMO_WAYS=1 restores single-entry.
-	static constexpr size_t ObtainMemoSlots = 4096;
+	// v5.1 (#281 r1: slot_miss 90.3% of memo misses, ~610/frame at 4096 sets - 11k ranges
+	// into 4096 sets is 2.7/set, so set conflicts evict every frame): 32768 sets puts
+	// 0.34 ranges/set and conflicts vanish; first-sight churn remains, priced by the
+	// vobt_evictions counter. Validity rule per entry unchanged.
+	static constexpr size_t ObtainMemoSlots = 32768;
 	static constexpr size_t ObtainMemoWays  = 4;
 	struct ObtainMemoSet {
 		ObtainMemo ways[ObtainMemoWays] {};

@@ -2414,8 +2414,12 @@ static void LogBindProbe(MemoryTracker& tracker, const char* path, uint64_t vadd
 	                                     FrameBreakdown::g_dc_buf_scope > 0);
 	uint8_t copy[4096];
 	// v4.6 budget: fresh 384-byte board-class binds are exempt (conviction surface).
+	// v5.1 (#281 r1): the exemption covers the whole 384 class, fresh or not -
+	// non-fresh 384 binds starved (readable 384 = 12 lines, quarters 2-4 = 1
+	// each; crest-address binds 35/38 budget-excluded), so the board window
+	// was unreadable exactly where the join needs it.
 	const auto copy_result =
-	    ProbeCopyGuest(tracker, vaddr, size, copy, sizeof(copy), fresh && size <= 384);
+	    ProbeCopyGuest(tracker, vaddr, size, copy, sizeof(copy), size <= 384);
 	const bool readable    = copy_result == GuestCopyResult::Copied;
 	const bool busy        = copy_result == GuestCopyResult::Busy;
 	const bool big         = copy_result == GuestCopyResult::TooBig;
@@ -2838,6 +2842,8 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			}
 		}
 	}
+	bool cpu_modified_known = false;
+	bool cpu_modified       = false;
 	if (plain_read || texel_read) {
 		cpu_epoch = CpuDirtyEpoch(vaddr, size);
 		// The epochs move whenever the game writes other bytes of the 64 KiB blocks: a range with
@@ -2846,10 +2852,21 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		if (vobt && memo == nullptr) {
 			FrameBreakdown::g_counters.vobt_slot_miss.fetch_add(1, std::memory_order_relaxed);
 		}
+		bool memo_walk_clean = false;
+		if (memo != nullptr && memo->buffer_epoch == m_buffer_set_epoch && memo->cpu_epoch != cpu_epoch) {
+			cpu_modified       = m_memory_tracker.IsRegionCpuModified(vaddr, size);
+			cpu_modified_known = true;
+			memo_walk_clean    = !cpu_modified;
+		}
 		if (memo != nullptr && memo->buffer_epoch == m_buffer_set_epoch &&
-		    (memo->cpu_epoch == cpu_epoch || !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
+		    (memo->cpu_epoch == cpu_epoch || memo_walk_clean)) {
 			if (vobt) {
 				FrameBreakdown::g_counters.vobt_hits.fetch_add(1, std::memory_order_relaxed);
+				if (memo_walk_clean) {
+					// v5.1: hit paid the IsRegionCpuModified walk (epoch moved,
+					// range clean) - prices the walk inside the hit rate.
+					FrameBreakdown::g_counters.vobt_walk_hits.fetch_add(1, std::memory_order_relaxed);
+				}
 			}
 			memo->cpu_epoch = cpu_epoch;
 			if (texel_read) memo->image_version = image_version;
@@ -2863,9 +2880,16 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		}
 	}
 
+	// v5.1: reuse the memo-validity walk result when this obtain already
+	// paid it (same range, same thread, microseconds apart; either stale
+	// answer is safe here - a stale clean sends the bind to the slot path,
+	// a stale dirty streams a fresh copy of current guest bytes).
+	if (!cpu_modified_known && !is_written) {
+		cpu_modified       = m_memory_tracker.IsRegionCpuModified(vaddr, size);
+		cpu_modified_known = true;
+	}
 	if (!is_written && size <= CACHING_PAGESIZE &&
-	    !m_memory_tracker.IsRegionGpuModified(vaddr, size) &&
-	    m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
+	    !m_memory_tracker.IsRegionGpuModified(vaddr, size) && cpu_modified) {
 		// Draws stream the same small buffers (frame and pass constants) again and again. Within
 		// a draw window the guest cannot have written them since the last copy, so draws share it
 		// while it is in the stream buffer and no work wrote cached buffers.
@@ -2888,11 +2912,31 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 			} else {
 				std::memcpy(mapped, reinterpret_cast<const void*>(vaddr), size);
 			}
-			const uint64_t stream_host_hash =
-			    HostBufProbeArmed() ? HostBufHash(mapped, size) : 0;
+			// v5.1 (#281 r1): baseline from the SOURCE bytes. StreamGuestData
+			// hands copies >= 256 B to the host copy thread, so hashing
+			// `mapped` here hashed the previous occupant's bytes and
+			// poisoned every stream baseline (readable >= 256 B: 0/10004
+			// g==h; < 256 B: 2256/2256). The source is the backing store
+			// (async path) or the guest range (sync memcpy); hash that,
+			// fault-safe, and leave the entry unbaselined when neither
+			// reads.
+			uint64_t stream_host_hash  = 0;
+			bool     stream_hash_valid = false;
+			if (HostBufProbeArmed() && size <= 4096) {
+				uint8_t stream_src[4096];
+				if (ProbeCopyGuest(m_memory_tracker, vaddr, size, stream_src, sizeof(stream_src),
+				                   true) == GuestCopyResult::Copied) {
+					stream_host_hash  = HostBufHash(stream_src, size);
+					stream_hash_valid = true;
+				} else if (const void* backing =
+				               Libs::LibKernel::Memory::FindBackingPointer(vaddr, size)) {
+					stream_host_hash  = HostBufHash(backing, size);
+					stream_hash_valid = true;
+				}
+			}
 			m_stream_buffer.Commit();
 			LogBindProbe(m_memory_tracker, "streamcopy", vaddr, size, bufupload_marked, "stream",
-			             0, offset, size, true, stream_host_hash, true);
+			             0, offset, size, true, stream_host_hash, stream_hash_valid);
 			if (bon) bs.ob_stream.fetch_add(1, std::memory_order_relaxed);
 			stream = {.vaddr            = vaddr,
 			          .size             = size,
@@ -2952,6 +2996,11 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 				if (memo_set->last_used[w] < memo_set->last_used[lru]) {
 					lru = w;
 				}
+			}
+			if (vobt && memo_set->ways[lru].vaddr != 0) {
+				// v5.1: store evicted a live range (vs first sight into an
+				// empty way) - separates eviction slot misses from churn.
+				FrameBreakdown::g_counters.vobt_evictions.fetch_add(1, std::memory_order_relaxed);
 			}
 			memo = &memo_set->ways[lru];
 			memo_set->last_used[lru] = ++memo_set->tick;

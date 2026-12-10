@@ -107,6 +107,7 @@ struct PreparedBindings {
 		uint64_t                 address        = 0;
 		uint64_t                 size           = 0;
 		uint64_t                 cpu_generation = 0;
+		uint64_t                 cpu_epoch      = 0; // NHL27REBIND (v4.9)
 		uint64_t                 registration   = 0;
 		// Written slots (WrittenBindHolds()): the GPU ranges version after the binding.
 		uint64_t                 ranges_version = 0;

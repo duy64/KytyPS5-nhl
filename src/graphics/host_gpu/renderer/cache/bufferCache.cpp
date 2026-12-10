@@ -2628,6 +2628,62 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 // ("range lies outside its tracking region", #267 r1 BOOT_EXIT).
 // Marking the CACHING_PAGESIZE-aligned cover of the range keeps every
 // per-region chunk page-aligned and inside its region.
+// NHL27REBIND (v4.9): the #279 Ice stall was convicted to this bind path. BUFUPLOAD marking
+// (below) runs MarkCpuDirtyAhead on every small plain-read bind: a region spin-lock, a page
+// walk over the 16 KiB cover, protection flips on clean pages, and a global m_cpu_generation
+// bump per changed region. The bump poisons both memo layers (PlainReadHolds and
+// ObtainBufferCached compare the global generation), so nearly every binding fell through to
+// an IsRegionCpuModified walk: buf_rebind was 1043 ms of a 1049 ms dispatch-prep frame
+// (~1.47 ms/dispatch) while sync uploads were 21-27 per frame. #268 already refuted the
+// marking's purpose (forced uploads to 562M marks, boards still 7/7 defective), and marking
+// also contaminates the probe's guest-vs-host join. v4.9 therefore defaults marking OFF
+// (KYTY_BUFUPLOAD=1 re-enables it for A/B) and keys both memo layers on the range's
+// CpuDirtyEpoch -- which advances on every clean-to-dirty page transition in the range's
+// 64 KiB blocks, the same trust basis ObtainBuffer's memo already uses -- so unrelated
+// generation bumps never force a walk. KYTY_REBIND_MEMO=0 restores the old checks verbatim.
+// NHL27REBIND prints the counters so a session proves which layer engaged.
+static bool RebindMemoEnabled() noexcept {
+	static const bool enabled = [] {
+		const char* env = std::getenv("KYTY_REBIND_MEMO");
+		return env == nullptr || env[0] != '0';
+	}();
+	return enabled;
+}
+
+static bool BufUploadEnabled() noexcept {
+	static const bool enabled = [] {
+		const char* env = std::getenv("KYTY_BUFUPLOAD");
+		const bool  on  = env != nullptr && env[0] == '1';
+		std::printf("NHL27REBIND: BUFUPLOAD marking %s (KYTY_BUFUPLOAD=1 re-enables)\n",
+		            on ? "ON" : "OFF");
+		std::fflush(stdout);
+		return on;
+	}();
+	return enabled;
+}
+
+static std::atomic<uint64_t> g_rebind_plain_hits {0};
+static std::atomic<uint64_t> g_rebind_plain_walks {0};
+static std::atomic<uint64_t> g_rebind_cached_hits {0};
+static std::atomic<uint64_t> g_rebind_cached_walks {0};
+static std::atomic<uint64_t> g_rebind_marks {0};
+
+static void RebindNoteCall() noexcept {
+	static std::atomic<uint64_t> calls {0};
+	const auto                   total = calls.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (total % 100000 == 0) {
+		std::printf("NHL27REBIND plain_hits=%llu plain_walks=%llu cached_hits=%llu "
+		            "cached_walks=%llu marks=%llu memo=%d\n",
+		            static_cast<unsigned long long>(g_rebind_plain_hits.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_rebind_plain_walks.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_rebind_cached_hits.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_rebind_cached_walks.load(std::memory_order_relaxed)),
+		            static_cast<unsigned long long>(g_rebind_marks.load(std::memory_order_relaxed)),
+		            RebindMemoEnabled() ? 1 : 0);
+		std::fflush(stdout);
+	}
+}
+
 static uint64_t MarkSmallBufferCpuDirty(MemoryTracker& tracker, uint64_t vaddr, uint64_t size) {
 	const uint64_t begin = Common::AlignDown(vaddr, BufferCache::CACHING_PAGESIZE);
 	const uint64_t end   = Common::AlignUp(vaddr + size, BufferCache::CACHING_PAGESIZE);
@@ -2666,7 +2722,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	// GPU-modified pages are skipped by MarkCpuDirtyAhead, so GPU-written
 	// ranges keep the ordinary path.
 	uint64_t bufupload_marked = 0;
-	if (plain_read && size <= 4096) {
+	if (plain_read && size <= 4096 && BufUploadEnabled()) {
 		const auto marked = MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
 		bufupload_marked  = marked;
 		static std::atomic<uint64_t> s_bufupload_marks {0};
@@ -2852,8 +2908,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	// cache entry below must not serve a small read-only range whose
 	// guest bytes may have changed without a tracked CPU write.
 	uint64_t cached_marked = 0;
-	if (size <= 4096) {
+	if (size <= 4096 && BufUploadEnabled()) {
 		cached_marked = MarkSmallBufferCpuDirty(m_memory_tracker, vaddr, size);
+		g_rebind_marks.fetch_add(cached_marked, std::memory_order_relaxed);
 	}
 	// The slot comes from the high bits of the product: its low bits only depend on the low bits of
 	// the address, and with 256-byte aligned ranges the old index (the low bits, 512 slots) used
@@ -2862,12 +2919,24 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	    static_cast<size_t>(((vaddr ^ (size << 40u)) * 0x9E3779B97F4A7C15ull) >> 32u) % kObtainCacheSize;
 	auto&      entry = m_obtain_cache[slot];
 	const auto cpu   = m_memory_tracker.CpuModificationGeneration();
+	// NHL27REBIND (v4.9): an unchanged range epoch proves no page became CPU dirty since the
+	// entry was stored, so the walk is skipped even when the global generation moved.
+	const bool   memo    = RebindMemoEnabled();
+	const uint64_t epoch = memo ? CpuDirtyEpoch(vaddr, size) : 0;
+	const bool   epoch_hit =
+	    memo && entry.vaddr == vaddr && entry.size == size && entry.cpu_epoch == epoch;
+	if (epoch_hit) {
+		g_rebind_cached_hits.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (entry.vaddr == vaddr && entry.size == size && entry.registration == m_registration_generation &&
 	    !IsBufferInvalid(entry.id) && m_slot_buffers[entry.id].IsInBounds(vaddr, size) &&
-	    (entry.cpu_generation == cpu || !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
+	    (entry.cpu_generation == cpu || epoch_hit ||
+	     (!g_rebind_cached_walks.fetch_add(1, std::memory_order_relaxed),
+	      !m_memory_tracker.IsRegionCpuModified(vaddr, size)))) {
 		// Registration unchanged: the buffer set, page table and offsets are the same. The range was
 		// CPU-clean when stored and is still CPU-clean, so SynchronizeBuffer would upload nothing.
 		entry.cpu_generation = cpu;
+		entry.cpu_epoch      = epoch;
 		FrameBreakdown::BdaBatchNoteUsed(vaddr, size);
 		auto& buffer         = m_slot_buffers[entry.id];
 		TouchBuffer(buffer);
@@ -2884,19 +2953,38 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	    !m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
 		const auto found = FindBuffer(vaddr, size);
 		if (!IsBufferInvalid(found) && &m_slot_buffers[found] == result.first) {
-			entry = {vaddr, size, registration, cpu, found, result.second};
+			entry = {vaddr, size, registration, cpu, epoch, found, result.second};
 		}
 	}
 	return result;
 }
 
 bool BufferCache::PlainReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-                                 uint64_t registration) {
+                                 uint64_t& cpu_epoch, uint64_t registration) {
 	if (&buffer == &m_stream_buffer || registration != m_registration_generation) {
 		return false;
 	}
+	RebindNoteCall();
 	const auto cpu = m_memory_tracker.CpuModificationGeneration();
-	if (cpu != cpu_generation && m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
+	if (RebindMemoEnabled()) {
+		// NHL27REBIND (v4.9): the epoch advances on every clean-to-dirty transition in the
+		// range's blocks, so an unchanged epoch means the walk below would still find the
+		// range clean; any advance falls back to the walk. The memo only ever caches the
+		// verdict the walk itself returned under identical epoch inputs.
+		const auto epoch = CpuDirtyEpoch(vaddr, size);
+		if (epoch == cpu_epoch) {
+			g_rebind_plain_hits.fetch_add(1, std::memory_order_relaxed);
+			cpu_generation = cpu;
+			FrameBreakdown::BdaBatchNoteUsed(vaddr, size);
+			TouchBuffer(buffer);
+			return true;
+		}
+		g_rebind_plain_walks.fetch_add(1, std::memory_order_relaxed);
+		if (m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
+			return false;
+		}
+		cpu_epoch = epoch;
+	} else if (cpu != cpu_generation && m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
 		return false;
 	}
 	cpu_generation = cpu;
@@ -2946,9 +3034,9 @@ bool BufferCache::WrittenBindHolds(Buffer& buffer, uint64_t vaddr, uint64_t size
 }
 
 bool BufferCache::TexelReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-                                 uint64_t registration, uint64_t image_version) {
+                                 uint64_t& cpu_epoch, uint64_t registration, uint64_t image_version) {
 	return image_version == m_texture_cache.AddressBucketVersion(vaddr) &&
-	       PlainReadHolds(buffer, vaddr, size, cpu_generation, registration);
+	       PlainReadHolds(buffer, vaddr, size, cpu_generation, cpu_epoch, registration);
 }
 
 bool BufferCache::TexelReadKeepable(uint64_t vaddr) {

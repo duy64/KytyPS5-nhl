@@ -247,13 +247,18 @@ public:
 	// `registration` and the CPU modification generation `cpu_generation`: whether the same buffer
 	// and offset still hold (registration unchanged, range not CPU-modified since); touches it and
 	// advances `cpu_generation`. The stream buffer never holds.
+	// NHL27REBIND (v4.9): `cpu_epoch` is the range's CpuDirtyEpoch when the memo was stored (or
+	// last held). With the rebind memo on (KYTY_REBIND_MEMO, default), an unchanged epoch proves
+	// no page of the range became CPU dirty since, so the IsRegionCpuModified walk is skipped;
+	// any epoch advance falls back to the walk. KYTY_REBIND_MEMO=0 restores the generation-only
+	// check verbatim.
 	[[nodiscard]] bool PlainReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-	                                  uint64_t registration);
+	                                  uint64_t& cpu_epoch, uint64_t registration);
 	[[nodiscard]] bool IsStreamBuffer(const Buffer* buffer) const noexcept { return buffer == &m_stream_buffer; }
 	// The same for a texel (formatted) read found while no image started at the address, at image
 	// version `image_version` (TextureCache::AddressBucketVersion()).
 	[[nodiscard]] bool TexelReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-	                                  uint64_t registration, uint64_t image_version);
+	                                  uint64_t& cpu_epoch, uint64_t registration, uint64_t image_version);
 	// Whether a texel read of `vaddr` may be kept as TexelReadHolds() checks it: no image starts there.
 	[[nodiscard]] bool     TexelReadKeepable(uint64_t vaddr);
 	[[nodiscard]] uint64_t TexelImageVersion(uint64_t vaddr) const;
@@ -574,6 +579,7 @@ private:
 		uint64_t   size           = 0;
 		uint64_t   registration   = 0;
 		uint64_t   cpu_generation = 0;
+		uint64_t   cpu_epoch      = 0; // NHL27REBIND (v4.9): CpuDirtyEpoch at store/last hit
 		BufferId   id {};
 		uint64_t   offset         = 0;
 	};

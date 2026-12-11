@@ -838,17 +838,74 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	    info.samples);
 }
 
+namespace {
+
+// Maybe-dirty resolve counters (NHL27TEXHASH). Atlas-class flips are the
+// board-logo signal: they prove the resolve path fires for logo atlases.
+std::atomic<uint64_t> g_texhash_resolves {0};
+std::atomic<uint64_t> g_texhash_flips {0};
+std::atomic<uint64_t> g_texhash_atlas_resolves {0};
+std::atomic<uint64_t> g_texhash_atlas_flips {0};
+std::atomic<uint64_t> g_texhash_bytes {0};
+
+[[nodiscard]] bool TexHashAtlasClass(uint64_t size) {
+	return size >= 256ull * 1024 && size <= 4ull * 1024 * 1024;
+}
+
+} // namespace
+
+void TexHashNoteResolve(uint64_t address, uint64_t size, bool flipped) {
+	const uint64_t resolves = g_texhash_resolves.fetch_add(1) + 1;
+	if (flipped) {
+		g_texhash_flips.fetch_add(1);
+	}
+	if (TexHashAtlasClass(size)) {
+		g_texhash_atlas_resolves.fetch_add(1);
+		if (flipped) {
+			const uint64_t atlas_flips = g_texhash_atlas_flips.fetch_add(1) + 1;
+			if (atlas_flips <= 200) {
+				std::printf("NHL27TEXHASH atlas-flip addr=0x%llx size=%llu n=%llu\n",
+				            static_cast<unsigned long long>(address),
+				            static_cast<unsigned long long>(size),
+				            static_cast<unsigned long long>(atlas_flips));
+			}
+		}
+	}
+	if (resolves % 500 == 0) {
+		std::printf("NHL27TEXHASH resolve=%llu flip=%llu atlas_resolve=%llu atlas_flip=%llu "
+		            "bytes=%llu\n",
+		            static_cast<unsigned long long>(resolves),
+		            static_cast<unsigned long long>(g_texhash_flips.load()),
+		            static_cast<unsigned long long>(g_texhash_atlas_resolves.load()),
+		            static_cast<unsigned long long>(g_texhash_atlas_flips.load()),
+		            static_cast<unsigned long long>(g_texhash_bytes.load()));
+	}
+}
+
 uint64_t Image::HashGuestEdges() const {
 	// Maybe-dirty resolution hash. The edge-only hash missed guest writes to
 	// the page-aligned interior of untracked images (NHL 27 leaders-board
 	// logo atlases: page-aligned ranges hash zero bytes, so the hash is a
-	// constant and interior CPU writes never resolve dirty). Hash the edges
-	// plus strided interior samples so interior writes flip the hash.
-	// KYTY_TEXHASH_EDGES=1 restores the edge-only hash.
+	// constant and interior CPU writes never resolve dirty). Strided
+	// interior samples (#283) still miss writes that land between sample
+	// points (16x4KB covers 64KB of a 1MB atlas), so hash the full range
+	// for ranges up to 4MB and keep edges+samples above that.
+	// KYTY_TEXHASH_EDGES=1 restores the edge-only hash;
+	// KYTY_TEXHASH_SAMPLED=1 restores the #283 sampled hash.
 	const auto range = info.data;
 	static const bool edges_only = std::getenv("KYTY_TEXHASH_EDGES") != nullptr;
-	constexpr uint64_t kChunk    = 4096;
-	constexpr uint64_t kSamples  = 16;
+	static const bool sampled    = std::getenv("KYTY_TEXHASH_SAMPLED") != nullptr;
+	constexpr uint64_t kFullCap  = 4ull * 1024 * 1024;
+	if (!edges_only && !sampled && range.size <= kFullCap) {
+		std::vector<uint8_t> bytes(range.size);
+		if (!LibKernel::Memory::TryReadBacking(range.address, bytes.data(), range.size)) {
+			EXIT("Image: failed to hash guest backing\n");
+		}
+		g_texhash_bytes.fetch_add(range.size);
+		return XXH3_64bits(bytes.data(), bytes.size());
+	}
+	constexpr uint64_t kChunk   = 4096;
+	constexpr uint64_t kSamples = 16;
 	std::array<uint8_t, TRACKER_PAGE_SIZE * 2 + kChunk * kSamples> bytes {};
 	const uint64_t head_end =
 	    std::min(range.End(), Common::AlignUp(range.address, TRACKER_PAGE_SIZE));

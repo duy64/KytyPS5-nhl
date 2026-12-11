@@ -24,6 +24,9 @@ class CommandScheduler;
 class TileManager;
 struct ImageTestAccess;
 
+// Maybe-dirty resolve accounting (NHL27TEXHASH counters, image.cpp).
+void TexHashNoteResolve(uint64_t address, uint64_t size, bool flipped);
+
 using ImageId = Common::SlotId;
 
 struct CachedImageView {
@@ -108,6 +111,7 @@ public:
 		}
 		m_maybe_cpu_dirty = false;
 		m_cpu_dirty |= hash != m_maybe_cpu_hash;
+		TexHashNoteResolve(info.data.address, info.data.size, m_cpu_dirty);
 		return m_cpu_dirty;
 	}
 

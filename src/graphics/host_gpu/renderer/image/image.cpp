@@ -839,8 +839,17 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 }
 
 uint64_t Image::HashGuestEdges() const {
-	std::array<uint8_t, TRACKER_PAGE_SIZE * 2> bytes {};
-	const auto                                 range = info.data;
+	// Maybe-dirty resolution hash. The edge-only hash missed guest writes to
+	// the page-aligned interior of untracked images (NHL 27 leaders-board
+	// logo atlases: page-aligned ranges hash zero bytes, so the hash is a
+	// constant and interior CPU writes never resolve dirty). Hash the edges
+	// plus strided interior samples so interior writes flip the hash.
+	// KYTY_TEXHASH_EDGES=1 restores the edge-only hash.
+	const auto range = info.data;
+	static const bool edges_only = std::getenv("KYTY_TEXHASH_EDGES") != nullptr;
+	constexpr uint64_t kChunk    = 4096;
+	constexpr uint64_t kSamples  = 16;
+	std::array<uint8_t, TRACKER_PAGE_SIZE * 2 + kChunk * kSamples> bytes {};
 	const uint64_t head_end =
 	    std::min(range.End(), Common::AlignUp(range.address, TRACKER_PAGE_SIZE));
 	const uint64_t tail_begin =
@@ -854,7 +863,27 @@ uint64_t Image::HashGuestEdges() const {
 	     !LibKernel::Memory::TryReadBacking(tail_address, bytes.data() + head_size, tail_size))) {
 		EXIT("Image: failed to hash guest backing\n");
 	}
-	return XXH3_64bits(bytes.data(), static_cast<size_t>(head_size + tail_size));
+	size_t hashed = static_cast<size_t>(head_size + tail_size);
+	if (!edges_only) {
+		const uint64_t interior_begin = head_end;
+		const uint64_t interior_end   = tail_address;
+		if (interior_end > interior_begin) {
+			const uint64_t span = interior_end - interior_begin;
+			for (uint64_t i = 0; i < kSamples; i++) {
+				const uint64_t off  = span * i / kSamples;
+				const uint64_t addr = interior_begin + off;
+				const uint64_t size = std::min(kChunk, interior_end - addr);
+				if (size == 0) {
+					continue;
+				}
+				if (!LibKernel::Memory::TryReadBacking(addr, bytes.data() + hashed, size)) {
+					EXIT("Image: failed to hash guest backing\n");
+				}
+				hashed += static_cast<size_t>(size);
+			}
+		}
+	}
+	return XXH3_64bits(bytes.data(), hashed);
 }
 
 Image::ShadowLevel& Image::ShadowLevelAt(uint32_t level) {

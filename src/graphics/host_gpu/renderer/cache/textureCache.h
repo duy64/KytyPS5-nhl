@@ -297,6 +297,17 @@ private:
 	std::array<std::atomic<uint64_t>, AddressFilterBits / 64> m_address_filter {};
 	std::array<uint16_t, AddressFilterBits>                   m_address_filter_counts {};
 	std::array<std::atomic<uint32_t>, AddressFilterBits / 16> m_address_filter_versions {};
+	// Ever-owned image pages: a bit per image page (1 MiB) any registered image has covered.
+	// Bits are never cleared, so a range with no bit set provably holds no image page and an
+	// invalidation over it can skip the lock and the page walk. Set in RegisterImage before
+	// the page-table push, so every page the walk could find is marked first; readers need
+	// no lock. Unlike the start-address filter above, the test covers the whole range, so
+	// images starting inside a written range are reached, not only one at its start.
+	static constexpr size_t EverOwnedWords = ImagePageTable::kPageCount / 64;
+	std::unique_ptr<std::atomic<uint64_t>[]> m_ever_owned_pages {
+	    new std::atomic<uint64_t>[EverOwnedWords]()};
+	void               NoteEverOwnedPages(uint64_t address, uint64_t size);
+	[[nodiscard]] bool MayHaveImagePages(uint64_t address, uint64_t size) const;
 	MultiLevelPageTable<uint64_t, ImagePageTable::kPageBits, ImagePageTable::kAddressSpaceBits,
 	                    ImagePageTable::kFirstLevelBits>
 	    m_image_page_epochs;

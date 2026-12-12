@@ -301,6 +301,40 @@ ImageId TextureCache::InsertImage(const ImageInfo& info) {
 	return id;
 }
 
+void TextureCache::NoteEverOwnedPages(uint64_t address, uint64_t size) {
+	ForEachPage(address, size, [this](uint64_t page) {
+		m_ever_owned_pages[page / 64].fetch_or(uint64_t {1} << (page % 64),
+		                                       std::memory_order_release);
+	});
+}
+
+bool TextureCache::MayHaveImagePages(uint64_t address, uint64_t size) const {
+	ImagePageTable::PageRange pages {};
+	if (!ImagePageTable::TryGetPageRange(address, size, pages)) {
+		// An unrangeable query keeps the walk (and its own validation) in charge.
+		return true;
+	}
+	const size_t first_word = pages.first / 64;
+	const size_t last_word  = (pages.last_exclusive - 1) / 64;
+	const uint64_t first_mask = ~uint64_t {0} << (pages.first % 64);
+	const uint64_t last_mask  = (pages.last_exclusive % 64) == 0
+	                                ? ~uint64_t {0}
+	                                : (uint64_t {1} << (pages.last_exclusive % 64)) - 1;
+	for (size_t word = first_word; word <= last_word; ++word) {
+		uint64_t mask = ~uint64_t {0};
+		if (word == first_word) {
+			mask &= first_mask;
+		}
+		if (word == last_word) {
+			mask &= last_mask;
+		}
+		if ((m_ever_owned_pages[word].load(std::memory_order_acquire) & mask) != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void TextureCache::RegisterImage(ImageId id) {
 	auto& image = m_slot_images[id];
 	if (image.registered || image.info.data.Empty()) {
@@ -310,6 +344,9 @@ void TextureCache::RegisterImage(ImageId id) {
 	if (!ImagePageTable::TryGetPageRange(image.info.data.address, image.info.data.size, pages)) {
 		EXIT("TextureCache: image registration is outside the guest address space\n");
 	}
+	// Mark the pages ever-owned before the page-table push: a lock-free MayHaveImagePages
+	// reader must never see a findable page unmarked.
+	NoteEverOwnedPages(image.info.data.address, image.info.data.size);
 	ForEachPage(image.info.data.address, image.info.data.size, [this, id](uint64_t page) {
 		m_image_page_table[page].push_back(id);
 	});
@@ -450,6 +487,55 @@ bool AliasWritebackEnabled() {
 		return value != nullptr && value[0] == '1';
 	}();
 	return enabled;
+}
+
+// Ever-owned page gate for image invalidations (NHL27OWNERSKIP). On by default;
+// KYTY_OWNERSKIP=0 restores the old gates (start-address filter for GPU writes,
+// no gate for CPU writes) for A/B. A "rescued" mark is an image the old GPU gate
+// would have skipped: its start lies inside the written range but not at its start.
+bool OwnerSkipEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_OWNERSKIP");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+std::atomic<uint64_t> g_ownerskip_gpu_calls {0};
+std::atomic<uint64_t> g_ownerskip_gpu_skips {0};
+std::atomic<uint64_t> g_ownerskip_gpu_rescued {0};
+std::atomic<uint64_t> g_ownerskip_gpu_rescued_marks {0};
+std::atomic<uint64_t> g_ownerskip_cpu_calls {0};
+std::atomic<uint64_t> g_ownerskip_cpu_skips {0};
+
+void OwnerSkipNoteCall(bool gpu, bool skipped) {
+	const uint64_t calls = gpu ? g_ownerskip_gpu_calls.fetch_add(1) + 1
+	                           : g_ownerskip_cpu_calls.fetch_add(1) + 1;
+	if (skipped) {
+		(gpu ? g_ownerskip_gpu_skips : g_ownerskip_cpu_skips).fetch_add(1);
+	}
+	if (calls % 5000 == 0) {
+		std::printf("NHL27OWNERSKIP gpu=%llu gpu_skip=%llu rescued=%llu rescued_marks=%llu "
+		            "cpu=%llu cpu_skip=%llu\n",
+		            static_cast<unsigned long long>(g_ownerskip_gpu_calls.load()),
+		            static_cast<unsigned long long>(g_ownerskip_gpu_skips.load()),
+		            static_cast<unsigned long long>(g_ownerskip_gpu_rescued.load()),
+		            static_cast<unsigned long long>(g_ownerskip_gpu_rescued_marks.load()),
+		            static_cast<unsigned long long>(g_ownerskip_cpu_calls.load()),
+		            static_cast<unsigned long long>(g_ownerskip_cpu_skips.load()));
+	}
+}
+
+void OwnerSkipNoteRescued(uint64_t address, uint64_t size, uint64_t marks) {
+	const uint64_t rescued = g_ownerskip_gpu_rescued.fetch_add(1) + 1;
+	g_ownerskip_gpu_rescued_marks.fetch_add(marks);
+	if (rescued <= 200) {
+		std::printf("NHL27OWNERSKIP rescued addr=0x%llx size=%llu marks=%llu n=%llu\n",
+		            static_cast<unsigned long long>(address),
+		            static_cast<unsigned long long>(size),
+		            static_cast<unsigned long long>(marks),
+		            static_cast<unsigned long long>(rescued));
+	}
 }
 
 enum class AliasAction : int {
@@ -2513,6 +2599,16 @@ void TextureCache::InvalidateMemory(uint64_t address, uint64_t size) {
 	if (!GuestRange {address, size}.Valid()) {
 		EXIT("TextureCache: invalid memory-invalidation range\n");
 	}
+	// A fault range on pages no image ever owned holds no alias to mark: skip the
+	// lock and the page walk. An image sharing a tracker page with the range lies
+	// on an ever-owned image page, so the maybe-dirty neighbor case still walks.
+	if (OwnerSkipEnabled()) {
+		const bool may_have = MayHaveImagePages(address, size);
+		OwnerSkipNoteCall(false, !may_have);
+		if (!may_have) {
+			return;
+		}
+	}
 	std::unique_lock lock {m_lock, std::defer_lock};
 	{
 		FrameBreakdown::FaultTimer lock_timer(FrameBreakdown::g_fault_cost.lock_ns);
@@ -2780,12 +2876,25 @@ void TextureCache::LogReadbackWindow() {
 
 void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 	// Images starting inside the written range change, and every written storage-buffer
-	// bind asks: the start-address filter answers most without the lock and the page walk.
-	if (!GuestRange {address, size}.Valid() || !AddressFilterHit(address)) {
+	// bind asks: the ever-owned page gate answers most without the lock and the page
+	// walk. The gate covers the whole range, so an image starting inside it (not at
+	// its start) is reached; the old start-address filter skipped those.
+	if (!GuestRange {address, size}.Valid()) {
+		return;
+	}
+	const bool owner_skip = OwnerSkipEnabled();
+	if (owner_skip) {
+		const bool may_have = MayHaveImagePages(address, size);
+		OwnerSkipNoteCall(true, !may_have);
+		if (!may_have) {
+			return;
+		}
+	} else if (!AddressFilterHit(address)) {
 		return;
 	}
 	std::scoped_lock lock {m_lock};
-	const uint64_t end = address + size;
+	const uint64_t end   = address + size;
+	uint64_t       marks = 0;
 	for (const auto id: FindImagesInRegion(address, size, true)) {
 		auto& image = m_slot_images[id];
 		// A write can span images stored back to back (e.g. the planes of one buffer):
@@ -2798,6 +2907,10 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 			image.ClearGpuModified();
 		}
 		image.MarkBufferModified();
+		++marks;
+	}
+	if (owner_skip && marks != 0 && !AddressFilterHit(address)) {
+		OwnerSkipNoteRescued(address, size, marks);
 	}
 }
 

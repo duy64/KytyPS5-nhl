@@ -2322,6 +2322,23 @@ void BufferCache::StreamGuestData(uint8_t* destination, uint64_t vaddr, uint64_t
 	std::memcpy(destination, reinterpret_cast<const void*>(vaddr), size);
 }
 
+// Epoch-keyed bind memos: PlainReadHolds and ObtainBufferCached used to key validity
+// on the global CPU modification generation, so any CPU-dirty marking anywhere forced
+// every binding through an IsRegionCpuModified page walk (convicted on the test line:
+// buf_rebind 1043 ms of a 1049 ms dispatch-prep frame when a marking path bumped the
+// generation per bind). Keying both layers on the range's CpuDirtyEpoch -- which
+// advances on every clean-to-dirty page transition in the range's 64 KiB blocks, the
+// same trust basis ObtainBuffer's memo already uses -- means unrelated generation
+// bumps never force a walk; any epoch advance falls back to the original walk.
+// KYTY_REBIND_MEMO=0 restores the generation-only checks verbatim.
+static bool RebindMemoEnabled() noexcept {
+	static const bool enabled = [] {
+		const char* env = std::getenv("KYTY_REBIND_MEMO");
+		return env == nullptr || env[0] != '0';
+	}();
+	return enabled;
+}
+
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t size,
                                                        bool is_written, bool is_texel_buffer,
                                                        BufferId id) {
@@ -2350,27 +2367,70 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	const bool  texel_candidate = !is_written && is_texel_buffer;
 	bool        texel_read      = false;
 	uint64_t    image_version   = 0;
-	ObtainMemo* memo            = nullptr;
-	uint64_t    cpu_epoch       = 0;
+	ObtainMemo*    memo     = nullptr;
+	ObtainMemoSet* memo_set = nullptr;
+	uint64_t       cpu_epoch = 0;
+	const uint32_t memo_ways = ObtainMemoWayCount();
+	// NHL27VMEMO counters price the vertex/index obtain class (plain reads above the
+	// small-buffer stream class): slot_miss = no entry (eviction or first sight),
+	// epoch_miss = entry found but its validity failed (buffer set moved, or range
+	// epoch moved and pages are dirty).
+	const bool vobt = plain_read && size > 4096;
+	if (vobt) {
+		FrameBreakdown::g_counters.vobt_calls.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (plain_read || texel_candidate) {
 		const auto hash = (vaddr ^ (size << 40u)) * 0x9e3779b97f4a7c15ull;
-		memo            = &(*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots];
+		memo_set        = &(*m_obtain_memo)[(hash >> 32u) % ObtainMemoSlots];
 		if (texel_candidate) {
 			// Only registrations of images at addresses sharing the filter bit change the answer (the
 			// version of every registration made the memo miss most texel binds).
 			image_version = m_texture_cache.AddressBucketVersion(vaddr);
-			texel_read    = (memo->vaddr == vaddr && memo->texel && memo->image_version == image_version) ||
-			             !m_texture_cache.HasImageAt(vaddr);
+			bool texel_entry = false;
+			for (uint32_t w = 0; w < memo_ways; w++) {
+				const auto& e = memo_set->ways[w];
+				if (e.vaddr == vaddr && e.texel && e.image_version == image_version) {
+					texel_entry = true;
+					break;
+				}
+			}
+			texel_read = texel_entry || !m_texture_cache.HasImageAt(vaddr);
+		}
+		for (uint32_t w = 0; w < memo_ways; w++) {
+			if (memo_set->ways[w].vaddr == vaddr && memo_set->ways[w].size == size &&
+			    memo_set->ways[w].texel == texel_read) {
+				memo = &memo_set->ways[w];
+				memo_set->last_used[w] = ++memo_set->tick;
+				break;
+			}
 		}
 	}
+	bool cpu_modified_known = false;
+	bool cpu_modified       = false;
 	if (plain_read || texel_read) {
 		cpu_epoch = CpuDirtyEpoch(vaddr, size);
 		// The epochs move whenever the game writes other bytes of the 64 KiB blocks: a range with
 		// no CPU-dirty page has nothing to upload either (about 4,000 synchronizations a frame in
 		// play found nothing).
-		if (memo->vaddr == vaddr && memo->size == size && memo->texel == texel_read &&
-		    memo->buffer_epoch == m_buffer_set_epoch &&
-		    (memo->cpu_epoch == cpu_epoch || !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
+		if (vobt && memo == nullptr) {
+			FrameBreakdown::g_counters.vobt_slot_miss.fetch_add(1, std::memory_order_relaxed);
+		}
+		bool memo_walk_clean = false;
+		if (memo != nullptr && memo->buffer_epoch == m_buffer_set_epoch && memo->cpu_epoch != cpu_epoch) {
+			cpu_modified       = m_memory_tracker.IsRegionCpuModified(vaddr, size);
+			cpu_modified_known = true;
+			memo_walk_clean    = !cpu_modified;
+		}
+		if (memo != nullptr && memo->buffer_epoch == m_buffer_set_epoch &&
+		    (memo->cpu_epoch == cpu_epoch || memo_walk_clean)) {
+			if (vobt) {
+				FrameBreakdown::g_counters.vobt_hits.fetch_add(1, std::memory_order_relaxed);
+				if (memo_walk_clean) {
+					// Hit paid the IsRegionCpuModified walk (epoch moved, range
+					// clean) - prices the walk inside the hit rate.
+					FrameBreakdown::g_counters.vobt_walk_hits.fetch_add(1, std::memory_order_relaxed);
+				}
+			}
 			memo->cpu_epoch = cpu_epoch;
 			if (texel_read) memo->image_version = image_version;
 			auto& buffer = m_slot_buffers[memo->id];
@@ -2379,9 +2439,16 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		}
 	}
 
+	// Reuse the memo-validity walk result when this obtain already paid it (same
+	// range, same thread, microseconds apart; either stale answer is safe here - a
+	// stale clean sends the bind to the slot path, a stale dirty streams a fresh copy
+	// of current guest bytes).
+	if (!cpu_modified_known && !is_written) {
+		cpu_modified       = m_memory_tracker.IsRegionCpuModified(vaddr, size);
+		cpu_modified_known = true;
+	}
 	if (!is_written && size <= CACHING_PAGESIZE &&
-	    !m_memory_tracker.IsRegionGpuModified(vaddr, size) &&
-	    m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
+	    !m_memory_tracker.IsRegionGpuModified(vaddr, size) && cpu_modified) {
 		// Draws stream the same small buffers (frame and pass constants) again and again. Within
 		// a draw window the guest cannot have written them since the last copy, so draws share it
 		// while it is in the stream buffer and no work wrote cached buffers.
@@ -2431,7 +2498,24 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		synced_from_image = SynchronizeBuffer(buffer, vaddr, size, is_written, is_texel_buffer);
 	}
 	FrameBreakdown::Timer book_timer(bs.ob_book_ns, bon);
+	if (vobt && memo != nullptr) {
+		FrameBreakdown::g_counters.vobt_epoch_miss.fetch_add(1, std::memory_order_relaxed);
+	}
 	if (plain_read || (texel_read && !synced_from_image)) {
+		if (memo == nullptr) {
+			uint32_t lru = 0;
+			for (uint32_t w = 1; w < memo_ways; w++) {
+				if (memo_set->last_used[w] < memo_set->last_used[lru]) {
+					lru = w;
+				}
+			}
+			if (vobt && memo_set->ways[lru].vaddr != 0) {
+				// Store evicted a live range (vs first sight into an empty way).
+				FrameBreakdown::g_counters.vobt_evictions.fetch_add(1, std::memory_order_relaxed);
+			}
+			memo = &memo_set->ways[lru];
+			memo_set->last_used[lru] = ++memo_set->tick;
+		}
 		*memo = {.vaddr        = vaddr,
 		         .size         = size,
 		         .buffer_epoch = m_buffer_set_epoch,
@@ -2491,12 +2575,20 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	    static_cast<size_t>(((vaddr ^ (size << 40u)) * 0x9E3779B97F4A7C15ull) >> 32u) % kObtainCacheSize;
 	auto&      entry = m_obtain_cache[slot];
 	const auto cpu   = m_memory_tracker.CpuModificationGeneration();
+	// An unchanged range epoch proves no page became CPU dirty since the entry was
+	// stored, so the walk is skipped even when the global generation moved.
+	const bool     memo_on   = RebindMemoEnabled();
+	const uint64_t epoch     = memo_on ? CpuDirtyEpoch(vaddr, size) : 0;
+	const bool     epoch_hit =
+	    memo_on && entry.vaddr == vaddr && entry.size == size && entry.cpu_epoch == epoch;
 	if (entry.vaddr == vaddr && entry.size == size && entry.registration == m_registration_generation &&
 	    !IsBufferInvalid(entry.id) && m_slot_buffers[entry.id].IsInBounds(vaddr, size) &&
-	    (entry.cpu_generation == cpu || !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
+	    (entry.cpu_generation == cpu || epoch_hit ||
+	     !m_memory_tracker.IsRegionCpuModified(vaddr, size))) {
 		// Registration unchanged: the buffer set, page table and offsets are the same. The range was
 		// CPU-clean when stored and is still CPU-clean, so SynchronizeBuffer would upload nothing.
 		entry.cpu_generation = cpu;
+		entry.cpu_epoch      = epoch;
 		FrameBreakdown::BdaBatchNoteUsed(vaddr, size);
 		auto& buffer         = m_slot_buffers[entry.id];
 		TouchBuffer(buffer);
@@ -2511,19 +2603,35 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	    !m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
 		const auto found = FindBuffer(vaddr, size);
 		if (!IsBufferInvalid(found) && &m_slot_buffers[found] == result.first) {
-			entry = {vaddr, size, registration, cpu, found, result.second};
+			entry = {vaddr, size, registration, cpu, epoch, found, result.second};
 		}
 	}
 	return result;
 }
 
 bool BufferCache::PlainReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-                                 uint64_t registration) {
+                                 uint64_t& cpu_epoch, uint64_t registration) {
 	if (&buffer == &m_stream_buffer || registration != m_registration_generation) {
 		return false;
 	}
 	const auto cpu = m_memory_tracker.CpuModificationGeneration();
-	if (cpu != cpu_generation && m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
+	if (RebindMemoEnabled()) {
+		// The epoch advances on every clean-to-dirty transition in the range's
+		// blocks, so an unchanged epoch means the walk below would still find the
+		// range clean; any advance falls back to the walk. The memo only ever caches
+		// the verdict the walk itself returned under identical epoch inputs.
+		const auto epoch = CpuDirtyEpoch(vaddr, size);
+		if (epoch == cpu_epoch) {
+			cpu_generation = cpu;
+			FrameBreakdown::BdaBatchNoteUsed(vaddr, size);
+			TouchBuffer(buffer);
+			return true;
+		}
+		if (m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
+			return false;
+		}
+		cpu_epoch = epoch;
+	} else if (cpu != cpu_generation && m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
 		return false;
 	}
 	cpu_generation = cpu;
@@ -2573,9 +2681,9 @@ bool BufferCache::WrittenBindHolds(Buffer& buffer, uint64_t vaddr, uint64_t size
 }
 
 bool BufferCache::TexelReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-                                 uint64_t registration, uint64_t image_version) {
+                                 uint64_t& cpu_epoch, uint64_t registration, uint64_t image_version) {
 	return image_version == m_texture_cache.AddressBucketVersion(vaddr) &&
-	       PlainReadHolds(buffer, vaddr, size, cpu_generation, registration);
+	       PlainReadHolds(buffer, vaddr, size, cpu_generation, cpu_epoch, registration);
 }
 
 bool BufferCache::TexelReadKeepable(uint64_t vaddr) {

@@ -1454,7 +1454,7 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 		if (plain && memo.buffer != nullptr && !memo.written && memo.image_version == 0 &&
 		    memo.address == source.address && memo.size == source.size &&
 		    cache.PlainReadHolds(*memo.buffer, source.address, source.size, memo.cpu_generation,
-		                         memo.registration)) {
+		                         memo.cpu_epoch, memo.registration)) {
 			prepared.buffers[index] = memo.info;
 			pack_memory_offset(index, memo.buffer_offset);
 			continue;
@@ -1471,12 +1471,13 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 		if (texel && memo.buffer != nullptr && memo.image_version != 0 && memo.address == source.address &&
 		    memo.size == source.size &&
 		    cache.TexelReadHolds(*memo.buffer, source.address, source.size, memo.cpu_generation,
-		                         memo.registration, memo.image_version)) {
+		                         memo.cpu_epoch, memo.registration, memo.image_version)) {
 			prepared.buffers[index] = memo.info;
 			pack_memory_offset(index, memo.buffer_offset);
 			continue;
 		}
 		const auto cpu           = cache.CpuModificationGeneration();
+		const auto cpu_epoch     = cache.CpuDirtyEpoch(source.address, source.size);
 		const auto registration  = cache.RegistrationGeneration();
 		const auto image_version = texel ? cache.TexelImageVersion(source.address) : 0;
 		Buffer*    obtained      = nullptr;
@@ -1490,6 +1491,7 @@ void RenderExecutor::RebindBuffers(PreparedBindings& prepared) {
 			        .address        = source.address,
 			        .size           = source.size,
 			        .cpu_generation = cpu,
+			        .cpu_epoch      = cpu_epoch,
 			        .registration   = registration,
 			        .ranges_version = cache.GpuRangesVersion(),
 			        .written        = written,

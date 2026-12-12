@@ -13,6 +13,7 @@
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 
 #include <array>
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 
@@ -230,13 +231,18 @@ public:
 	// `registration` and the CPU modification generation `cpu_generation`: whether the same buffer
 	// and offset still hold (registration unchanged, range not CPU-modified since); touches it and
 	// advances `cpu_generation`. The stream buffer never holds.
+	// `cpu_epoch` is the range's CpuDirtyEpoch when the memo was stored (or last held).
+	// With the rebind memo on (KYTY_REBIND_MEMO, default), an unchanged epoch proves no
+	// page of the range became CPU dirty since, so the IsRegionCpuModified walk is
+	// skipped; any epoch advance falls back to the walk. KYTY_REBIND_MEMO=0 restores
+	// the generation-only check verbatim.
 	[[nodiscard]] bool PlainReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-	                                  uint64_t registration);
+	                                  uint64_t& cpu_epoch, uint64_t registration);
 	[[nodiscard]] bool IsStreamBuffer(const Buffer* buffer) const noexcept { return buffer == &m_stream_buffer; }
 	// The same for a texel (formatted) read found while no image started at the address, at image
 	// version `image_version` (TextureCache::AddressBucketVersion()).
 	[[nodiscard]] bool TexelReadHolds(Buffer& buffer, uint64_t vaddr, uint64_t size, uint64_t& cpu_generation,
-	                                  uint64_t registration, uint64_t image_version);
+	                                  uint64_t& cpu_epoch, uint64_t registration, uint64_t image_version);
 	// Whether a texel read of `vaddr` may be kept as TexelReadHolds() checks it: no image starts there.
 	[[nodiscard]] bool     TexelReadKeepable(uint64_t vaddr);
 	[[nodiscard]] uint64_t TexelImageVersion(uint64_t vaddr) const;
@@ -544,9 +550,30 @@ private:
 	static constexpr size_t                                  StreamMemoSlots = 1024;
 	std::unique_ptr<std::array<StreamMemo, StreamMemoSlots>> m_stream_memo =
 	    std::make_unique<std::array<StreamMemo, StreamMemoSlots>>();
-	static constexpr size_t                                  ObtainMemoSlots = 4096;
-	std::unique_ptr<std::array<ObtainMemo, ObtainMemoSlots>> m_obtain_memo =
-	    std::make_unique<std::array<ObtainMemo, ObtainMemoSlots>>();
+	// The obtain memo is 4-way set-associative with 32768 sets. A frame issues ~11k
+	// distinct plain-read range obtains (vertex/index merged ranges plus descriptor
+	// binds); at 4096 single-entry slots ranges evict each other and every eviction
+	// re-runs the IsRegionCpuModified walk + SynchronizeBuffer (measured on the test
+	// line: vertex_index 167.5 us/draw at 4096 sets, 0.34 us/draw at 32768x4, memo
+	// hit rate 78.4% -> 97.0%). Ways keep the same validity rule per entry;
+	// KYTY_OBTAIN_MEMO_WAYS=1 restores single-entry lookup.
+	static constexpr size_t ObtainMemoSlots = 32768;
+	static constexpr size_t ObtainMemoWays  = 4;
+	struct ObtainMemoSet {
+		ObtainMemo ways[ObtainMemoWays] {};
+		uint64_t   last_used[ObtainMemoWays] {};
+		uint64_t   tick = 0;
+	};
+	std::unique_ptr<std::array<ObtainMemoSet, ObtainMemoSlots>> m_obtain_memo =
+	    std::make_unique<std::array<ObtainMemoSet, ObtainMemoSlots>>();
+	static uint32_t ObtainMemoWayCount() {
+		static const uint32_t ways = [] {
+			const char* env = std::getenv("KYTY_OBTAIN_MEMO_WAYS");
+			const long  v   = env != nullptr ? std::strtol(env, nullptr, 10) : 4;
+			return static_cast<uint32_t>(v < 1 ? 1 : (v > 4 ? 4 : v));
+		}();
+		return ways;
+	}
 	uint64_t m_trigger_gc_memory  = 1ull * 1024 * 1024 * 1024;
 	uint64_t m_critical_gc_memory = 2ull * 1024 * 1024 * 1024;
 	uint64_t m_gc_tick            = 0;
@@ -557,6 +584,7 @@ private:
 		uint64_t   size           = 0;
 		uint64_t   registration   = 0;
 		uint64_t   cpu_generation = 0;
+		uint64_t   cpu_epoch      = 0; // CpuDirtyEpoch at store/last hit
 		BufferId   id {};
 		uint64_t   offset         = 0;
 	};

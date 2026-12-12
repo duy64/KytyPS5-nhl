@@ -293,6 +293,8 @@ ImageId TextureCache::InsertImage(const ImageInfo& info) {
 	// guest data are never registered, so no T# lookup can find them.
 	GenCount(FrameBreakdown::g_delta.gen_insert);
 	const auto id = m_slot_images.insert(m_graphics, m_scheduler, info);
+	MarkPathNote(MarkPathEvent::Insert, info.data.address, info.data.size,
+	             MarkPathState(m_slot_images[id]));
 	if (!info.data.Empty()) {
 		RegisterImage(id);
 		BumpGeneration(info.data.address, info.data.address + info.data.size);
@@ -526,6 +528,183 @@ void OwnerSkipNoteCall(bool gpu, bool skipped) {
 	}
 }
 
+
+// Mark-path census probe (NHL27MARKPATH, #287 candidate). #285 proved the
+// GPU-write mark skip is rescued at scale (70M marks) yet atlas-class
+// maybe-dirty resolves stayed 0. Reading the paths shows why that counter
+// cannot move for atlases: InvalidateMemoryFromGPU marks buffer-modified
+// (never maybe-dirty), and InvalidateCpuAliases marks byte-overlapping
+// images definitely dirty; maybe-dirty is only for non-overlapping
+// tracker-page neighbours. This census therefore counts every mark, clear,
+// refresh state, bind and upload by size class (S <256KB, A 256KB..4MB
+// atlas class matching TexHashAtlasClass, L >4MB) so the next run says
+// which path atlas images actually take. Counters and a capped atlas
+// lifecycle log only; no behaviour change. KYTY_MARKPATH=0 disables.
+bool MarkPathEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_MARKPATH");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+enum class MarkPathEvent : int {
+	Insert,
+	InsertGpuDirty,
+	CpuDefinite,
+	CpuDefiniteNew,
+	CpuMaybe,
+	CpuMaybeUntrack,
+	CpuHeadShrink,
+	CpuTailShrink,
+	CpuMaybeOverwritten,
+	GpuBufferMark,
+	GpuPartialSkip,
+	GpuPageNeighbor,
+	ClearCommit,
+	ClearCommitMaybe,
+	ClearCommitBuffer,
+	ClearInitUpload,
+	ClearInitMaybe,
+	ClearInitNoUpload,
+	InitRetainedDirty,
+	ClearPrepareCopy,
+	ClearPrepareMaybe,
+	ClearFreeDirty,
+	ClearFreeMaybe,
+	Refresh,
+	RefreshMaybe,
+	RefreshDefinite,
+	RefreshBuffer,
+	RefreshClean,
+	RefreshUntracked,
+	BindTexture,
+	BindStorage,
+	BindTextureDirty,
+	BindExactHit,
+	UpdateImageCall,
+	Upload,
+	DownloadMem,
+	Count
+};
+
+constexpr int MarkPathClassCount = 3;
+
+// Atlas class boundaries match TexHashAtlasClass in image.cpp exactly.
+[[nodiscard]] constexpr int MarkPathClass(uint64_t size) {
+	return size < 256ull * 1024 ? 0 : (size <= 4ull * 1024 * 1024 ? 1 : 2);
+}
+
+// GPU-write relation of an image to a written range:
+// 0 = image starts inside the range (marked buffer-modified),
+// 1 = byte-overlaps but starts outside (silently skipped today),
+// 2 = no byte overlap (tracker-page neighbour only).
+[[nodiscard]] constexpr int MarkPathGpuRelation(uint64_t image_begin, uint64_t image_end,
+                                                uint64_t write_begin, uint64_t write_end) {
+	if (image_begin >= write_begin && image_begin < write_end) {
+		return 0;
+	}
+	return (write_begin < image_end && image_begin < write_end) ? 1 : 2;
+}
+
+// CPU-fault relation, mirroring the InvalidateCpuAliases branch order:
+// 0 = byte overlap (definite dirty), 1 = untrack head, 2 = untrack tail,
+// 3 = maybe-dirty (image inside the fault's tracker pages, no byte overlap).
+[[nodiscard]] constexpr int MarkPathCpuRelation(uint64_t image_begin, uint64_t image_end,
+                                                uint64_t fault_begin, uint64_t fault_end,
+                                                uint64_t tracker_page) {
+	if (fault_begin < image_end && image_begin < fault_end) {
+		return 0;
+	}
+	const uint64_t page_begin = fault_begin / tracker_page * tracker_page;
+	const uint64_t page_end   = (fault_end + tracker_page - 1) / tracker_page * tracker_page;
+	if (page_end < image_end) {
+		return 1;
+	}
+	if (image_begin < page_begin) {
+		return 2;
+	}
+	return 3;
+}
+
+std::atomic<uint64_t> g_markpath[MarkPathClassCount][static_cast<int>(MarkPathEvent::Count)] {};
+std::atomic<uint64_t> g_markpath_atlas_lines {0};
+
+const char* const kMarkPathNames[] = {
+    "insert",          "insert_gpu_dirty", "cpu_definite",    "cpu_definite_new",
+    "cpu_maybe",       "cpu_maybe_untrack", "cpu_head_shrink", "cpu_tail_shrink",
+    "cpu_maybe_overwritten", "gpu_buffer_mark", "gpu_partial_skip", "gpu_page_neighbor",
+    "clear_commit",    "clear_commit_maybe", "clear_commit_buffer", "clear_init_upload",
+    "clear_init_maybe", "clear_init_no_upload", "init_retained_dirty", "clear_prepare_copy",
+    "clear_prepare_maybe", "clear_free_dirty", "clear_free_maybe", "refresh",
+    "refresh_maybe",   "refresh_definite", "refresh_buffer",  "refresh_clean",
+    "refresh_untracked", "bind_texture",   "bind_storage",    "bind_texture_dirty",
+    "bind_exact_hit",  "update_image",     "upload",          "download_mem"};
+
+void MarkPathPrintSummary() {
+	static const char* const classes[] = {"S", "A", "L"};
+	for (int cls = 0; cls < MarkPathClassCount; cls++) {
+		std::printf("NHL27MARKPATH class=%s", classes[cls]);
+		for (int ev = 0; ev < static_cast<int>(MarkPathEvent::Count); ev++) {
+			std::printf(" %s=%llu", kMarkPathNames[ev],
+			            static_cast<unsigned long long>(
+			                g_markpath[cls][ev].load(std::memory_order_relaxed)));
+		}
+		std::printf("\n");
+	}
+	std::fflush(stdout);
+}
+
+// state bits: 1 definite, 2 maybe, 4 buffer-modified, 8 gpu-modified, 16 tracked.
+void MarkPathNote(MarkPathEvent event, uint64_t address, uint64_t size, uint32_t state) {
+	if (!MarkPathEnabled()) {
+		return;
+	}
+	const int cls = MarkPathClass(size);
+	g_markpath[cls][static_cast<int>(event)].fetch_add(1, std::memory_order_relaxed);
+	// Capped atlas lifecycle log: marks, clears and uploads only (binds and
+	// refreshes are census-only, they would flood the log).
+	if (cls == 1) {
+		switch (event) {
+			case MarkPathEvent::Insert:
+			case MarkPathEvent::CpuDefinite:
+			case MarkPathEvent::CpuMaybe:
+			case MarkPathEvent::GpuBufferMark:
+			case MarkPathEvent::GpuPartialSkip:
+			case MarkPathEvent::ClearCommit:
+			case MarkPathEvent::ClearInitUpload:
+			case MarkPathEvent::ClearInitNoUpload:
+			case MarkPathEvent::ClearFreeDirty:
+			case MarkPathEvent::Upload:
+				if (g_markpath_atlas_lines.fetch_add(1, std::memory_order_relaxed) < 400) {
+					std::printf("NHL27MARKPATH atlas %s addr=0x%llx size=%llu state=%u\n",
+					            kMarkPathNames[static_cast<int>(event)],
+					            static_cast<unsigned long long>(address),
+					            static_cast<unsigned long long>(size), state);
+					std::fflush(stdout);
+				}
+				break;
+			default: break;
+		}
+	}
+	if (event == MarkPathEvent::BindTexture) {
+		uint64_t binds = 0;
+		for (int c = 0; c < MarkPathClassCount; c++) {
+			binds += g_markpath[c][static_cast<int>(MarkPathEvent::BindTexture)].load(
+			    std::memory_order_relaxed);
+		}
+		if (binds % 50000 == 0) {
+			MarkPathPrintSummary();
+		}
+	}
+}
+
+uint32_t MarkPathState(const Image& image) {
+	return (image.IsDefinitelyCpuDirty() ? 1u : 0u) | (image.IsMaybeCpuDirty() ? 2u : 0u) |
+	       (image.IsBufferModified() ? 4u : 0u) | (image.IsGpuModified() ? 8u : 0u) |
+	       (image.IsTracked() ? 16u : 0u);
+}
+
 void OwnerSkipNoteRescued(uint64_t address, uint64_t size, uint64_t marks) {
 	const uint64_t rescued = g_ownerskip_gpu_rescued.fetch_add(1) + 1;
 	g_ownerskip_gpu_rescued_marks.fetch_add(marks);
@@ -602,6 +781,14 @@ bool TextureCache::WriteBackAliasedImage(ImageId id) {
 void TextureCache::FreeImage(ImageId id) {
 	GenCount(FrameBreakdown::g_delta.gen_free);  // DeleteImage -> UnregisterImage logs the range
 	auto& image = m_slot_images[id];
+	if (image.IsCpuDirty() || image.IsBufferModified()) {
+		MarkPathNote(MarkPathEvent::ClearFreeDirty, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
+		if (image.IsMaybeCpuDirty()) {
+			MarkPathNote(MarkPathEvent::ClearFreeMaybe, image.info.data.address,
+			             image.info.data.size, MarkPathState(image));
+		}
+	}
 	if (ImageChurnLogLine()) {
 		std::printf("NHL27IMAGE: free addr=0x%llx size=0x%llx fmt=%s %ux%u gpu_modified=%d frame=%llu\n",
 		            static_cast<unsigned long long>(image.info.data.address),
@@ -736,6 +923,8 @@ void TextureCache::UntrackImageHead(ImageId id) {
 	image.track_addr   = address;
 	image.HeapChanged();
 	if (image.track_addr == image.track_addr_end) {
+		MarkPathNote(MarkPathEvent::CpuMaybeUntrack, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
 		MarkAsMaybeDirty(id, image);
 	}
 	if (size != 0) {
@@ -756,6 +945,8 @@ void TextureCache::UntrackImageTail(ImageId id) {
 	image.track_addr_end = address;
 	image.HeapChanged();
 	if (image.track_addr == image.track_addr_end) {
+		MarkPathNote(MarkPathEvent::CpuMaybeUntrack, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
 		MarkAsMaybeDirty(id, image);
 	}
 	if (size != 0) {
@@ -920,6 +1111,12 @@ void TextureCache::ValidateImageDesc(const ImageDesc& desc) const {
 
 void TextureCache::PrepareImageCopy(Image& image) {
 	if (image.IsCpuDirty()) {
+		MarkPathNote(MarkPathEvent::ClearPrepareCopy, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
+		if (image.IsMaybeCpuDirty()) {
+			MarkPathNote(MarkPathEvent::ClearPrepareMaybe, image.info.data.address,
+			             image.info.data.size, MarkPathState(image));
+		}
 		image.RefreshComplete();
 	}
 }
@@ -1504,6 +1701,8 @@ bool TextureCache::CanDownload(const Image& image) const {
 }
 
 void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_offset) {
+	MarkPathNote(MarkPathEvent::Upload, image.info.data.address, image.info.data.size,
+	             MarkPathState(image));
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageUpload);
 	auto& destination = image.depth_id ? m_slot_images[image.depth_id] : image;
 	const auto& info        = image.info;
@@ -1575,11 +1774,17 @@ void TextureCache::InitializeImage(ImageId id) {
 	TrackImage(id);
 	if (image.info.metadata.compression != VideoOutCompression::Uncompressed) {
 		if (image.IsCpuDirty()) {
+			MarkPathNote(MarkPathEvent::ClearInitNoUpload, image.info.data.address,
+			             image.info.data.size, MarkPathState(image));
 			image.RefreshComplete();
 		}
 		return;
 	}
 	if (image.info.samples > 1) {
+		if (image.IsCpuDirty() || image.IsBufferModified()) {
+			MarkPathNote(MarkPathEvent::InitRetainedDirty, image.info.data.address,
+			             image.info.data.size, MarkPathState(image));
+		}
 		return;
 	}
 	const bool upload = image.IsBufferModified() || image.IsCpuDirty();
@@ -1598,6 +1803,12 @@ void TextureCache::InitializeImage(ImageId id) {
 		image.ClearBufferModified();
 	}
 	if (image.IsCpuDirty()) {
+		MarkPathNote(MarkPathEvent::ClearInitUpload, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
+		if (image.IsMaybeCpuDirty()) {
+			MarkPathNote(MarkPathEvent::ClearInitMaybe, image.info.data.address,
+			             image.info.data.size, MarkPathState(image));
+		}
 		image.RefreshComplete();
 	}
 }
@@ -1869,6 +2080,30 @@ void TextureCache::RefreshImage(ImageId id) {
 	FrameBreakdown::Timer tex_timer(FrameBreakdown::g_tex.refresh_ns, FrameBreakdown::TexOn());
 	FrameBreakdown::TexAdd(FrameBreakdown::g_tex.refresh_calls);
 	auto& image = m_slot_images[id];
+	{
+		const uint32_t state = MarkPathState(image);
+		MarkPathNote(MarkPathEvent::Refresh, image.info.data.address, image.info.data.size, state);
+		if (image.IsMaybeCpuDirty()) {
+			MarkPathNote(MarkPathEvent::RefreshMaybe, image.info.data.address,
+			             image.info.data.size, state);
+		}
+		if (image.IsDefinitelyCpuDirty()) {
+			MarkPathNote(MarkPathEvent::RefreshDefinite, image.info.data.address,
+			             image.info.data.size, state);
+		}
+		if (image.IsBufferModified()) {
+			MarkPathNote(MarkPathEvent::RefreshBuffer, image.info.data.address,
+			             image.info.data.size, state);
+		}
+		if (!image.IsCpuDirty() && !image.IsBufferModified()) {
+			MarkPathNote(MarkPathEvent::RefreshClean, image.info.data.address,
+			             image.info.data.size, state);
+		}
+		if (!image.IsTracked()) {
+			MarkPathNote(MarkPathEvent::RefreshUntracked, image.info.data.address,
+			             image.info.data.size, state);
+		}
+	}
 	if (image.depth_id &&
 	    (m_slot_images[image.depth_id].info.metadata.stencil_compressed ||
 	     m_slot_images[image.depth_id].info.samples != 1)) {
@@ -1994,6 +2229,7 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 		}
 	}
 	if (result) {
+		MarkPathNote(MarkPathEvent::BindExactHit, desc.info.data.address, desc.info.data.size, 0);
 		MaterializeColorClear(result, desc, metadata_base_layer);
 		return result;
 	}
@@ -2121,6 +2357,8 @@ ImageId TextureCache::FindImageImpl(ImageDesc& desc, bool exact_format, bool spe
 			auto& inserted = m_slot_images[result];
 			if (m_buffer_cache.HasGpuDirtyBytes(inserted.info.data.address,
 			                                    inserted.info.data.size)) {
+				MarkPathNote(MarkPathEvent::InsertGpuDirty, inserted.info.data.address,
+				             inserted.info.data.size, MarkPathState(inserted));
 				inserted.MarkBufferModified();
 			} else if (AliasWritebackEnabled()) {
 				// Experiment: a fresh image must not stay uninitialized; upload guest memory.
@@ -2215,6 +2453,8 @@ void TextureCache::NoteImageUse(ImageId id) {
 void TextureCache::UpdateImage(ImageId id) {
 	std::scoped_lock lock {m_lock};
 	auto&            image = m_slot_images[id];
+	MarkPathNote(MarkPathEvent::UpdateImageCall, image.info.data.address, image.info.data.size,
+	             MarkPathState(image));
 	TouchImage(image);
 	RefreshImage(id);
 }
@@ -2270,6 +2510,13 @@ ImageId TextureCache::FindImageFromRange(uint64_t address, uint64_t size, bool e
 vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 	std::scoped_lock lock {m_lock};
 	auto&            image = m_slot_images[id];
+	MarkPathNote(desc.type == BindingType::Storage ? MarkPathEvent::BindStorage
+	                                               : MarkPathEvent::BindTexture,
+	             image.info.data.address, image.info.data.size, MarkPathState(image));
+	if (image.IsCpuDirty() || image.IsBufferModified()) {
+		MarkPathNote(MarkPathEvent::BindTextureDirty, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
+	}
 	TouchImage(image);
 	if (!image.info.data.Empty()) {
 		if (!image.registered || image.depth_id || image.binding.needs_rebind) {
@@ -2413,8 +2660,18 @@ void TextureCache::CommitGpuWrite(Image& image) {
 	if (!image.depth_id && image.backing.image == nullptr) {
 		EXIT("TextureCache: GPU writes require a native image or stencil association\n");
 	}
+	if (image.IsBufferModified()) {
+		MarkPathNote(MarkPathEvent::ClearCommitBuffer, image.info.data.address,
+		             image.info.data.size, MarkPathState(image));
+	}
 	image.ClearBufferModified();
 	if (image.IsCpuDirty()) {
+		MarkPathNote(MarkPathEvent::ClearCommit, image.info.data.address, image.info.data.size,
+		             MarkPathState(image));
+		if (image.IsMaybeCpuDirty()) {
+			MarkPathNote(MarkPathEvent::ClearCommitMaybe, image.info.data.address,
+			             image.info.data.size, MarkPathState(image));
+		}
 		image.RefreshComplete();
 	}
 	image.MarkGpuModified();
@@ -2749,6 +3006,8 @@ bool BufferCache::SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uin
 }
 
 bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
+	MarkPathNote(MarkPathEvent::DownloadMem, m_slot_images[id].info.data.address,
+	             m_slot_images[id].info.data.size, MarkPathState(m_slot_images[id]));
 	auto& image = m_slot_images[id];
 	if (image.depth_id) {
 		return false;
@@ -2901,11 +3160,21 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 		// flag every image starting inside the range, not only the one at its start,
 		// or the later images keep serving stale bytes. (shadPS4 #5599)
 		if (image.info.data.address < address || image.info.data.address >= end) {
+			// Census only: byte-overlapping images starting outside the write
+			// range are skipped by the mark rule below; count them apart from
+			// pure page neighbours.
+			MarkPathNote(MarkPathGpuRelation(image.info.data.address, image.info.data.End(),
+			                                 address, end) == 1
+			                 ? MarkPathEvent::GpuPartialSkip
+			                 : MarkPathEvent::GpuPageNeighbor,
+			             image.info.data.address, image.info.data.size, MarkPathState(image));
 			continue;
 		}
 		if (image.IsGpuModified()) {
 			image.ClearGpuModified();
 		}
+		MarkPathNote(MarkPathEvent::GpuBufferMark, image.info.data.address, image.info.data.size,
+		             MarkPathState(image));
 		image.MarkBufferModified();
 		++marks;
 	}
@@ -2940,6 +3209,16 @@ void TextureCache::InvalidateCpuAliases(uint64_t address, uint64_t size) {
 			continue;
 		}
 		if (owner->Overlaps(address, size)) {
+			MarkPathNote(MarkPathEvent::CpuDefinite, owner->info.data.address,
+			             owner->info.data.size, MarkPathState(*owner));
+			if (!owner->IsCpuDirty()) {
+				MarkPathNote(MarkPathEvent::CpuDefiniteNew, owner->info.data.address,
+				             owner->info.data.size, MarkPathState(*owner));
+			}
+			if (owner->IsMaybeCpuDirty()) {
+				MarkPathNote(MarkPathEvent::CpuMaybeOverwritten, owner->info.data.address,
+				             owner->info.data.size, MarkPathState(*owner));
+			}
 			owner->MarkCpuDirty();
 			UntrackImage(id);
 			continue;
@@ -2947,10 +3226,16 @@ void TextureCache::InvalidateCpuAliases(uint64_t address, uint64_t size) {
 		const auto image_begin = owner->info.data.address;
 		const auto image_end   = owner->info.data.End();
 		if (page_end < image_end) {
+			MarkPathNote(MarkPathEvent::CpuHeadShrink, image_begin, owner->info.data.size,
+			             MarkPathState(*owner));
 			UntrackImageHead(id);
 		} else if (image_begin < page_begin) {
+			MarkPathNote(MarkPathEvent::CpuTailShrink, image_begin, owner->info.data.size,
+			             MarkPathState(*owner));
 			UntrackImageTail(id);
 		} else {
+			MarkPathNote(MarkPathEvent::CpuMaybe, image_begin, owner->info.data.size,
+			             MarkPathState(*owner));
 			MarkAsMaybeDirty(id, *owner);
 		}
 	}

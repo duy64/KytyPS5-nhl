@@ -235,6 +235,183 @@ inline void GenCount(std::atomic<uint64_t>& counter) noexcept {
 }
 } // namespace
 
+// Mark-path census probe (NHL27MARKPATH, #287 candidate). #285 proved the
+// GPU-write mark skip is rescued at scale (70M marks) yet atlas-class
+// maybe-dirty resolves stayed 0. Reading the paths shows why that counter
+// cannot move for atlases: InvalidateMemoryFromGPU marks buffer-modified
+// (never maybe-dirty), and InvalidateCpuAliases marks byte-overlapping
+// images definitely dirty; maybe-dirty is only for non-overlapping
+// tracker-page neighbours. This census therefore counts every mark, clear,
+// refresh state, bind and upload by size class (S <256KB, A 256KB..4MB
+// atlas class matching TexHashAtlasClass, L >4MB) so the next run says
+// which path atlas images actually take. Counters and a capped atlas
+// lifecycle log only; no behaviour change. KYTY_MARKPATH=0 disables.
+bool MarkPathEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_MARKPATH");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+enum class MarkPathEvent : int {
+	Insert,
+	InsertGpuDirty,
+	CpuDefinite,
+	CpuDefiniteNew,
+	CpuMaybe,
+	CpuMaybeUntrack,
+	CpuHeadShrink,
+	CpuTailShrink,
+	CpuMaybeOverwritten,
+	GpuBufferMark,
+	GpuPartialSkip,
+	GpuPageNeighbor,
+	ClearCommit,
+	ClearCommitMaybe,
+	ClearCommitBuffer,
+	ClearInitUpload,
+	ClearInitMaybe,
+	ClearInitNoUpload,
+	InitRetainedDirty,
+	ClearPrepareCopy,
+	ClearPrepareMaybe,
+	ClearFreeDirty,
+	ClearFreeMaybe,
+	Refresh,
+	RefreshMaybe,
+	RefreshDefinite,
+	RefreshBuffer,
+	RefreshClean,
+	RefreshUntracked,
+	BindTexture,
+	BindStorage,
+	BindTextureDirty,
+	BindExactHit,
+	UpdateImageCall,
+	Upload,
+	DownloadMem,
+	Count
+};
+
+constexpr int MarkPathClassCount = 3;
+
+// Atlas class boundaries match TexHashAtlasClass in image.cpp exactly.
+[[nodiscard]] constexpr int MarkPathClass(uint64_t size) {
+	return size < 256ull * 1024 ? 0 : (size <= 4ull * 1024 * 1024 ? 1 : 2);
+}
+
+// GPU-write relation of an image to a written range:
+// 0 = image starts inside the range (marked buffer-modified),
+// 1 = byte-overlaps but starts outside (silently skipped today),
+// 2 = no byte overlap (tracker-page neighbour only).
+[[nodiscard]] constexpr int MarkPathGpuRelation(uint64_t image_begin, uint64_t image_end,
+                                                uint64_t write_begin, uint64_t write_end) {
+	if (image_begin >= write_begin && image_begin < write_end) {
+		return 0;
+	}
+	return (write_begin < image_end && image_begin < write_end) ? 1 : 2;
+}
+
+// CPU-fault relation, mirroring the InvalidateCpuAliases branch order:
+// 0 = byte overlap (definite dirty), 1 = untrack head, 2 = untrack tail,
+// 3 = maybe-dirty (image inside the fault's tracker pages, no byte overlap).
+[[nodiscard]] constexpr int MarkPathCpuRelation(uint64_t image_begin, uint64_t image_end,
+                                                uint64_t fault_begin, uint64_t fault_end,
+                                                uint64_t tracker_page) {
+	if (fault_begin < image_end && image_begin < fault_end) {
+		return 0;
+	}
+	const uint64_t page_begin = fault_begin / tracker_page * tracker_page;
+	const uint64_t page_end   = (fault_end + tracker_page - 1) / tracker_page * tracker_page;
+	if (page_end < image_end) {
+		return 1;
+	}
+	if (image_begin < page_begin) {
+		return 2;
+	}
+	return 3;
+}
+
+std::atomic<uint64_t> g_markpath[MarkPathClassCount][static_cast<int>(MarkPathEvent::Count)] {};
+std::atomic<uint64_t> g_markpath_atlas_lines {0};
+
+const char* const kMarkPathNames[] = {
+    "insert",          "insert_gpu_dirty", "cpu_definite",    "cpu_definite_new",
+    "cpu_maybe",       "cpu_maybe_untrack", "cpu_head_shrink", "cpu_tail_shrink",
+    "cpu_maybe_overwritten", "gpu_buffer_mark", "gpu_partial_skip", "gpu_page_neighbor",
+    "clear_commit",    "clear_commit_maybe", "clear_commit_buffer", "clear_init_upload",
+    "clear_init_maybe", "clear_init_no_upload", "init_retained_dirty", "clear_prepare_copy",
+    "clear_prepare_maybe", "clear_free_dirty", "clear_free_maybe", "refresh",
+    "refresh_maybe",   "refresh_definite", "refresh_buffer",  "refresh_clean",
+    "refresh_untracked", "bind_texture",   "bind_storage",    "bind_texture_dirty",
+    "bind_exact_hit",  "update_image",     "upload",          "download_mem"};
+
+void MarkPathPrintSummary() {
+	static const char* const classes[] = {"S", "A", "L"};
+	for (int cls = 0; cls < MarkPathClassCount; cls++) {
+		std::printf("NHL27MARKPATH class=%s", classes[cls]);
+		for (int ev = 0; ev < static_cast<int>(MarkPathEvent::Count); ev++) {
+			std::printf(" %s=%llu", kMarkPathNames[ev],
+			            static_cast<unsigned long long>(
+			                g_markpath[cls][ev].load(std::memory_order_relaxed)));
+		}
+		std::printf("\n");
+	}
+	std::fflush(stdout);
+}
+
+// state bits: 1 definite, 2 maybe, 4 buffer-modified, 8 gpu-modified, 16 tracked.
+void MarkPathNote(MarkPathEvent event, uint64_t address, uint64_t size, uint32_t state) {
+	if (!MarkPathEnabled()) {
+		return;
+	}
+	const int cls = MarkPathClass(size);
+	g_markpath[cls][static_cast<int>(event)].fetch_add(1, std::memory_order_relaxed);
+	// Capped atlas lifecycle log: marks, clears and uploads only (binds and
+	// refreshes are census-only, they would flood the log).
+	if (cls == 1) {
+		switch (event) {
+			case MarkPathEvent::Insert:
+			case MarkPathEvent::CpuDefinite:
+			case MarkPathEvent::CpuMaybe:
+			case MarkPathEvent::GpuBufferMark:
+			case MarkPathEvent::GpuPartialSkip:
+			case MarkPathEvent::ClearCommit:
+			case MarkPathEvent::ClearInitUpload:
+			case MarkPathEvent::ClearInitNoUpload:
+			case MarkPathEvent::ClearFreeDirty:
+			case MarkPathEvent::Upload:
+				if (g_markpath_atlas_lines.fetch_add(1, std::memory_order_relaxed) < 400) {
+					std::printf("NHL27MARKPATH atlas %s addr=0x%llx size=%llu state=%u\n",
+					            kMarkPathNames[static_cast<int>(event)],
+					            static_cast<unsigned long long>(address),
+					            static_cast<unsigned long long>(size), state);
+					std::fflush(stdout);
+				}
+				break;
+			default: break;
+		}
+	}
+	if (event == MarkPathEvent::BindTexture) {
+		uint64_t binds = 0;
+		for (int c = 0; c < MarkPathClassCount; c++) {
+			binds += g_markpath[c][static_cast<int>(MarkPathEvent::BindTexture)].load(
+			    std::memory_order_relaxed);
+		}
+		if (binds % 50000 == 0) {
+			MarkPathPrintSummary();
+		}
+	}
+}
+
+uint32_t MarkPathState(const Image& image) {
+	return (image.IsDefinitelyCpuDirty() ? 1u : 0u) | (image.IsMaybeCpuDirty() ? 2u : 0u) |
+	       (image.IsBufferModified() ? 4u : 0u) | (image.IsGpuModified() ? 8u : 0u) |
+	       (image.IsTracked() ? 16u : 0u);
+}
+
+
 void TextureCache::BumpGeneration(uint64_t begin, uint64_t end) noexcept {
 	std::lock_guard lock {m_gen_log_mutex};
 	const uint64_t generation = m_generation.load(std::memory_order_relaxed) + 1;
@@ -528,182 +705,6 @@ void OwnerSkipNoteCall(bool gpu, bool skipped) {
 	}
 }
 
-
-// Mark-path census probe (NHL27MARKPATH, #287 candidate). #285 proved the
-// GPU-write mark skip is rescued at scale (70M marks) yet atlas-class
-// maybe-dirty resolves stayed 0. Reading the paths shows why that counter
-// cannot move for atlases: InvalidateMemoryFromGPU marks buffer-modified
-// (never maybe-dirty), and InvalidateCpuAliases marks byte-overlapping
-// images definitely dirty; maybe-dirty is only for non-overlapping
-// tracker-page neighbours. This census therefore counts every mark, clear,
-// refresh state, bind and upload by size class (S <256KB, A 256KB..4MB
-// atlas class matching TexHashAtlasClass, L >4MB) so the next run says
-// which path atlas images actually take. Counters and a capped atlas
-// lifecycle log only; no behaviour change. KYTY_MARKPATH=0 disables.
-bool MarkPathEnabled() {
-	static const bool enabled = [] {
-		const char* value = std::getenv("KYTY_MARKPATH");
-		return value == nullptr || value[0] != '0';
-	}();
-	return enabled;
-}
-
-enum class MarkPathEvent : int {
-	Insert,
-	InsertGpuDirty,
-	CpuDefinite,
-	CpuDefiniteNew,
-	CpuMaybe,
-	CpuMaybeUntrack,
-	CpuHeadShrink,
-	CpuTailShrink,
-	CpuMaybeOverwritten,
-	GpuBufferMark,
-	GpuPartialSkip,
-	GpuPageNeighbor,
-	ClearCommit,
-	ClearCommitMaybe,
-	ClearCommitBuffer,
-	ClearInitUpload,
-	ClearInitMaybe,
-	ClearInitNoUpload,
-	InitRetainedDirty,
-	ClearPrepareCopy,
-	ClearPrepareMaybe,
-	ClearFreeDirty,
-	ClearFreeMaybe,
-	Refresh,
-	RefreshMaybe,
-	RefreshDefinite,
-	RefreshBuffer,
-	RefreshClean,
-	RefreshUntracked,
-	BindTexture,
-	BindStorage,
-	BindTextureDirty,
-	BindExactHit,
-	UpdateImageCall,
-	Upload,
-	DownloadMem,
-	Count
-};
-
-constexpr int MarkPathClassCount = 3;
-
-// Atlas class boundaries match TexHashAtlasClass in image.cpp exactly.
-[[nodiscard]] constexpr int MarkPathClass(uint64_t size) {
-	return size < 256ull * 1024 ? 0 : (size <= 4ull * 1024 * 1024 ? 1 : 2);
-}
-
-// GPU-write relation of an image to a written range:
-// 0 = image starts inside the range (marked buffer-modified),
-// 1 = byte-overlaps but starts outside (silently skipped today),
-// 2 = no byte overlap (tracker-page neighbour only).
-[[nodiscard]] constexpr int MarkPathGpuRelation(uint64_t image_begin, uint64_t image_end,
-                                                uint64_t write_begin, uint64_t write_end) {
-	if (image_begin >= write_begin && image_begin < write_end) {
-		return 0;
-	}
-	return (write_begin < image_end && image_begin < write_end) ? 1 : 2;
-}
-
-// CPU-fault relation, mirroring the InvalidateCpuAliases branch order:
-// 0 = byte overlap (definite dirty), 1 = untrack head, 2 = untrack tail,
-// 3 = maybe-dirty (image inside the fault's tracker pages, no byte overlap).
-[[nodiscard]] constexpr int MarkPathCpuRelation(uint64_t image_begin, uint64_t image_end,
-                                                uint64_t fault_begin, uint64_t fault_end,
-                                                uint64_t tracker_page) {
-	if (fault_begin < image_end && image_begin < fault_end) {
-		return 0;
-	}
-	const uint64_t page_begin = fault_begin / tracker_page * tracker_page;
-	const uint64_t page_end   = (fault_end + tracker_page - 1) / tracker_page * tracker_page;
-	if (page_end < image_end) {
-		return 1;
-	}
-	if (image_begin < page_begin) {
-		return 2;
-	}
-	return 3;
-}
-
-std::atomic<uint64_t> g_markpath[MarkPathClassCount][static_cast<int>(MarkPathEvent::Count)] {};
-std::atomic<uint64_t> g_markpath_atlas_lines {0};
-
-const char* const kMarkPathNames[] = {
-    "insert",          "insert_gpu_dirty", "cpu_definite",    "cpu_definite_new",
-    "cpu_maybe",       "cpu_maybe_untrack", "cpu_head_shrink", "cpu_tail_shrink",
-    "cpu_maybe_overwritten", "gpu_buffer_mark", "gpu_partial_skip", "gpu_page_neighbor",
-    "clear_commit",    "clear_commit_maybe", "clear_commit_buffer", "clear_init_upload",
-    "clear_init_maybe", "clear_init_no_upload", "init_retained_dirty", "clear_prepare_copy",
-    "clear_prepare_maybe", "clear_free_dirty", "clear_free_maybe", "refresh",
-    "refresh_maybe",   "refresh_definite", "refresh_buffer",  "refresh_clean",
-    "refresh_untracked", "bind_texture",   "bind_storage",    "bind_texture_dirty",
-    "bind_exact_hit",  "update_image",     "upload",          "download_mem"};
-
-void MarkPathPrintSummary() {
-	static const char* const classes[] = {"S", "A", "L"};
-	for (int cls = 0; cls < MarkPathClassCount; cls++) {
-		std::printf("NHL27MARKPATH class=%s", classes[cls]);
-		for (int ev = 0; ev < static_cast<int>(MarkPathEvent::Count); ev++) {
-			std::printf(" %s=%llu", kMarkPathNames[ev],
-			            static_cast<unsigned long long>(
-			                g_markpath[cls][ev].load(std::memory_order_relaxed)));
-		}
-		std::printf("\n");
-	}
-	std::fflush(stdout);
-}
-
-// state bits: 1 definite, 2 maybe, 4 buffer-modified, 8 gpu-modified, 16 tracked.
-void MarkPathNote(MarkPathEvent event, uint64_t address, uint64_t size, uint32_t state) {
-	if (!MarkPathEnabled()) {
-		return;
-	}
-	const int cls = MarkPathClass(size);
-	g_markpath[cls][static_cast<int>(event)].fetch_add(1, std::memory_order_relaxed);
-	// Capped atlas lifecycle log: marks, clears and uploads only (binds and
-	// refreshes are census-only, they would flood the log).
-	if (cls == 1) {
-		switch (event) {
-			case MarkPathEvent::Insert:
-			case MarkPathEvent::CpuDefinite:
-			case MarkPathEvent::CpuMaybe:
-			case MarkPathEvent::GpuBufferMark:
-			case MarkPathEvent::GpuPartialSkip:
-			case MarkPathEvent::ClearCommit:
-			case MarkPathEvent::ClearInitUpload:
-			case MarkPathEvent::ClearInitNoUpload:
-			case MarkPathEvent::ClearFreeDirty:
-			case MarkPathEvent::Upload:
-				if (g_markpath_atlas_lines.fetch_add(1, std::memory_order_relaxed) < 400) {
-					std::printf("NHL27MARKPATH atlas %s addr=0x%llx size=%llu state=%u\n",
-					            kMarkPathNames[static_cast<int>(event)],
-					            static_cast<unsigned long long>(address),
-					            static_cast<unsigned long long>(size), state);
-					std::fflush(stdout);
-				}
-				break;
-			default: break;
-		}
-	}
-	if (event == MarkPathEvent::BindTexture) {
-		uint64_t binds = 0;
-		for (int c = 0; c < MarkPathClassCount; c++) {
-			binds += g_markpath[c][static_cast<int>(MarkPathEvent::BindTexture)].load(
-			    std::memory_order_relaxed);
-		}
-		if (binds % 50000 == 0) {
-			MarkPathPrintSummary();
-		}
-	}
-}
-
-uint32_t MarkPathState(const Image& image) {
-	return (image.IsDefinitelyCpuDirty() ? 1u : 0u) | (image.IsMaybeCpuDirty() ? 2u : 0u) |
-	       (image.IsBufferModified() ? 4u : 0u) | (image.IsGpuModified() ? 8u : 0u) |
-	       (image.IsTracked() ? 16u : 0u);
-}
 
 void OwnerSkipNoteRescued(uint64_t address, uint64_t size, uint64_t marks) {
 	const uint64_t rescued = g_ownerskip_gpu_rescued.fetch_add(1) + 1;

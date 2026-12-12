@@ -254,6 +254,29 @@ bool MarkPathEnabled() {
 	return enabled;
 }
 
+// #288 r1 census convicted partial GPU writes: class A gpu_partial_skip
+// 619.3M vs gpu_buffer_mark 58.7M. A write byte-overlapping an image
+// that starts outside the range never marked it, so the atlas kept
+// serving stale bytes (blank playing-team logos). Mark those images
+// too; already-buffer-modified ones need no new mark, which bounds the
+// added churn to clean->dirty transitions. KYTY_PARTIALMARK=0 restores
+// the start-inside-only rule.
+bool PartialMarkEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_PARTIALMARK");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+// Partial-overlap decision for an image starting outside the write
+// range: 1 = mark buffer-modified now, 0 = do not mark (no byte
+// overlap, already buffer-modified, or fix disabled).
+[[nodiscard]] constexpr int PartialMarkDecision(int gpu_relation, bool already_buffer_modified,
+                                                bool enabled) {
+	return (enabled && gpu_relation == 1 && !already_buffer_modified) ? 1 : 0;
+}
+
 enum class MarkPathEvent : int {
 	Insert,
 	InsertGpuDirty,
@@ -291,6 +314,7 @@ enum class MarkPathEvent : int {
 	UpdateImageCall,
 	Upload,
 	DownloadMem,
+	GpuPartialMark,
 	Count
 };
 
@@ -345,7 +369,8 @@ const char* const kMarkPathNames[] = {
     "clear_prepare_maybe", "clear_free_dirty", "clear_free_maybe", "refresh",
     "refresh_maybe",   "refresh_definite", "refresh_buffer",  "refresh_clean",
     "refresh_untracked", "bind_texture",   "bind_storage",    "bind_texture_dirty",
-    "bind_exact_hit",  "update_image",     "upload",          "download_mem"};
+    "bind_exact_hit",  "update_image",     "upload",          "download_mem",
+    "gpu_partial_mark"};
 
 void MarkPathPrintSummary() {
 	static const char* const classes[] = {"S", "A", "L"};
@@ -377,6 +402,7 @@ void MarkPathNote(MarkPathEvent event, uint64_t address, uint64_t size, uint32_t
 			case MarkPathEvent::CpuMaybe:
 			case MarkPathEvent::GpuBufferMark:
 			case MarkPathEvent::GpuPartialSkip:
+			case MarkPathEvent::GpuPartialMark:
 			case MarkPathEvent::ClearCommit:
 			case MarkPathEvent::ClearInitUpload:
 			case MarkPathEvent::ClearInitNoUpload:
@@ -3161,14 +3187,26 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 		// flag every image starting inside the range, not only the one at its start,
 		// or the later images keep serving stale bytes. (shadPS4 #5599)
 		if (image.info.data.address < address || image.info.data.address >= end) {
-			// Census only: byte-overlapping images starting outside the write
-			// range are skipped by the mark rule below; count them apart from
-			// pure page neighbours.
-			MarkPathNote(MarkPathGpuRelation(image.info.data.address, image.info.data.End(),
-			                                 address, end) == 1
-			                 ? MarkPathEvent::GpuPartialSkip
-			                 : MarkPathEvent::GpuPageNeighbor,
-			             image.info.data.address, image.info.data.size, MarkPathState(image));
+			// Byte-overlapping images starting outside the write range were
+			// skipped by the start-inside mark rule (#288 census: 619M such
+			// skips in atlas class vs 59M marks); mark them too. Pure page
+			// neighbours (no byte overlap) stay unmarked.
+			const int relation =
+			    MarkPathGpuRelation(image.info.data.address, image.info.data.End(), address, end);
+			if (PartialMarkDecision(relation, image.IsBufferModified(), PartialMarkEnabled()) ==
+			    1) {
+				if (image.IsGpuModified()) {
+					image.ClearGpuModified();
+				}
+				MarkPathNote(MarkPathEvent::GpuPartialMark, image.info.data.address,
+				             image.info.data.size, MarkPathState(image));
+				image.MarkBufferModified();
+				++marks;
+			} else {
+				MarkPathNote(relation == 1 ? MarkPathEvent::GpuPartialSkip
+				                           : MarkPathEvent::GpuPageNeighbor,
+				             image.info.data.address, image.info.data.size, MarkPathState(image));
+			}
 			continue;
 		}
 		if (image.IsGpuModified()) {

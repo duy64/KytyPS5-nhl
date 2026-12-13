@@ -37,6 +37,7 @@
 #include <set>
 #include <span>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -384,10 +385,15 @@ void MarkPathPrintSummary() {
 		std::printf("\n");
 	}
 	std::fflush(stdout);
+	BoardTracePrintSummary();
 }
 
 // state bits: 1 definite, 2 maybe, 4 buffer-modified, 8 gpu-modified, 16 tracked.
+void BoardTraceMarkEvent(const char* event_name, uint64_t address, uint64_t size, uint32_t state);
+void BoardTracePrintSummary();
+
 void MarkPathNote(MarkPathEvent event, uint64_t address, uint64_t size, uint32_t state) {
+	BoardTraceMarkEvent(kMarkPathNames[static_cast<int>(event)], address, size, state);
 	if (!MarkPathEnabled()) {
 		return;
 	}
@@ -437,6 +443,371 @@ uint32_t MarkPathState(const Image& image) {
 	       (image.IsTracked() ? 16u : 0u);
 }
 
+
+// Board-atlas trace probe (NHL27BOARDTRACE, #290 candidate). Three global
+// censuses convicted real holes that were not the board fault (#284 hash,
+// #285 ownerskip, #289 partialmark: boards 49 defective / 0 clean, upload
+// +19%, boards unmoved). This probe discriminates at the board textures
+// themselves instead of globally. Watched families, from #282 evidence:
+// crest textures (Bc3, guest bytes constant, bound in board windows, same
+// crest renders correctly into UI panels seconds later) and the R8G8B8A8
+// panel render targets the crest is composed into. Every lifecycle event
+// for a watched image is logged with a global sequence number: insert,
+// every mark/clear/refresh/bind/upload the census already counts, refresh
+// outcome and why, bind view identity (format, base level/layer, counts,
+// view and backing handles), clear/download/commit, and a full guest-byte
+// hash at upload and at sampled binds. One session then answers, for the
+// exact textures on a defective board: (a) was it marked dirty before the
+// bind, (b) did refresh upload, (c) did guest bytes change since the last
+// upload while the image read clean (missed invalidation), (d) is the
+// sampled view the uploaded image. A capped discovery census of class-A
+// texture binds (format x extent) runs alongside so a watched-family miss
+// still names the real board texture. Log-only, no behaviour change.
+// KYTY_BOARDTRACE=0 disables. Hash is full-range for watched images
+// (<=4MB) at upload and at gated binds only; no sampled-hash hole.
+bool BoardTraceEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_BOARDTRACE");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+// Format codes for the pure family predicate (mapped from vk::Format by
+// BoardTraceFormatCode): 1 Bc3Unorm, 2 Bc3Srgb, 3 R8G8B8A8Unorm,
+// 4 R8G8B8A8Srgb, 0 anything else. Families: 1 crest, 2 panel, 0 unwatched.
+// Crest extents seen: 128x128, 1024x1024, 2048x1024. Panel RT seen:
+// 1024x512. Bounds are generous; the discovery census catches a miss.
+[[nodiscard]] constexpr int BoardTraceFamily(int format_code, uint32_t width, uint32_t height,
+                                             uint64_t size) {
+	if (size < 16ull * 1024 || size > 4ull * 1024 * 1024) {
+		return 0;
+	}
+	if ((format_code == 1 || format_code == 2) && width >= 64 && width <= 2048 && height >= 64 &&
+	    height <= 2048) {
+		return 1;
+	}
+	if ((format_code == 3 || format_code == 4) && width >= 512 && width <= 2048 && height >= 256 &&
+	    height <= 1024) {
+		return 2;
+	}
+	return 0;
+}
+
+// Bind-hash gate: hash every bind early (board episodes are rare and the
+// first binds carry the upload history), then 1 in 64. Pure for fixture.
+[[nodiscard]] constexpr bool BoardTraceHashBind(uint64_t binds) {
+	return binds <= 200 || binds % 64 == 0;
+}
+
+// Missed-invalidation verdict at a bind: guest bytes differ from the last
+// upload while the image state reads clean (no definite/maybe/buffer bits)
+// and an upload baseline exists. Pure for fixture.
+[[nodiscard]] constexpr int BoardTraceBindVerdict(bool have_upload_hash, uint64_t upload_hash,
+                                                  uint64_t guest_hash, uint32_t state) {
+	if (!have_upload_hash) {
+		return 0; // no baseline yet
+	}
+	if (guest_hash == upload_hash) {
+		return 1; // guest unchanged since upload
+	}
+	return (state & 7u) == 0 ? 2 : 3; // 2 missed invalidation, 3 dirty, refresh must upload
+}
+
+int BoardTraceFormatCode(vk::Format format) {
+	switch (format) {
+		case vk::Format::eBc3UnormBlock: return 1;
+		case vk::Format::eBc3SrgbBlock: return 2;
+		case vk::Format::eR8G8B8A8Unorm: return 3;
+		case vk::Format::eR8G8B8A8Srgb: return 4;
+		default: return 0;
+	}
+}
+
+struct BoardTraceRecord {
+	int      family           = 0;
+	uint32_t width            = 0;
+	uint32_t height           = 0;
+	uint64_t lines            = 0;
+	uint64_t binds            = 0;
+	uint64_t uploads          = 0;
+	uint64_t missed           = 0;
+	bool     have_upload_hash = false;
+	uint64_t upload_hash      = 0;
+	uint64_t upload_seq       = 0;
+};
+
+std::mutex                                                       g_boardtrace_mutex;
+std::unordered_map<uint64_t, BoardTraceRecord>                   g_boardtrace_records;
+std::unordered_map<uint64_t, uint64_t>                           g_boardtrace_discover;
+std::atomic<uint64_t>                                            g_boardtrace_seq {0};
+std::atomic<uint64_t>                                            g_boardtrace_lines {0};
+constexpr uint64_t                                               kBoardTraceLineCap     = 200000;
+constexpr uint64_t                                               kBoardTracePerImageCap = 4000;
+constexpr size_t                                                 kBoardTraceDiscoverCap = 256;
+
+uint64_t BoardTraceKey(uint64_t address, uint64_t size) {
+	return address ^ (size * 0x9e3779b97f4a7c15ull);
+}
+
+// Caller holds g_boardtrace_mutex. Returns nullptr when unwatched.
+BoardTraceRecord* BoardTraceLookup(uint64_t address, uint64_t size) {
+	const auto it = g_boardtrace_records.find(BoardTraceKey(address, size));
+	return it == g_boardtrace_records.end() ? nullptr : &it->second;
+}
+
+bool BoardTraceLineAllowed(BoardTraceRecord& record) {
+	if (record.lines >= kBoardTracePerImageCap) {
+		return false;
+	}
+	if (g_boardtrace_lines.fetch_add(1, std::memory_order_relaxed) >= kBoardTraceLineCap) {
+		return false;
+	}
+	++record.lines;
+	return true;
+}
+
+uint64_t BoardTraceGuestHash(uint64_t address, uint64_t size) {
+	thread_local std::vector<uint8_t> bytes;
+	bytes.resize(static_cast<size_t>(size));
+	if (!LibKernel::Memory::TryReadBacking(address, bytes.data(), size)) {
+		return 0;
+	}
+	uint64_t hash = 1469598103934665603ull;
+	for (uint64_t i = 0; i + 8 <= size; i += 8) {
+		uint64_t word = 0;
+		std::memcpy(&word, bytes.data() + i, 8);
+		hash = (hash ^ word) * 1099511628211ull;
+	}
+	for (uint64_t i = size & ~7ull; i < size; ++i) {
+		hash = (hash ^ bytes[static_cast<size_t>(i)]) * 1099511628211ull;
+	}
+	return hash;
+}
+
+void BoardTraceRegister(const ImageInfo& info) {
+	if (!BoardTraceEnabled() || info.data.Empty()) {
+		return;
+	}
+	const int family = BoardTraceFamily(BoardTraceFormatCode(info.pixel_format), info.extent.width,
+	                                    info.extent.height, info.data.size);
+	if (family == 0) {
+		return;
+	}
+	std::lock_guard lock {g_boardtrace_mutex};
+	auto&           record = g_boardtrace_records[BoardTraceKey(info.data.address, info.data.size)];
+	const bool      fresh  = record.family == 0;
+	record.family          = family;
+	record.width           = info.extent.width;
+	record.height          = info.extent.height;
+	if (fresh && BoardTraceLineAllowed(record)) {
+		std::printf("NHL27BOARDTRACE seq=%llu watch family=%d addr=0x%llx size=%llu fmt=%s "
+		            "extent=%ux%u levels=%u layers=%u\n",
+		            static_cast<unsigned long long>(
+		                g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed)),
+		            family, static_cast<unsigned long long>(info.data.address),
+		            static_cast<unsigned long long>(info.data.size),
+		            vk::to_string(info.pixel_format).c_str(), info.extent.width, info.extent.height,
+		            info.resources.levels, info.resources.layers);
+		std::fflush(stdout);
+	}
+}
+
+// Every census event for a watched image, in sequence order. Called from
+// MarkPathNote so marks/clears/refresh/bind/upload share one timeline.
+void BoardTraceMarkEvent(const char* event_name, uint64_t address, uint64_t size, uint32_t state) {
+	if (!BoardTraceEnabled()) {
+		return;
+	}
+	std::lock_guard lock {g_boardtrace_mutex};
+	auto*           record = BoardTraceLookup(address, size);
+	if (record == nullptr || !BoardTraceLineAllowed(*record)) {
+		return;
+	}
+	std::printf("NHL27BOARDTRACE seq=%llu family=%d addr=0x%llx size=%llu event=%s state=%u\n",
+	            static_cast<unsigned long long>(
+	                g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed)),
+	            record->family, static_cast<unsigned long long>(address),
+	            static_cast<unsigned long long>(size), event_name, state);
+	std::fflush(stdout);
+}
+
+void BoardTraceRefreshOutcome(const Image& image, const char* outcome) {
+	if (!BoardTraceEnabled()) {
+		return;
+	}
+	std::lock_guard lock {g_boardtrace_mutex};
+	auto*           record = BoardTraceLookup(image.info.data.address, image.info.data.size);
+	if (record == nullptr || !BoardTraceLineAllowed(*record)) {
+		return;
+	}
+	std::printf("NHL27BOARDTRACE seq=%llu family=%d addr=0x%llx size=%llu event=refresh_outcome "
+	            "outcome=%s state=%u\n",
+	            static_cast<unsigned long long>(
+	                g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed)),
+	            record->family, static_cast<unsigned long long>(image.info.data.address),
+	            static_cast<unsigned long long>(image.info.data.size), outcome,
+	            MarkPathState(image));
+	std::fflush(stdout);
+}
+
+void BoardTraceUpload(const Image& image) {
+	if (!BoardTraceEnabled()) {
+		return;
+	}
+	const uint64_t hash = BoardTraceGuestHash(image.info.data.address, image.info.data.size);
+	std::lock_guard lock {g_boardtrace_mutex};
+	auto*           record = BoardTraceLookup(image.info.data.address, image.info.data.size);
+	if (record == nullptr) {
+		return;
+	}
+	++record->uploads;
+	record->have_upload_hash = hash != 0;
+	record->upload_hash      = hash;
+	record->upload_seq       = g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed);
+	if (BoardTraceLineAllowed(*record)) {
+		std::printf("NHL27BOARDTRACE seq=%llu family=%d addr=0x%llx size=%llu event=upload "
+		            "guest_hash=0x%llx uploads=%llu state=%u\n",
+		            static_cast<unsigned long long>(record->upload_seq), record->family,
+		            static_cast<unsigned long long>(image.info.data.address),
+		            static_cast<unsigned long long>(image.info.data.size),
+		            static_cast<unsigned long long>(hash),
+		            static_cast<unsigned long long>(record->uploads), MarkPathState(image));
+		std::fflush(stdout);
+	}
+}
+
+// Bind line with requested view identity, called BEFORE RefreshImage so the
+// state bits and the missed-invalidation verdict read pre-refresh state.
+// kind: texture, storage, render_target. The acquired view handle is logged
+// separately by BoardTraceBindView after FindView.
+void BoardTraceBind(const Image& image, const TextureCache::ImageDesc& desc, const char* kind) {
+	if (!BoardTraceEnabled()) {
+		return;
+	}
+	BoardTraceRegister(image.info);
+	uint64_t binds = 0;
+	int      family = 0;
+	{
+		std::lock_guard lock {g_boardtrace_mutex};
+		auto*           record = BoardTraceLookup(image.info.data.address, image.info.data.size);
+		if (record == nullptr) {
+			// Discovery census: class-A texture binds by format x extent, so a
+			// watched-family miss still names the board texture.
+			if (desc.type == TextureCache::BindingType::Texture &&
+			    MarkPathClass(image.info.data.size) == 1 &&
+			    g_boardtrace_discover.size() < kBoardTraceDiscoverCap) {
+				const uint64_t key =
+				    (static_cast<uint64_t>(static_cast<uint32_t>(image.info.pixel_format)) << 42) |
+				    (static_cast<uint64_t>(image.info.extent.width) << 21) |
+				    static_cast<uint64_t>(image.info.extent.height);
+				++g_boardtrace_discover[key];
+			}
+			return;
+		}
+		family = record->family;
+		binds  = ++record->binds;
+		if (BoardTraceLineAllowed(*record)) {
+			std::printf(
+			    "NHL27BOARDTRACE seq=%llu family=%d addr=0x%llx size=%llu event=bind kind=%s "
+			    "binds=%llu state=%u view_fmt=%s base_level=%u level_count=%u base_layer=%u "
+			    "layer_count=%u backing=0x%llx\n",
+			    static_cast<unsigned long long>(
+			        g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed)),
+			    family, static_cast<unsigned long long>(image.info.data.address),
+			    static_cast<unsigned long long>(image.info.data.size), kind,
+			    static_cast<unsigned long long>(binds), MarkPathState(image),
+			    vk::to_string(desc.view_info.format).c_str(), desc.view_info.base_level,
+			    desc.view_info.level_count, desc.view_info.base_layer, desc.view_info.layer_count,
+			    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(
+			        static_cast<VkImage>(image.backing.image))));
+			std::fflush(stdout);
+		}
+	}
+	if (!BoardTraceHashBind(binds)) {
+		return;
+	}
+	const uint64_t guest_hash = BoardTraceGuestHash(image.info.data.address, image.info.data.size);
+	if (guest_hash == 0) {
+		return;
+	}
+	std::lock_guard lock {g_boardtrace_mutex};
+	auto*           record = BoardTraceLookup(image.info.data.address, image.info.data.size);
+	if (record == nullptr) {
+		return;
+	}
+	const int verdict = BoardTraceBindVerdict(record->have_upload_hash, record->upload_hash,
+	                                          guest_hash, MarkPathState(image));
+	if (verdict == 2) {
+		++record->missed;
+	}
+	if (verdict >= 2 && BoardTraceLineAllowed(*record)) {
+		std::printf("NHL27BOARDTRACE seq=%llu family=%d addr=0x%llx size=%llu event=%s "
+		            "guest_hash=0x%llx upload_hash=0x%llx upload_seq=%llu missed=%llu state=%u\n",
+		            static_cast<unsigned long long>(
+		                g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed)),
+		            family, static_cast<unsigned long long>(image.info.data.address),
+		            static_cast<unsigned long long>(image.info.data.size),
+		            verdict == 2 ? "missed_invalidation" : "guest_changed_dirty",
+		            static_cast<unsigned long long>(guest_hash),
+		            static_cast<unsigned long long>(record->upload_hash),
+		            static_cast<unsigned long long>(record->upload_seq),
+		            static_cast<unsigned long long>(record->missed), MarkPathState(image));
+		std::fflush(stdout);
+	}
+}
+
+void BoardTracePrintSummary() {
+	if (!BoardTraceEnabled()) {
+		return;
+	}
+	std::lock_guard lock {g_boardtrace_mutex};
+	for (const auto& [key, record]: g_boardtrace_records) {
+		(void)key;
+		std::printf("NHL27BOARDTRACE summary family=%d extent=%ux%u binds=%llu uploads=%llu "
+		            "missed=%llu lines=%llu\n",
+		            record.family, record.width, record.height,
+		            static_cast<unsigned long long>(record.binds),
+		            static_cast<unsigned long long>(record.uploads),
+		            static_cast<unsigned long long>(record.missed),
+		            static_cast<unsigned long long>(record.lines));
+	}
+	size_t printed = 0;
+	for (const auto& [key, count]: g_boardtrace_discover) {
+		if (printed++ >= 64) {
+			break;
+		}
+		std::printf("NHL27BOARDTRACE discover fmt=%s extent=%ux%u binds=%llu\n",
+		            vk::to_string(static_cast<vk::Format>(static_cast<uint32_t>(key >> 42)))
+		                .c_str(),
+		            static_cast<uint32_t>((key >> 21) & 0x1fffffu),
+		            static_cast<uint32_t>(key & 0x1fffffu),
+		            static_cast<unsigned long long>(count));
+	}
+	std::fflush(stdout);
+}
+
+void BoardTraceBindView(const Image& image, vk::ImageView view) {
+	if (!BoardTraceEnabled()) {
+		return;
+	}
+	std::lock_guard lock {g_boardtrace_mutex};
+	auto*           record = BoardTraceLookup(image.info.data.address, image.info.data.size);
+	if (record == nullptr || !BoardTraceLineAllowed(*record)) {
+		return;
+	}
+	std::printf("NHL27BOARDTRACE seq=%llu family=%d addr=0x%llx size=%llu event=bind_view "
+	            "view=0x%llx backing=0x%llx\n",
+	            static_cast<unsigned long long>(
+	                g_boardtrace_seq.fetch_add(1, std::memory_order_relaxed)),
+	            record->family, static_cast<unsigned long long>(image.info.data.address),
+	            static_cast<unsigned long long>(image.info.data.size),
+	            static_cast<unsigned long long>(
+	                reinterpret_cast<uintptr_t>(static_cast<VkImageView>(view))),
+	            static_cast<unsigned long long>(
+	                reinterpret_cast<uintptr_t>(static_cast<VkImage>(image.backing.image))));
+	std::fflush(stdout);
+}
 
 void TextureCache::BumpGeneration(uint64_t begin, uint64_t end) noexcept {
 	std::lock_guard lock {m_gen_log_mutex};
@@ -496,6 +867,7 @@ ImageId TextureCache::InsertImage(const ImageInfo& info) {
 	// guest data are never registered, so no T# lookup can find them.
 	GenCount(FrameBreakdown::g_delta.gen_insert);
 	const auto id = m_slot_images.insert(m_graphics, m_scheduler, info);
+	BoardTraceRegister(info);
 	MarkPathNote(MarkPathEvent::Insert, info.data.address, info.data.size,
 	             MarkPathState(m_slot_images[id]));
 	if (!info.data.Empty()) {
@@ -1821,6 +2193,7 @@ void TextureCache::InitializeImage(ImageId id) {
 		if (source == nullptr) {
 			EXIT("TextureCache: failed to obtain image upload source\n");
 		}
+		BoardTraceUpload(image);
 		UploadImage(image, *source, source_offset);
 		// Frame dump session record: remember every uploaded guest texture so
 		// an F2 dump can include textures uploaded before the captured frame.
@@ -2134,6 +2507,7 @@ void TextureCache::RefreshImage(ImageId id) {
 	if (image.depth_id &&
 	    (m_slot_images[image.depth_id].info.metadata.stencil_compressed ||
 	     m_slot_images[image.depth_id].info.samples != 1)) {
+		BoardTraceRefreshOutcome(image, "skip_depth_stencil");
 		return;
 	}
 	TrackImage(id);
@@ -2145,11 +2519,14 @@ void TextureCache::RefreshImage(ImageId id) {
 		if (cpu_dirty) {
 			EXIT("TextureCache: compressed guest image refresh is unsupported\n");
 		}
+		BoardTraceRefreshOutcome(image, "skip_compressed");
 		return;
 	}
 	if (!cpu_dirty) {
+		BoardTraceRefreshOutcome(image, "skip_clean");
 		return;
 	}
+	BoardTraceRefreshOutcome(image, "upload");
 	FrameBreakdown::TexAdd(FrameBreakdown::g_tex.uploads);
 	InitializeImage(id);
 }
@@ -2537,6 +2914,7 @@ ImageId TextureCache::FindImageFromRange(uint64_t address, uint64_t size, bool e
 vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 	std::scoped_lock lock {m_lock};
 	auto&            image = m_slot_images[id];
+	BoardTraceBind(image, desc, desc.type == BindingType::Storage ? "storage" : "texture");
 	MarkPathNote(desc.type == BindingType::Storage ? MarkPathEvent::BindStorage
 	                                               : MarkPathEvent::BindTexture,
 	             image.info.data.address, image.info.data.size, MarkPathState(image));
@@ -2587,9 +2965,13 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			m_shadowed_images.push_back(id);
 			m_storage_shadows_pending.store(true, std::memory_order_release);
 		}
-		return image.PrepareShadowStorage(desc.view_info);
+		const auto shadow_view = image.PrepareShadowStorage(desc.view_info);
+		BoardTraceBindView(image, shadow_view);
+		return shadow_view;
 	}
-	return image.FindView(desc.view_info);
+	const auto view = image.FindView(desc.view_info);
+	BoardTraceBindView(image, view);
+	return view;
 }
 
 void TextureCache::FlushStorageShadows() {
@@ -2615,12 +2997,15 @@ vk::ImageView TextureCache::FindRenderTarget(ImageId id, const ImageDesc& desc) 
 		EXIT("TextureCache: color target requires rediscovery before final acquisition\n");
 	}
 	TouchImage(image);
+	BoardTraceBind(image, desc, "render_target");
 	image.MarkGpuModified();
 	image.usage.render_target = true;
 	RefreshImage(id);
 	CommitGpuWrite(image);
 	TrackImageDownload(id, image, false);
-	return image.FindView(desc.view_info);
+	const auto view = image.FindView(desc.view_info);
+	BoardTraceBindView(image, view);
+	return view;
 }
 
 vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc, ImageId* stencil) {
@@ -2780,6 +3165,8 @@ bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address
 void TextureCache::ClearImage(CommandBuffer& command, ImageId id, vk::Format format,
                               const vk::ImageSubresourceRange& range, const vk::ClearValue& clear) {
 	auto& image = m_slot_images[id];
+	BoardTraceMarkEvent("clear_image", image.info.data.address, image.info.data.size,
+	                    MarkPathState(image));
 	const auto aspects = image.info.IsDepth() ? ImageViewOps::DepthAspectMask(image.backing.format)
 	                                          : vk::ImageAspectFlagBits::eColor;
 	EXIT_IF(range.baseMipLevel >= image.info.resources.levels);
@@ -3033,6 +3420,8 @@ bool BufferCache::SynchronizeBufferFromImage(Buffer& buffer, uint64_t vaddr, uin
 }
 
 bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
+	BoardTraceMarkEvent("download_memory", m_slot_images[id].info.data.address,
+	                    m_slot_images[id].info.data.size, MarkPathState(m_slot_images[id]));
 	MarkPathNote(MarkPathEvent::DownloadMem, m_slot_images[id].info.data.address,
 	             m_slot_images[id].info.data.size, MarkPathState(m_slot_images[id]));
 	auto& image = m_slot_images[id];

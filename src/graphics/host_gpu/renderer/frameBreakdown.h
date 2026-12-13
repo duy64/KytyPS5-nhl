@@ -116,6 +116,13 @@ struct Counters {
 	std::atomic<uint64_t> dp_rebind_upload_ns {0}; // RebindBuffers: NativeUpload of SRT and shader data
 	std::atomic<uint64_t> obtain_cache_hits {0};   // KYTY_BUFFER_FAST: ObtainBuffer result cache hits
 	std::atomic<uint64_t> obtain_cache_misses {0}; // KYTY_BUFFER_FAST: lookups that went to ObtainBuffer
+	// NHL27VMEMO: plain-read obtains above the small-buffer class (vertex/index merged ranges).
+	std::atomic<uint64_t> vobt_calls {0};
+	std::atomic<uint64_t> vobt_hits {0};
+	std::atomic<uint64_t> vobt_slot_miss {0};
+	std::atomic<uint64_t> vobt_epoch_miss {0};
+	std::atomic<uint64_t> vobt_walk_hits {0};
+	std::atomic<uint64_t> vobt_evictions {0};
 	std::atomic<uint64_t> dp_descriptors_ns {0};  // CommitBindings (descriptor writes)
 	std::atomic<uint64_t> dp_pipeline_ns {0};     // pipeline lookup, render targets, dynamic state, draw emit
 	// NHL27MATERIALIZE: MaterializeResourcesImpl split. total is the whole call; flat, eval, indirect and
@@ -1221,6 +1228,10 @@ inline void PrintIfDueLocked(Clock::time_point now) {
 		            "rebind=%.2fms rebind_lookup=%.2fms rebind_upload=%.2fms\n",
 		            ms(dp_vertex_index_ns), ms(dp_indirect_ns), ms(dp_find_buffers_ns), ms(dp_bda_ns),
 		            ms(dp_rebind_ns), ms(dp_rebind_lookup_ns), ms(dp_rebind_upload_ns));
+		std::printf("NHL27VMEMO calls=%.1f hits=%.1f slot_miss=%.1f epoch_miss=%.1f walk_hits=%.1f evictions=%.1f\n",
+		            per(Take(c.vobt_calls)), per(Take(c.vobt_hits)), per(Take(c.vobt_slot_miss)),
+		            per(Take(c.vobt_epoch_miss)), per(Take(c.vobt_walk_hits)),
+		            per(Take(c.vobt_evictions)));
 			// drain_ms is always 0: the queue drain runs inside BufferCache::SynchronizeBuffersInRanges,
 			// so its time is counted in sync_ms. pagetable_ms is always 0: PrepareBda never writes the
 			// BDA page table (BufferCache::ChangeRegister does, at buffer registration).

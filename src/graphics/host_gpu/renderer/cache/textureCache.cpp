@@ -39,6 +39,7 @@
 #include <tuple>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
+#include <xxhash.h>
 
 namespace Libs::Graphics {
 
@@ -51,6 +52,79 @@ namespace {
 	return enabled;
 }
 
+
+
+// KYTY_BC_HASH_VERIFY=0 disables. A block-compressed image whose guest bytes change
+// with no tracked mark firing (edge-page unwatch, alias write, GPU partial write)
+// otherwise serves the stale upload forever: state stays clean, refresh skips.
+// Record the full guest hash at CPU upload; a clean refresh re-hashes (Bc only,
+// <= 1 MiB, never GPU-modified) and marks CPU dirty on mismatch. Full hash, no
+// sampling: the only misses are a 64-bit collision or a write after the verify.
+constexpr uint64_t BcHashVerifyMaxSize = 1ull << 20;
+
+[[nodiscard]] bool BcHashVerifyEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_BC_HASH_VERIFY");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+[[nodiscard]] bool BcHashEligible(const Image& image) {
+	return BcHashVerifyEnabled() && image.info.IsBlock() && image.info.data.size != 0 &&
+	       image.info.data.size <= BcHashVerifyMaxSize;
+}
+
+[[nodiscard]] uint64_t BcGuestHash(const Image& image, bool& ok) {
+	thread_local std::vector<uint8_t> bytes;
+	bytes.resize(static_cast<size_t>(image.info.data.size));
+	ok = LibKernel::Memory::TryReadBacking(image.info.data.address, bytes.data(), bytes.size());
+	return ok ? XXH3_64bits(bytes.data(), bytes.size()) : 0;
+}
+
+void BcHashRecord(Image& image) {
+	if (!BcHashEligible(image)) {
+		image.bc_guest_hash_valid = false;
+		return;
+	}
+	bool ok                   = false;
+	image.bc_guest_hash       = BcGuestHash(image, ok);
+	image.bc_guest_hash_valid = ok;
+}
+
+void BcHashVerify(Image& image) {
+	if (!BcHashEligible(image) || !image.bc_guest_hash_valid || image.IsGpuModified()) {
+		return;
+	}
+	bool       ok   = false;
+	const auto hash = BcGuestHash(image, ok);
+	if (!ok) {
+		return;
+	}
+	static std::atomic<uint64_t> verifies {0};
+	static std::atomic<uint64_t> mismatches {0};
+	const uint64_t               n = verifies.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (hash != image.bc_guest_hash) {
+		const uint64_t m = mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (m <= 16 || (m & (m - 1)) == 0) {
+			std::printf("NHL27BCHASH: missed invalidation caught addr=0x%llx size=%llu %ux%u "
+			            "fmt=%s verifies=%llu mismatches=%llu\n",
+			            static_cast<unsigned long long>(image.info.data.address),
+			            static_cast<unsigned long long>(image.info.data.size),
+			            image.info.extent.width, image.info.extent.height,
+			            vk::to_string(image.info.pixel_format).c_str(),
+			            static_cast<unsigned long long>(n),
+			            static_cast<unsigned long long>(m));
+			std::fflush(stdout);
+		}
+		image.MarkCpuDirty();
+	} else if (n == 1 || n % 1000 == 0) {
+		std::printf("NHL27BCHASH: verify live verifies=%llu mismatches=%llu\n",
+		            static_cast<unsigned long long>(n),
+		            static_cast<unsigned long long>(mismatches.load(std::memory_order_relaxed)));
+		std::fflush(stdout);
+	}
+}
 
 constexpr uint64_t NumFramesBeforeRemoval = 32;
 // Largest GPU-written tiled image (in texels) that is written back to guest memory on submit.
@@ -1503,6 +1577,7 @@ void TextureCache::InitializeImage(ImageId id) {
 		if (source == nullptr) {
 			EXIT("TextureCache: failed to obtain image upload source\n");
 		}
+		BcHashRecord(image);
 		UploadImage(image, *source, source_offset);
 		// Frame dump session record: remember every uploaded guest texture so
 		// an F2 dump can include textures uploaded before the captured frame.
@@ -1793,6 +1868,10 @@ void TextureCache::RefreshImage(ImageId id) {
 		(void)image.ResolveMaybeCpuHash(image.HashGuestEdges());
 	}
 	bool cpu_dirty = image.IsBufferModified() || image.IsDefinitelyCpuDirty();
+	if (!cpu_dirty) {
+		BcHashVerify(image);
+		cpu_dirty = image.IsDefinitelyCpuDirty();
+	}
 	if (image.info.metadata.compression != VideoOutCompression::Uncompressed) {
 		if (cpu_dirty) {
 			EXIT("TextureCache: compressed guest image refresh is unsupported\n");

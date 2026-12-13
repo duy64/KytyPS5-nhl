@@ -168,6 +168,11 @@ public:
 	mutable uint32_t query_epoch    = 0;
 	uint64_t         track_addr     = 0;
 	uint64_t         track_addr_end = 0;
+	// KYTY_BC_HASH_VERIFY: full guest hash recorded at CPU upload of a block-compressed
+	// image; a clean refresh re-hashes and marks CPU dirty on mismatch (missed
+	// invalidation: guest bytes changed with no tracked mark firing).
+	uint64_t         bc_guest_hash       = 0;
+	bool             bc_guest_hash_valid = false;
 	ImageId          depth_id {};
 	// A stencil plane image was associated with this depth image (its depth_id names this one).
 	bool             stencil_associated = false;

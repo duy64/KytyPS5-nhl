@@ -373,6 +373,9 @@ const char* const kMarkPathNames[] = {
     "bind_exact_hit",  "update_image",     "upload",          "download_mem",
     "gpu_partial_mark"};
 
+void BoardTraceMarkEvent(const char* event_name, uint64_t address, uint64_t size, uint32_t state);
+void BoardTracePrintSummary();
+
 void MarkPathPrintSummary() {
 	static const char* const classes[] = {"S", "A", "L"};
 	for (int cls = 0; cls < MarkPathClassCount; cls++) {
@@ -389,9 +392,6 @@ void MarkPathPrintSummary() {
 }
 
 // state bits: 1 definite, 2 maybe, 4 buffer-modified, 8 gpu-modified, 16 tracked.
-void BoardTraceMarkEvent(const char* event_name, uint64_t address, uint64_t size, uint32_t state);
-void BoardTracePrintSummary();
-
 void MarkPathNote(MarkPathEvent event, uint64_t address, uint64_t size, uint32_t state) {
 	BoardTraceMarkEvent(kMarkPathNames[static_cast<int>(event)], address, size, state);
 	if (!MarkPathEnabled()) {

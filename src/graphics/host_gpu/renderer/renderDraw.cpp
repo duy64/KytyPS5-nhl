@@ -249,6 +249,385 @@ static void LogDrawTargetState(const char* draw_name, const RenderColorInfo& col
 	LogMrtState(draw_name, buffer, ps_input_info);
 }
 
+// KYTY_PANELTRACE draw side (panel lifecycle probe, branch D, log-only,
+// default on, KYTY_PANELTRACE=0 kills it): #297 proved the crest is drawn
+// into the board panel with good state yet slots render blank (75/0), so
+// this probe orders the compose draw against the cache lifecycle events
+// (src=cache in textureCache.cpp) on the shared scheduler tick. One line
+// per panel-family colour target of a draw (any target slot, not just
+// colors[0]), with the bound Bc3 and panel-family textures -- a
+// panel-family texture bound in the same draw is a sample-of-panel -- and
+// a crest flag for a 512x512 Bc3 levels=1 binding (the #297 crest shape).
+// Predicate first: PanelTraceDrawWanted scans target extents/formats
+// before the tick is even read; the helper re-checks per target before
+// the enabled check, lock, hash, or printf. Hash excludes tick/seq/push
+// dwords/index_count/view handles (churn; still logged per line).
+// NHL27PANELTRACE pure core (panel lifecycle probe, branch D). This text is
+// inserted verbatim into both textureCache.cpp (src=cache) and renderDraw.cpp
+// (src=draw); each TU owns its own dedup table and sequence, and the shared
+// scheduler tick correlates the two streams. Fixture includes this file
+// directly, so what is tested is what ships.
+//
+// Panel family (boardtrace family 2): R8G8B8A8Unorm/Srgb, extent
+// 512..2048 x 256..1024. The #297 board panel is 1024x512 at one guest
+// address all session; shift panels (1024x64, 256x64, 2048x128) fall
+// outside the height bound, which is deliberate: this probe watches the
+// board-panel family, and hub/shift comparison comes from the same family
+// at other addresses/extents, not from the shift bar itself.
+// Format codes: 1 R8G8B8A8Unorm, 2 R8G8B8A8Srgb, 0 anything else.
+[[nodiscard]] constexpr bool PanelTraceFamily(int format_code, uint32_t width, uint32_t height) {
+	return (format_code == 1 || format_code == 2) && width >= 512u && width <= 2048u &&
+	       height >= 256u && height <= 1024u;
+}
+
+[[nodiscard]] constexpr uint64_t PanelTraceHash(uint64_t seed, uint64_t value) {
+	uint64_t hash = seed ^ value;
+	hash *= 0x100000001b3ull;
+	return hash ^ (hash >> 29u);
+}
+
+// Event classes: budgets are per class so a flood in one (bind/refresh
+// repeats in navigation) cannot starve another (clear/copy/lifecycle).
+enum PanelTraceClass : int {
+	PanelTraceDraw = 0,
+	PanelTraceClear,
+	PanelTraceMaterialize,
+	PanelTraceCopy,
+	PanelTraceRefresh,
+	PanelTraceInitialize,
+	PanelTraceUpload,
+	PanelTraceDownload,
+	PanelTraceBindTex,
+	PanelTraceBindRt,
+	PanelTraceLifecycle,
+	PanelTraceClassCount,
+};
+
+inline const char* PanelTraceClassName(int cls) {
+	static const char* names[PanelTraceClassCount] = {
+	    "draw",     "clear",    "materialize", "copy",      "refresh", "initialize",
+	    "upload",   "download", "bind_tex",    "bind_rt",   "lifecycle",
+	};
+	return cls >= 0 && cls < PanelTraceClassCount ? names[cls] : "?";
+}
+
+// Dedup: first occurrence of a state always logs; repeats log every 1024th
+// occurrence and only while the class is under its repeat budget, so
+// first/divergent lines keep cap headroom all session. The state hash
+// excludes tick/seq/push/index_count/view handle (per-draw and per-bind
+// churn); those fields are still logged per line. Budgets per class:
+// 60000 lines, 50000 distinct states, repeats stop at 30000 lines, one
+// cap-reached line per class. Volume basis: #297 panel class logged 20814
+// lines/session deduped (gate 959 lines/5.6 min); #292 clear_image was
+// 2565/session. A class cap is a backstop, not an expectation.
+struct PanelTraceDedup {
+	static constexpr uint64_t kClassCap     = 60000;
+	static constexpr uint64_t kDistinctCap  = 50000;
+	static constexpr uint64_t kRepeatBudget = 30000;
+	static constexpr uint64_t kRepeatEvery  = 1024;
+
+	enum class Decision { Suppress, First, Repeat, CapReached };
+
+	struct ClassState {
+		std::unordered_map<uint64_t, uint64_t> seen;
+		uint64_t                               lines      = 0;
+		bool                                   cap_logged = false;
+	};
+
+	ClassState classes[PanelTraceClassCount];
+	uint64_t   seq        = 0;
+	uint64_t   suppressed = 0;
+	bool       enabled    = true;
+
+	Decision Offer(int cls, uint64_t state_hash, uint64_t& occ_out) {
+		occ_out = 0;
+		if (!enabled || cls < 0 || cls >= PanelTraceClassCount) {
+			++suppressed;
+			return Decision::Suppress;
+		}
+		auto&    state = classes[cls];
+		Decision decision;
+		const auto it = state.seen.find(state_hash);
+		if (it != state.seen.end()) {
+			occ_out = ++it->second;
+			if (occ_out % kRepeatEvery != 0 || state.lines >= kRepeatBudget) {
+				++suppressed;
+				return Decision::Suppress;
+			}
+			decision = Decision::Repeat;
+		} else if (state.seen.size() >= kDistinctCap) {
+			++suppressed;
+			return Decision::Suppress;
+		} else {
+			state.seen.emplace(state_hash, 1);
+			occ_out  = 1;
+			decision = Decision::First;
+		}
+		if (state.lines >= kClassCap) {
+			++suppressed;
+			if (!state.cap_logged) {
+				state.cap_logged = true;
+				return Decision::CapReached;
+			}
+			return Decision::Suppress;
+		}
+		++state.lines;
+		++seq;
+		return decision;
+	}
+};
+
+
+static int PanelTraceDrawFormatCode(vk::Format format) {
+	switch (format) {
+		case vk::Format::eR8G8B8A8Unorm: return 1;
+		case vk::Format::eR8G8B8A8Srgb: return 2;
+		default: return 0;
+	}
+}
+
+static bool PanelTraceDrawWanted(std::span<const RenderColorInfo> colors) {
+	for (const auto& color: colors) {
+		const auto& info = color.desc.info;
+		if (PanelTraceFamily(PanelTraceDrawFormatCode(info.pixel_format), info.extent.width,
+		                     info.extent.height)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
+                              uint32_t instance_count, const PreparedBindings* pixel,
+                              std::span<const RenderColorInfo> colors, uint64_t tick,
+                              uint64_t ps_hash) {
+	if (!PanelTraceDrawWanted(colors) ||
+	    !Common::Experiments::Enabled(Common::Experiments::PanelTraceProbe)) {
+		return;
+	}
+	const auto& ctx = buffer.GetRegisters();
+	const auto& svp = ctx.GetScreenViewport();
+	const auto& vp  = svp.viewports[0];
+
+	// Relevant bound textures, gathered once per draw: Bc3 (crest family)
+	// and panel-family (sample-of-panel). Hash covers every relevant
+	// binding; the printed list caps at 6 entries with a tex_more count.
+	struct TexEntry {
+		uint64_t addr;
+		uint32_t width;
+		uint32_t height;
+		uint32_t guest_fmt;
+		uint32_t levels;
+		int64_t  slot;
+		int64_t  table;
+		uint64_t view;
+		uint32_t id_index;
+		uint32_t id_generation;
+		bool     panel;
+	};
+	std::array<TexEntry, 24> tex_entries {};
+	size_t                   tex_count  = 0;
+	size_t                   tex_more   = 0;
+	uint64_t                 tex_hash   = 0xcbf29ce484222325ull;
+	bool                     crest_flag = false;
+	bool                     panel_tex  = false;
+	if (pixel != nullptr) {
+		const auto consider = [&](const TextureBinding& binding, int64_t slot, int64_t table) {
+			const auto& info    = binding.desc.info;
+			const bool  bc3     = info.guest_format == Prospero::BufferFormat::kBc3UNorm ||
+			                  info.guest_format == Prospero::BufferFormat::kBc3Srgb;
+			const bool  panel   = PanelTraceFamily(PanelTraceDrawFormatCode(info.pixel_format),
+			                                       info.extent.width, info.extent.height);
+			if (!bc3 && !panel) {
+				return;
+			}
+			if (bc3 && info.extent.width == 512u && info.extent.height == 512u &&
+			    info.resources.levels == 1u) {
+				crest_flag = true;
+			}
+			panel_tex = panel_tex || panel;
+			tex_hash  = PanelTraceHash(tex_hash, info.data.address);
+			tex_hash  = PanelTraceHash(tex_hash, info.data.size);
+			tex_hash  = PanelTraceHash(tex_hash, info.extent.width);
+			tex_hash  = PanelTraceHash(tex_hash, info.extent.height);
+			tex_hash  = PanelTraceHash(tex_hash, static_cast<uint32_t>(info.guest_format));
+			tex_hash  = PanelTraceHash(tex_hash, static_cast<uint32_t>(info.pixel_format));
+			tex_hash  = PanelTraceHash(tex_hash, info.resources.levels);
+			tex_hash  = PanelTraceHash(tex_hash, static_cast<uint64_t>(slot + 2));
+			tex_hash  = PanelTraceHash(tex_hash, static_cast<uint64_t>(table + 2));
+			tex_hash  = PanelTraceHash(tex_hash, binding.image_id.index);
+			tex_hash  = PanelTraceHash(tex_hash, binding.image_id.generation);
+			tex_hash  = PanelTraceHash(tex_hash, panel ? 1u : 0u);
+			if (tex_count < tex_entries.size()) {
+				tex_entries[tex_count++] = {
+				    info.data.address,
+				    info.extent.width,
+				    info.extent.height,
+				    static_cast<uint32_t>(info.guest_format),
+				    info.resources.levels,
+				    slot,
+				    table,
+				    static_cast<uint64_t>(
+				        reinterpret_cast<uintptr_t>(static_cast<VkImageView>(binding.image_view))),
+				    binding.image_id.index,
+				    binding.image_id.generation,
+				    panel,
+				};
+			} else {
+				++tex_more;
+			}
+		};
+		for (size_t i = 0; i < pixel->images.size(); i++) {
+			if (pixel->images[i].image_id) {
+				consider(pixel->images[i], static_cast<int64_t>(i), -1);
+			}
+		}
+		for (size_t k = 0; k < pixel->table_images.size(); k++) {
+			if (pixel->table_images[k].image_id) {
+				consider(pixel->table_images[k], -1,
+				         k < pixel->table_roots.size()
+				             ? static_cast<int64_t>(pixel->table_roots[k])
+				             : -1);
+			}
+		}
+	}
+
+	static std::mutex      mutex;
+	static PanelTraceDedup dedup;
+	for (size_t rt_index = 0; rt_index < colors.size(); rt_index++) {
+		const auto& color   = colors[rt_index];
+		const auto& rt_info = color.desc.info;
+		if (!PanelTraceFamily(PanelTraceDrawFormatCode(rt_info.pixel_format), rt_info.extent.width,
+		                      rt_info.extent.height)) {
+			continue;
+		}
+		const auto& blend = ctx.GetBlendControl(color.target_slot);
+		uint64_t    hash  = 0xcbf29ce484222325ull;
+		hash = PanelTraceHash(hash, rt_info.data.address);
+		hash = PanelTraceHash(hash, rt_info.data.size);
+		hash = PanelTraceHash(hash, rt_info.extent.width);
+		hash = PanelTraceHash(hash, rt_info.extent.height);
+		hash = PanelTraceHash(hash, static_cast<uint32_t>(rt_info.pixel_format));
+		hash = PanelTraceHash(hash, color.target_slot);
+		hash = PanelTraceHash(hash, color.guest_mip_level);
+		hash = PanelTraceHash(hash, color.guest_array_layer);
+		hash = PanelTraceHash(hash, color.desc.view_info.base_level);
+		hash = PanelTraceHash(hash, color.desc.view_info.base_layer);
+		hash = PanelTraceHash(hash, color.image_id.index);
+		hash = PanelTraceHash(hash, color.image_id.generation);
+		hash = PanelTraceHash(hash, colors.size());
+		hash = PanelTraceHash(hash, tex_hash);
+		hash = PanelTraceHash(hash, tex_count + tex_more);
+		hash = PanelTraceHash(hash, crest_flag ? 1u : 0u);
+		hash = PanelTraceHash(hash, panel_tex ? 1u : 0u);
+		hash = PanelTraceHash(hash, ps_hash);
+		hash = PanelTraceHash(hash, blend.enable ? 1u : 0u);
+		hash = PanelTraceHash(hash, blend.color_srcblend);
+		hash = PanelTraceHash(hash, blend.color_comb_fcn);
+		hash = PanelTraceHash(hash, blend.color_destblend);
+		hash = PanelTraceHash(hash, blend.alpha_srcblend);
+		hash = PanelTraceHash(hash, blend.alpha_comb_fcn);
+		hash = PanelTraceHash(hash, blend.alpha_destblend);
+		hash = PanelTraceHash(hash, blend.separate_alpha_blend ? 1u : 0u);
+		uint32_t vp_bits = 0;
+		std::memcpy(&vp_bits, &vp.xscale, sizeof(vp_bits));
+		hash = PanelTraceHash(hash, vp_bits);
+		std::memcpy(&vp_bits, &vp.xoffset, sizeof(vp_bits));
+		hash = PanelTraceHash(hash, vp_bits);
+		std::memcpy(&vp_bits, &vp.yscale, sizeof(vp_bits));
+		hash = PanelTraceHash(hash, vp_bits);
+		std::memcpy(&vp_bits, &vp.yoffset, sizeof(vp_bits));
+		hash = PanelTraceHash(hash, vp_bits);
+		hash = PanelTraceHash(hash, static_cast<uint32_t>(svp.screen_scissor_left));
+		hash = PanelTraceHash(hash, static_cast<uint32_t>(svp.screen_scissor_top));
+		hash = PanelTraceHash(hash, static_cast<uint32_t>(svp.screen_scissor_right));
+		hash = PanelTraceHash(hash, static_cast<uint32_t>(svp.screen_scissor_bottom));
+		hash = PanelTraceHash(hash, instance_count);
+		hash = PanelTraceHash(hash, static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()));
+		hash = PanelTraceHash(hash, pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u);
+
+		std::lock_guard lock {mutex};
+		uint64_t        occ      = 0;
+		const auto      decision = dedup.Offer(PanelTraceDraw, hash, occ);
+		if (decision == PanelTraceDedup::Decision::CapReached) {
+			std::printf("NHL27PANELTRACE: src=draw cap-reached class=draw cap=%llu "
+			            "suppressed=%llu\n",
+			            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
+			            static_cast<unsigned long long>(dedup.suppressed));
+			std::fflush(stdout);
+			continue;
+		}
+		if (decision == PanelTraceDedup::Decision::Suppress) {
+			continue;
+		}
+		if (dedup.seq == 1 || dedup.seq % 10000 == 0) {
+			std::printf("NHL27PANELTRACE: src=draw verify-live seq=%llu classcap=%llu "
+			            "distinctcap=%llu repeatbudget=%llu\n",
+			            static_cast<unsigned long long>(dedup.seq),
+			            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
+			            static_cast<unsigned long long>(PanelTraceDedup::kDistinctCap),
+			            static_cast<unsigned long long>(PanelTraceDedup::kRepeatBudget));
+		}
+		char   tex_list[1024] = {};
+		size_t tex_off        = 0;
+		const size_t shown    = tex_count < 6 ? tex_count : 6;
+		for (size_t i = 0; i < shown; i++) {
+			const auto& entry   = tex_entries[i];
+			const int   written = std::snprintf(
+			    tex_list + tex_off, sizeof(tex_list) - tex_off,
+			    "%s%llx:%ux%u:g%u:L%u:s%lld:t%lld:id%u:%u:v%llx%s", i == 0 ? "" : ",",
+			    static_cast<unsigned long long>(entry.addr), entry.width, entry.height,
+			    entry.guest_fmt, entry.levels, static_cast<long long>(entry.slot),
+			    static_cast<long long>(entry.table), entry.id_index, entry.id_generation,
+			    static_cast<unsigned long long>(entry.view), entry.panel ? ":panel" : "");
+			if (written < 0 || static_cast<size_t>(written) >= sizeof(tex_list) - tex_off) {
+				tex_off = sizeof(tex_list) - 1;
+				break;
+			}
+			tex_off += static_cast<size_t>(written);
+		}
+		const uint32_t push0 = pixel != nullptr ? pixel->push_dwords[0] : 0u;
+		const uint32_t push1 = pixel != nullptr ? pixel->push_dwords[1] : 0u;
+		const uint32_t push2 = pixel != nullptr ? pixel->push_dwords[2] : 0u;
+		const uint32_t push3 = pixel != nullptr ? pixel->push_dwords[3] : 0u;
+		const uint32_t push4 = pixel != nullptr ? pixel->push_dwords[4] : 0u;
+		const uint32_t push5 = pixel != nullptr ? pixel->push_dwords[5] : 0u;
+		const uint32_t push6 = pixel != nullptr ? pixel->push_dwords[6] : 0u;
+		const uint32_t push7 = pixel != nullptr ? pixel->push_dwords[7] : 0u;
+		std::printf(
+		    "NHL27PANELTRACE: src=draw seq=%llu tick=%llu event=draw class=draw reason=%s "
+		    "occ=%llu suppressed=%llu rt=0x%llx size=%llu rtextent=%ux%u rtfmt=%s rtslot=%u "
+		    "rtindex=%llu rtcount=%llu rtmip=%u rtlayer=%u rtview=%u,%u image_id=%u:%u "
+		    "crest=%u panel_tex=%u tex_count=%llu tex_more=%llu tex=[%s] pshash=0x%016llx "
+		    "blend=%u,%u,%u,%u,%u,%u,%u,%u vp=%.1f,%.1f,%.1f,%.1f scissor=%d,%d,%d,%d "
+		    "draw=%u,%u,%u push=%u:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x state=0x%016llx\n",
+		    static_cast<unsigned long long>(dedup.seq), static_cast<unsigned long long>(tick),
+		    decision == PanelTraceDedup::Decision::First ? "first" : "repeat",
+		    static_cast<unsigned long long>(occ),
+		    static_cast<unsigned long long>(dedup.suppressed),
+		    static_cast<unsigned long long>(rt_info.data.address),
+		    static_cast<unsigned long long>(rt_info.data.size), rt_info.extent.width,
+		    rt_info.extent.height, vk::to_string(rt_info.pixel_format).c_str(), color.target_slot,
+		    static_cast<unsigned long long>(rt_index),
+		    static_cast<unsigned long long>(colors.size()), color.guest_mip_level,
+		    color.guest_array_layer, color.desc.view_info.base_level,
+		    color.desc.view_info.base_layer, color.image_id.index, color.image_id.generation,
+		    crest_flag ? 1u : 0u, panel_tex ? 1u : 0u,
+		    static_cast<unsigned long long>(tex_count + tex_more),
+		    static_cast<unsigned long long>(tex_more + (tex_count - shown)), tex_list,
+		    static_cast<unsigned long long>(ps_hash), blend.enable ? 1u : 0u,
+		    blend.color_srcblend, blend.color_comb_fcn, blend.color_destblend,
+		    blend.alpha_srcblend, blend.alpha_comb_fcn, blend.alpha_destblend,
+		    blend.separate_alpha_blend ? 1u : 0u, vp.xscale, vp.xoffset, vp.yscale, vp.yoffset,
+		    svp.screen_scissor_left, svp.screen_scissor_top, svp.screen_scissor_right,
+		    svp.screen_scissor_bottom, index_count, instance_count,
+		    static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()),
+		    pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u, push0, push1, push2, push3,
+		    push4, push5, push6, push7, static_cast<unsigned long long>(hash));
+		std::fflush(stdout);
+	}
+}
+
 static void LogDrawInputState(const CommandBuffer& buffer, const RenderColorInfo& color,
                               const ShaderVertexInputInfo& vs_input_info,
                               uint32_t index_type_and_size, uint32_t index_count,
@@ -1903,6 +2282,15 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	section.Stop();
 	BufferCache::PerfTimerScope resolve_section(BufferCache::PerfTimer::DrawBindResolve);
 	PrepareGraphicsBindings(stages, std::span {state.colors, state.color_count});
+	if (PanelTraceDrawWanted(std::span {state.colors, state.color_count})) {
+		LogPanelTraceDraw(buffer, draw.index_count, draw.instance_count,
+		                  bindings.pixel ? &*bindings.pixel : nullptr,
+		                  std::span {state.colors, state.color_count},
+		                  m_context.GetCommandScheduler().CurrentTick(),
+		                  state.ps_active && state.ps_input_info.stage
+		                      ? state.ps_input_info.stage.program->shader_hash
+		                      : 0);
+	}
 	resolve_section.Stop();
 	BufferCache::PerfTimerScope vertex_section(BufferCache::PerfTimer::DrawVertex);
 	PreparedVertexBuffers vertex_bindings;

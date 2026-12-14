@@ -249,6 +249,309 @@ static void LogDrawTargetState(const char* draw_name, const RenderColorInfo& col
 	LogMrtState(draw_name, buffer, ps_input_info);
 }
 
+// KYTY_CRESTDRAW (crest-draw probe v2, log-only, default on, KYTY_CRESTDRAW=0 kills it):
+// #293 proved guest crest bytes are verified/re-uploaded yet boards stay defective
+// (68 defective / 0 clean), so the selective blanking of playing-team logos is
+// downstream at binding/sampling. The old DRAWSTATE probe (#263) deduped by
+// (texture, RT) state hash and logged zero crest lines inside the board window.
+// v1 (#295) logged every Bc3 >=128 binding and hit the 300000 cap in ~5 min of
+// navigation (qualifier = essentially every Bc3 texture, 412 in sample). v2
+// (#296) suppressed exact duplicates, but the hash included push dwords and
+// index_count, whose per-draw churn (14813 distinct push values, 1011 distinct
+// draw shapes in the 5-min sample) made ~10000 new states/min: 77721 lines by
+// stop, cap in ~30 min, likely before board windows. v3: qualifier narrowed to
+// the #292 crest family shapes (512x512 / 256x256 / 128x256, levels 9-10) OR a
+// panel target (any Bc3 >=128, compose path), and the state hash excludes the
+// churning fields (push dwords, index_count; both still logged per line).
+// On the #296 sample that hash collapses 70275 distinct states to 1669 (all
+// Bc3) and crest-or-panel to 703, so first/divergent lines stay rare and any
+// divergent board-window field still logs immediately. Budgets are per class
+// (panel / crest) so navigation volume in one class cannot starve the other:
+// 100000 lines each, repeats every 1024th occurrence and only while the class
+// is under 50000 lines, distinct-state table capped at 100000, one cap-reached
+// line per class, no periodic summaries. Verify-live on first line and every
+// 10000. Log-only; reads only state PrepareGraphicsBindings already resolved.
+static uint64_t CrestDrawHash(uint64_t seed, uint64_t value) {
+	uint64_t hash = seed ^ value;
+	hash *= 0x100000001b3ull;
+	return hash ^ (hash >> 29u);
+}
+
+static void LogCrestDrawProbe(const CommandBuffer& buffer, uint32_t index_count,
+                              uint32_t instance_count, const PreparedBindings* pixel,
+                              std::span<const RenderColorInfo> colors, uint64_t tick,
+                              uint64_t ps_hash) {
+	if (pixel == nullptr || pixel->runtime == nullptr || colors.empty()) {
+		return;
+	}
+	const auto& program  = *pixel->runtime->program;
+	const auto& snapshot = *pixel->runtime->resources;
+	const auto& ctx      = buffer.GetRegisters();
+	const auto& color    = colors[0];
+	const auto& rt_info  = color.desc.info;
+	const bool  panel_rt = rt_info.pixel_format == vk::Format::eR8G8B8A8Unorm &&
+	                      rt_info.extent.width <= 2048u && rt_info.extent.height <= 1024u;
+	const auto& blend = ctx.GetBlendControl(color.target_slot);
+	const auto& bcol  = ctx.GetBlendColor();
+	const auto& cctrl = ctx.GetColorControl();
+	const auto& svp   = ctx.GetScreenViewport();
+	const auto& vp    = svp.viewports[0];
+	uint64_t    push_hash = 0;
+	if (pixel->push_dwords_valid) {
+		for (const auto dword: pixel->push_dwords) {
+			push_hash = CrestDrawHash(push_hash, dword);
+		}
+	}
+	static uint64_t probe_seq = 0;
+	static uint64_t probe_panel_seq = 0;
+	static uint64_t probe_crest_seq = 0;
+	static uint64_t probe_suppressed = 0;
+	static bool probe_panel_cap_logged = false;
+	static bool probe_crest_cap_logged = false;
+	static constexpr uint64_t kProbeClassCap = 100000;
+	static constexpr uint64_t kProbeRepeatBudget = 50000;
+
+	const auto log_binding = [&](const TextureBinding& binding, int64_t slot, int64_t table_root) {
+		const auto& info = binding.desc.info;
+		if ((info.guest_format != Prospero::BufferFormat::kBc3UNorm &&
+		     info.guest_format != Prospero::BufferFormat::kBc3Srgb) ||
+		    binding.desc.type != TextureCache::BindingType::Texture ||
+		    info.extent.width < 128u || info.extent.height < 128u) {
+			return;
+		}
+		// v3 qualifier: #292 crest family shapes, or any Bc3 drawn into a
+		// panel target (compose path). Everything else is the flood.
+		const bool crest_shape =
+		    (info.resources.levels == 9u || info.resources.levels == 10u) &&
+		    ((info.extent.width == 512u && info.extent.height == 512u) ||
+		     (info.extent.width == 256u && info.extent.height == 256u) ||
+		     (info.extent.width == 128u && info.extent.height == 256u));
+		if (!crest_shape && !panel_rt) {
+			return;
+		}
+		const auto& view = binding.desc.view_info;
+		uint32_t    mip_mode = 0;
+		if (slot >= 0 && static_cast<size_t>(slot) < program.info.images.size()) {
+			mip_mode = program.info.images[static_cast<size_t>(slot)].mip_mode ==
+			                   ShaderRecompiler::IR::ImageMipMode::Dynamic
+			               ? 1u
+			               : 0u;
+		}
+		// Samplers paired with this image slot by the shader (sampled_pairs); -1: none.
+		int64_t             samp_index = -1;
+		ShaderSamplerResource samp {};
+		for (const auto& pair: program.info.sampled_pairs) {
+			if (slot < 0 || pair.image != static_cast<uint32_t>(slot)) {
+				continue;
+			}
+			if (pair.sampler >= program.info.samplers.size()) {
+				continue;
+			}
+			const auto snap = program.info.samplers[pair.sampler].snapshot_index;
+			if (snap >= snapshot.samplers.size()) {
+				continue;
+			}
+			samp_index = static_cast<int64_t>(pair.sampler);
+			samp       = DecodeNativeDescriptor<ShaderSamplerResource>(snapshot.samplers[snap]);
+			break;
+		}
+		uint64_t state_hash = 0xcbf29ce484222325ull;
+		state_hash = CrestDrawHash(state_hash, info.data.address);
+		state_hash = CrestDrawHash(state_hash, rt_info.data.address);
+		state_hash = CrestDrawHash(state_hash, view.base_level);
+		state_hash = CrestDrawHash(state_hash, view.level_count);
+		state_hash = CrestDrawHash(state_hash, view.min_lod);
+		state_hash = CrestDrawHash(state_hash, view.base_layer);
+		state_hash = CrestDrawHash(state_hash, view.layer_count);
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.aspect));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.format));
+		state_hash = CrestDrawHash(state_hash, samp.fields[0]);
+		state_hash = CrestDrawHash(state_hash, samp.fields[1]);
+		state_hash = CrestDrawHash(state_hash, samp.fields[2]);
+		state_hash = CrestDrawHash(state_hash, samp.fields[3]);
+		state_hash = CrestDrawHash(state_hash, blend.enable ? 1u : 0u);
+		state_hash = CrestDrawHash(state_hash, blend.color_srcblend);
+		state_hash = CrestDrawHash(state_hash, blend.color_comb_fcn);
+		state_hash = CrestDrawHash(state_hash, blend.color_destblend);
+		state_hash = CrestDrawHash(state_hash, blend.alpha_srcblend);
+		state_hash = CrestDrawHash(state_hash, blend.alpha_comb_fcn);
+		state_hash = CrestDrawHash(state_hash, blend.alpha_destblend);
+		// v3: hash covers every logged field except tick/seq, identity churn
+		// (desc_serial, view handle) and per-draw churn (push dwords,
+		// index_count; #296 sample: removing those two collapses distinct
+		// states 70275 -> 1669). Push/index still logged per line, so a
+		// board-window divergence in any hashed field logs immediately; a
+		// push-only divergence is visible on the repeat-cadence lines.
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(info.guest_format));
+		state_hash = CrestDrawHash(state_hash, info.extent.width);
+		state_hash = CrestDrawHash(state_hash, info.extent.height);
+		state_hash = CrestDrawHash(state_hash, info.resources.levels);
+		state_hash = CrestDrawHash(state_hash, info.resources.layers);
+		state_hash = CrestDrawHash(state_hash, static_cast<uint64_t>(slot + 2));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint64_t>(table_root + 2));
+		state_hash = CrestDrawHash(state_hash, mip_mode);
+		state_hash = CrestDrawHash(state_hash, binding.mip_views.size());
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.type));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.mapping.r));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.mapping.g));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.mapping.b));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(view.mapping.a));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint64_t>(samp_index + 2));
+		state_hash = CrestDrawHash(state_hash, blend.separate_alpha_blend ? 1u : 0u);
+		uint32_t bcol_bits = 0;
+		std::memcpy(&bcol_bits, &bcol.red, sizeof(bcol_bits));
+		state_hash = CrestDrawHash(state_hash, bcol_bits);
+		std::memcpy(&bcol_bits, &bcol.green, sizeof(bcol_bits));
+		state_hash = CrestDrawHash(state_hash, bcol_bits);
+		std::memcpy(&bcol_bits, &bcol.blue, sizeof(bcol_bits));
+		state_hash = CrestDrawHash(state_hash, bcol_bits);
+		std::memcpy(&bcol_bits, &bcol.alpha, sizeof(bcol_bits));
+		state_hash = CrestDrawHash(state_hash, bcol_bits);
+		state_hash = CrestDrawHash(state_hash, cctrl.mode);
+		state_hash = CrestDrawHash(state_hash, cctrl.op);
+		state_hash = CrestDrawHash(state_hash, rt_info.extent.width);
+		state_hash = CrestDrawHash(state_hash, rt_info.extent.height);
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(rt_info.pixel_format));
+		state_hash = CrestDrawHash(state_hash, color.target_slot);
+		state_hash = CrestDrawHash(state_hash, color.guest_mip_level);
+		state_hash = CrestDrawHash(state_hash, color.guest_array_layer);
+		state_hash = CrestDrawHash(state_hash, color.desc.view_info.base_level);
+		state_hash = CrestDrawHash(state_hash, color.desc.view_info.base_layer);
+		state_hash = CrestDrawHash(state_hash, colors.size());
+		uint32_t vp_bits = 0;
+		std::memcpy(&vp_bits, &vp.xscale, sizeof(vp_bits));
+		state_hash = CrestDrawHash(state_hash, vp_bits);
+		std::memcpy(&vp_bits, &vp.xoffset, sizeof(vp_bits));
+		state_hash = CrestDrawHash(state_hash, vp_bits);
+		std::memcpy(&vp_bits, &vp.yscale, sizeof(vp_bits));
+		state_hash = CrestDrawHash(state_hash, vp_bits);
+		std::memcpy(&vp_bits, &vp.yoffset, sizeof(vp_bits));
+		state_hash = CrestDrawHash(state_hash, vp_bits);
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(svp.screen_scissor_left));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(svp.screen_scissor_top));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(svp.screen_scissor_right));
+		state_hash = CrestDrawHash(state_hash, static_cast<uint32_t>(svp.screen_scissor_bottom));
+		state_hash = CrestDrawHash(state_hash, instance_count);
+		state_hash = CrestDrawHash(state_hash,
+		                           static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()));
+		state_hash = CrestDrawHash(state_hash, pixel->push_dwords_valid ? 1u : 0u);
+		state_hash = CrestDrawHash(state_hash, panel_rt ? 1u : 0u);
+		state_hash = CrestDrawHash(state_hash, ps_hash);
+		// Suppression: first occurrence of a state always logs; repeats log
+		// every 1024th occurrence (tick proof the state was live in a
+		// window) and only while the class is under its repeat budget, so
+		// first/divergent lines always keep cap headroom. Budgets are per
+		// class: panel-target draws and crest-shape draws cannot starve
+		// each other. Distinct-state table capped; overflow suppressed.
+		// Distinct tables are per class too: a crest-class flood of new
+		// states must not fill the table and suppress panel firsts.
+		static std::unordered_map<uint64_t, uint64_t> probe_seen_panel;
+		static std::unordered_map<uint64_t, uint64_t> probe_seen_crest;
+		static constexpr uint64_t kProbeDistinctCap = 50000;
+		auto& probe_seen = panel_rt ? probe_seen_panel : probe_seen_crest;
+		uint64_t& class_seq = panel_rt ? probe_panel_seq : probe_crest_seq;
+		bool& class_cap_logged = panel_rt ? probe_panel_cap_logged : probe_crest_cap_logged;
+		uint64_t occ = 1;
+		const char* reason = "crest-first";
+		const auto seen_it = probe_seen.find(state_hash);
+		if (seen_it != probe_seen.end()) {
+			occ = ++seen_it->second;
+			if (occ % 1024 != 0 || class_seq >= kProbeRepeatBudget) {
+				++probe_suppressed;
+				return;
+			}
+			reason = panel_rt ? "panel-repeat" : "crest-repeat";
+		} else if (probe_seen.size() >= kProbeDistinctCap) {
+			++probe_suppressed;
+			return;
+		} else {
+			probe_seen.emplace(state_hash, 1);
+			reason = panel_rt ? "panel-first" : "crest-first";
+		}
+		if (class_seq >= kProbeClassCap) {
+			++probe_suppressed;
+			if (!class_cap_logged) {
+				class_cap_logged = true;
+				std::printf("NHL27CRESTDRAW: cap-reached class=%s cap=%llu suppressed=%llu\n",
+				            panel_rt ? "panel" : "crest",
+				            static_cast<unsigned long long>(kProbeClassCap),
+				            static_cast<unsigned long long>(probe_suppressed));
+			}
+			return;
+		}
+		++class_seq;
+		if (probe_seq == 0 || (probe_seq + 1) % 10000 == 0) {
+			std::printf("NHL27CRESTDRAW: verify-live seq=%llu classcap=%llu\n",
+			            static_cast<unsigned long long>(probe_seq + 1),
+			            static_cast<unsigned long long>(kProbeClassCap));
+		}
+		std::printf(
+		    "NHL27CRESTDRAW: seq=%llu tick=%llu tex=0x%llx fmt=%u extent=%ux%u levels=%u "
+		    "layers=%u slot=%lld table=%lld mipmode=%u mipviews=%llu viewfmt=%s viewtype=%u "
+		    "aspect=0x%x base_level=%u level_count=%u min_lod=%u base_layer=%u layer_count=%u "
+		    "map=%u,%u,%u,%u view=0x%llx desc_serial=%llu samp=%lld sraw=%08x,%08x,%08x,%08x "
+		    "clamp=%u,%u,%u filt=%u xyfilt=%u,%u mipfilt=%u lod=%u,%u bias=%u srgb=%u border=%u "
+		    "blend=%u,%u,%u,%u,%u,%u,%u,%u bcol=%.3f,%.3f,%.3f,%.3f cctrl=%u,%u rt=0x%llx "
+		    "rtextent=%ux%u rtfmt=%s rtslot=%u rtmip=%u rtlayer=%u rtview=%u,%u rtcount=%llu "
+		    "vp=%.1f,%.1f,%.1f,%.1f scissor=%d,%d,%d,%d draw=%u,%u,%u push=%u:%016llx:"
+		    "%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x panel=%u state=0x%016llx pshash=0x%016llx class=%s reason=%s occ=%llu suppressed=%llu\n",
+		    static_cast<unsigned long long>(++probe_seq),
+		    static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(info.data.address),
+		    static_cast<uint32_t>(info.guest_format), info.extent.width, info.extent.height,
+		    info.resources.levels, info.resources.layers, static_cast<long long>(slot),
+		    static_cast<long long>(table_root), mip_mode,
+		    static_cast<unsigned long long>(binding.mip_views.size()),
+		    vk::to_string(view.format).c_str(), static_cast<uint32_t>(view.type),
+		    static_cast<uint32_t>(view.aspect), view.base_level, view.level_count, view.min_lod,
+		    view.base_layer, view.layer_count, static_cast<uint32_t>(view.mapping.r),
+		    static_cast<uint32_t>(view.mapping.g), static_cast<uint32_t>(view.mapping.b),
+		    static_cast<uint32_t>(view.mapping.a),
+		    static_cast<unsigned long long>(
+		        reinterpret_cast<uint64_t>(static_cast<VkImageView>(binding.image_view))),
+		    static_cast<unsigned long long>(binding.desc_serial),
+		    static_cast<long long>(samp_index), samp.fields[0], samp.fields[1], samp.fields[2],
+		    samp.fields[3], samp.ClampX(), samp.ClampY(), samp.ClampZ(), samp.FilterMode(),
+		    samp.XyMagFilter(), samp.XyMinFilter(), samp.MipFilter(), samp.MinLod(), samp.MaxLod(),
+		    samp.LodBias(), samp.ForceSrgb() ? 1u : 0u, samp.BorderColorType(),
+		    blend.enable ? 1u : 0u, blend.color_srcblend, blend.color_comb_fcn,
+		    blend.color_destblend, blend.alpha_srcblend, blend.alpha_comb_fcn,
+		    blend.alpha_destblend, blend.separate_alpha_blend ? 1u : 0u, bcol.red, bcol.green,
+		    bcol.blue, bcol.alpha, cctrl.mode, cctrl.op,
+		    static_cast<unsigned long long>(rt_info.data.address), rt_info.extent.width,
+		    rt_info.extent.height, vk::to_string(rt_info.pixel_format).c_str(), color.target_slot,
+		    color.guest_mip_level, color.guest_array_layer, color.desc.view_info.base_level,
+		    color.desc.view_info.base_layer,
+		    static_cast<unsigned long long>(colors.size()), vp.xscale, vp.xoffset, vp.yscale,
+		    vp.yoffset, svp.screen_scissor_left, svp.screen_scissor_top,
+		    svp.screen_scissor_right, svp.screen_scissor_bottom, index_count,
+		    instance_count,
+		    static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()),
+		    pixel->push_dwords_valid ? 1u : 0u,
+		    static_cast<unsigned long long>(push_hash), pixel->push_dwords[0],
+		    pixel->push_dwords[1], pixel->push_dwords[2], pixel->push_dwords[3],
+		    pixel->push_dwords[4], pixel->push_dwords[5], pixel->push_dwords[6],
+		    pixel->push_dwords[7], panel_rt ? 1u : 0u,
+		    static_cast<unsigned long long>(state_hash),
+		    static_cast<unsigned long long>(ps_hash), panel_rt ? "panel" : "crest", reason,
+		    static_cast<unsigned long long>(occ),
+		    static_cast<unsigned long long>(probe_suppressed));
+	};
+	for (size_t i = 0; i < pixel->images.size(); i++) {
+		if (pixel->images[i].image_id) {
+			log_binding(pixel->images[i], static_cast<int64_t>(i), -1);
+		}
+	}
+	for (size_t k = 0; k < pixel->table_images.size(); k++) {
+		if (pixel->table_images[k].image_id) {
+			log_binding(pixel->table_images[k], -1,
+			            k < pixel->table_roots.size()
+			                ? static_cast<int64_t>(pixel->table_roots[k])
+			                : -1);
+		}
+	}
+}
+
 static void LogDrawInputState(const CommandBuffer& buffer, const RenderColorInfo& color,
                               const ShaderVertexInputInfo& vs_input_info,
                               uint32_t index_type_and_size, uint32_t index_count,
@@ -1903,6 +2206,15 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	section.Stop();
 	BufferCache::PerfTimerScope resolve_section(BufferCache::PerfTimer::DrawBindResolve);
 	PrepareGraphicsBindings(stages, std::span {state.colors, state.color_count});
+	if (Common::Experiments::Enabled(Common::Experiments::CrestDrawProbe)) {
+		LogCrestDrawProbe(buffer, draw.index_count, draw.instance_count,
+		                  bindings.pixel ? &*bindings.pixel : nullptr,
+		                  std::span {state.colors, state.color_count},
+		                  m_context.GetCommandScheduler().CurrentTick(),
+		                  state.ps_active && state.ps_input_info.stage
+		                      ? state.ps_input_info.stage.program->shader_hash
+		                      : 0);
+	}
 	resolve_section.Stop();
 	BufferCache::PerfTimerScope vertex_section(BufferCache::PerfTimer::DrawVertex);
 	PreparedVertexBuffers vertex_bindings;

@@ -266,6 +266,9 @@ private:
 	void               InvalidateCpuAliases(uint64_t address, uint64_t size);
 	// tolerant_write: the deferred guest write skips (instead of exiting) if the range was unmapped.
 	[[nodiscard]] bool DownloadImageMemory(ImageId id, bool tolerant_write = false);
+	// NHL27PANELTRACE content-hash probe (#300 branch 3, log-only): caller holds
+	// m_lock; point is PanelContentPoint (textureCache.cpp). No guest writes.
+	void PanelContentHashMaybe(ImageId id, int point);
 	// KYTY_ALIAS_WRITEBACK experiment: synchronous download to guest memory before a free.
 	[[nodiscard]] bool WriteBackAliasedImage(ImageId id);
 

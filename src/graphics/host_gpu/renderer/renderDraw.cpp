@@ -249,7 +249,7 @@ static void LogDrawTargetState(const char* draw_name, const RenderColorInfo& col
 	LogMrtState(draw_name, buffer, ps_input_info);
 }
 
-// KYTY_PANELTRACE draw side (panel lifecycle probe branch D + composite300,
+// KYTY_PANELTRACE draw side (panel lifecycle probe branch D + composite300 + board301,
 // log-only, default on, KYTY_PANELTRACE=0 kills it): #297 proved the crest
 // is drawn into the board panel with good state yet slots render blank
 // (81 defective / 0 clean after #299), and #299 branch 4 acquitted the
@@ -268,14 +268,25 @@ static void LogDrawTargetState(const char* draw_name, const RenderColorInfo& col
 // stage-level samplers (vector<vk::Sampler>) and last_samplers (raw S#
 // descriptor words), so the line logs sampler count + handles and a hash
 // of the raw S# words -- stage-level, not paired to a texture slot.
+// #301 (after #300 r1: composite cap hit by scene churn, board_tex
+// 530/20000 pre-cap, ring windows tick-disjoint): non-panel target with
+// the exact board panel bound logs as class board_composite with its own
+// budget (distinct 20000/class 30000/repeat 3000); non-board panel-tex
+// composite is small-quad only (index_count <= 3000) under a low cap
+// (distinct 2000/class 3000/repeat 500), so >1000-vertex scene draws
+// are excluded by construction; panel-target compose unchanged.
 // Ordering ring: board-class compose (board target) and composite
-// (board_tex bound) pushes, no dedup, geometric dumps (see pure core);
-// cache TU rings clear/materialize/bind/refresh/copy/upload on the same
-// scheduler tick. Predicate first: PanelTraceDrawWanted scans target and
+// (board_tex bound) pushes, no dedup; dumps are generation-synchronized
+// (see pure core): this TU counts board_tex composite occurrences, at
+// milestones 1/64/512/4096/32768/262144 requests a dump via the shared
+// experiments.h counter and dumps its ring immediately, the cache TU
+// dumps after its next board push. Cap 8 dumps/TU. Predicate first: PanelTraceDrawWanted scans target and
 // bound-texture extents/formats before the tick is read. Hash excludes
 // tick/seq/push dwords/index_count/view handles (churn; still logged).
-// NHL27PANELTRACE pure core (panel lifecycle probe branch D + composite300:
-// final-composite sampling + board ordering ring after #299 branch 4). This text is
+// NHL27PANELTRACE pure core (panel lifecycle probe branch D + composite300 +
+// board301: board-tex-priority composite budget, small-quad scene qualifier,
+// generation-synchronized ring dumps, after #300 cap-hit + disjoint rings).
+// This text is
 // inserted verbatim into both textureCache.cpp (src=cache) and renderDraw.cpp
 // (src=draw); each TU owns its own dedup table and sequence, and the shared
 // scheduler tick correlates the two streams. Fixture includes this file
@@ -322,6 +333,7 @@ enum PanelTraceClass : int {
 	PanelTraceBindRt,
 	PanelTraceLifecycle,
 	PanelTraceComposite,
+	PanelTraceBoardComposite,
 	PanelTraceClassCount,
 };
 
@@ -329,15 +341,70 @@ inline const char* PanelTraceClassName(int cls) {
 	static const char* names[PanelTraceClassCount] = {
 	    "draw",     "clear",    "materialize", "copy",      "refresh", "initialize",
 	    "upload",   "download", "bind_tex",    "bind_rt",   "lifecycle", "composite",
+    "board_composite",
 	};
 	return cls >= 0 && cls < PanelTraceClassCount ? names[cls] : "?";
+}
+
+// Per-class dedup budgets (#301). #300: the single composite class hit
+// its 20000 distinct cap ~55 min in; 18712/20000 lines were >1000-vertex
+// scene draws binding a 512x512 panel-family texture (~440 distinct/min
+// churn), board_tex composite only 530/20000, and game-2 board episodes
+// fell post-cap. So board composite (exact 1024x512 bound, non-panel RT)
+// gets its OWN budget (distinct 20000 / class 30000 / repeat 3000) that
+// scene churn cannot spend, and the remaining scene composite class is
+// capped low (distinct 2000 / class 3000 / repeat 500) AND qualified to
+// small quads only (index_count <= 3000, i.e. <=1000 triangles): scene
+// draws are excluded by construction, hub small-quad composites (758 in
+// #300) still log. Panel-target compose (class draw) is unchanged.
+// Repeat budget keeps the #299/#300 semantics: repeat lines stop once
+// the class has logged that many lines total.
+struct PanelTraceClassCaps {
+	uint64_t class_cap;
+	uint64_t distinct_cap;
+	uint64_t repeat_budget;
+};
+
+[[nodiscard]] constexpr PanelTraceClassCaps PanelTraceCapsForClass(int cls) {
+	if (cls == PanelTraceBoardComposite) {
+		return {30000, 20000, 3000};
+	}
+	if (cls == PanelTraceComposite) {
+		return {3000, 2000, 500};
+	}
+	return {30000, 20000, 3000};
+}
+
+[[nodiscard]] constexpr bool PanelTraceSmallQuad(uint32_t index_count) {
+	return index_count <= 3000u;
+}
+
+// Draw-side class (#301): panel target = compose (draw, unchanged, any
+// index_count); non-panel target with the exact board panel bound =
+// board_composite (any index_count -- the board sample is the surface
+// under test); non-panel target with a non-board panel texture bound =
+// composite only for small quads; anything else is not logged (-1).
+[[nodiscard]] constexpr int PanelTraceDrawClass(bool rt_panel, bool board_tex, bool panel_tex,
+                                                uint32_t index_count) {
+	if (rt_panel) {
+		return PanelTraceDraw;
+	}
+	if (board_tex) {
+		return PanelTraceBoardComposite;
+	}
+	if (panel_tex && PanelTraceSmallQuad(index_count)) {
+		return PanelTraceComposite;
+	}
+	return -1;
 }
 
 // Dedup v2: first occurrence always logs; repeats every 65536th only
 // (v1 every-1024th flooded: occurrences run to millions, suppressed
 // 6.6M in 5 min, so 1024th repeats alone were 7694 lines). State hash
-// excludes tick/seq/push/index/view. Budgets per class: 30000 lines,
-// 20000 distinct, repeats stop at 3000 lines, one cap line per class;
+// excludes tick/seq/push/index/view. Budgets per class via
+// PanelTraceCapsForClass (#301 board/scene split above; defaults
+// 30000 lines / 20000 distinct / repeats stop at 3000 lines), one
+// cap line per class;
 // clear/copy/sample classes are separate so bind/refresh churn cannot
 // starve branch-deciding events. Sample simulation v2 family+first:
 // 1360 lines in #298's 4m45s navigation vs 12397 v1.
@@ -367,16 +434,17 @@ struct PanelTraceDedup {
 			return Decision::Suppress;
 		}
 		auto&    state = classes[cls];
+		const PanelTraceClassCaps caps = PanelTraceCapsForClass(cls);
 		Decision decision;
 		const auto it = state.seen.find(state_hash);
 		if (it != state.seen.end()) {
 			occ_out = ++it->second;
-			if (occ_out % kRepeatEvery != 0 || state.lines >= kRepeatBudget) {
+			if (occ_out % kRepeatEvery != 0 || state.lines >= caps.repeat_budget) {
 				++suppressed;
 				return Decision::Suppress;
 			}
 			decision = Decision::Repeat;
-		} else if (state.seen.size() >= kDistinctCap) {
+		} else if (state.seen.size() >= caps.distinct_cap) {
 			++suppressed;
 			return Decision::Suppress;
 		} else {
@@ -384,7 +452,7 @@ struct PanelTraceDedup {
 			occ_out  = 1;
 			decision = Decision::First;
 		}
-		if (state.lines >= kClassCap) {
+		if (state.lines >= caps.class_cap) {
 			++suppressed;
 			if (!state.cap_logged) {
 				state.cap_logged = true;
@@ -398,15 +466,21 @@ struct PanelTraceDedup {
 	}
 };
 
-// Ordering ring (#300): board-class events only, NO dedup, fixed 1024
-// entries {tick,kind,addr,aux}. #299's dedup (hash excludes tick, repeats
-// every 65536th) cannot prove steady-state ordering: a wrong-order clear
-// in a board episode creates no new distinct line. The ring records every
-// board-class event in push order and dumps the last 1024 at geometric
-// push counts 8192 / 65536 / 524288 / 4194304, so volume is bounded by
-// construction: at most 4 dumps x 1024 lines + 4 headers per TU per
-// session, however many millions of pushes occur. Each TU (cache, draw)
-// owns its ring; the shared scheduler tick merges the two dumps.
+// Ordering ring (#300, synchronized #301): board-class events only, NO
+// dedup, fixed 1024 entries {tick,kind,addr,aux}. #299's dedup (hash
+// excludes tick, repeats every 65536th) cannot prove steady-state
+// ordering: a wrong-order clear in a board episode creates no new
+// distinct line. #300 dumped each TU's ring at independent geometric
+// push counts and the windows came out tick-disjoint (zero overlap), so
+// compose->sample->clear still could not be reconstructed. #301: Push
+// never self-triggers. The draw TU counts board_tex composite
+// occurrences and at milestones 1/64/512/4096/32768/262144 requests a
+// dump through the shared generation counter in experiments.h
+// (PanelTraceRequestRingDump) and dumps its own ring immediately; the
+// cache TU checks the generation on each board ring push and dumps
+// after that push when it has advanced, so both windows end at the same
+// board episode and overlap. Cap 8 dumps per TU by construction
+// (<= 8 x 1025 lines/TU), however many pushes occur.
 // Cache kinds come from the event class; compose/composite are draw-side.
 enum PanelTraceRingKind : int {
 	PanelTraceRingClear = 0,
@@ -446,10 +520,8 @@ inline const char* PanelTraceRingKindName(int kind) {
 }
 
 struct PanelTraceRing {
-	static constexpr uint64_t kSize = 1024;
-	// Geometric dump triggers (push counts). Four triggers, then silence:
-	// the last dump is the steady-state window nearest session end.
-	static constexpr uint64_t kDumpAt[4] = {8192, 65536, 524288, 4194304};
+	static constexpr uint64_t kSize     = 1024;
+	static constexpr uint64_t kMaxDumps = 8;
 
 	struct Entry {
 		uint64_t tick = 0;
@@ -459,25 +531,31 @@ struct PanelTraceRing {
 	};
 
 	Entry    entries[kSize] {};
-	uint64_t pushes  = 0;
-	uint64_t dumps   = 0;
-	bool     enabled = true;
+	uint64_t pushes    = 0;
+	uint64_t dumps     = 0;
+	uint64_t last_tick = 0;
+	bool     enabled   = true;
 
-	// Returns true exactly when a dump is due (push count hit a trigger);
-	// the caller prints SnapshotCount() entries oldest-first via At().
-	bool Push(uint64_t tick, int kind, uint64_t addr, uint64_t aux) {
+	// Records one entry; never self-triggers a dump (#301 sync above).
+	// The caller decides dumps via PanelTraceRingSyncDue / milestones
+	// and prints SnapshotCount() entries oldest-first via At().
+	void Push(uint64_t tick, int kind, uint64_t addr, uint64_t aux) {
 		if (!enabled || kind < 0 || kind >= PanelTraceRingKindCount) {
-			return false;
+			return;
 		}
 		entries[pushes % kSize] = {tick, addr, aux, kind};
 		++pushes;
-		for (uint64_t trigger: kDumpAt) {
-			if (pushes == trigger) {
-				++dumps;
-				return true;
-			}
+		last_tick = tick;
+	}
+
+	// Counts one dump against the per-TU cap; false = cap reached, the
+	// caller must not print. Call before printing so dumps is 1-based.
+	bool NoteDump() {
+		if (dumps >= kMaxDumps) {
+			return false;
 		}
-		return false;
+		++dumps;
+		return true;
 	}
 
 	[[nodiscard]] uint64_t SnapshotCount() const { return pushes < kSize ? pushes : kSize; }
@@ -489,6 +567,23 @@ struct PanelTraceRing {
 	}
 };
 
+// Board-composite occurrence milestones that request a synchronized
+// ring dump (#301): first board sample, then geometric so early hub
+// episodes and late steady-state board episodes both get windows.
+[[nodiscard]] constexpr bool PanelTraceBoardCompositeMilestone(uint64_t occ) {
+	return occ == 1 || occ == 64 || occ == 512 || occ == 4096 || occ == 32768 ||
+	       occ == 262144;
+}
+
+// Synchronized-dump decision (#301), pure so the fixture can simulate
+// both TUs: a TU dumps when the shared generation has advanced past
+// the last generation it dumped for, until its 8-dump cap. The caller
+// records last_seen = generation whether or not it printed, so a
+// capped TU does not re-check the same generation on every push.
+[[nodiscard]] constexpr bool PanelTraceRingSyncDue(uint64_t generation, uint64_t last_seen,
+                                                   uint64_t dumps_done) {
+	return generation > last_seen && dumps_done < PanelTraceRing::kMaxDumps;
+}
 
 static int PanelTraceDrawFormatCode(vk::Format format) {
 	switch (format) {
@@ -532,6 +627,32 @@ static bool PanelTraceDrawWanted(std::span<const RenderColorInfo> colors,
 	return false;
 }
 
+// Exact board panel bound in any pixel binding (#301 qualifier scan:
+// board composite is exempt from the small-quad gate, scene composite
+// is not, so this runs before the texture gather).
+static bool PanelTraceDrawBoardTexBound(const PreparedBindings* pixel) {
+	if (pixel == nullptr) {
+		return false;
+	}
+	const auto board = [](const TextureBinding& binding) {
+		const auto& info = binding.desc.info;
+		return binding.image_id &&
+		       PanelTraceBoardClass(PanelTraceDrawFormatCode(info.pixel_format),
+		                            info.extent.width, info.extent.height);
+	};
+	for (const auto& binding: pixel->images) {
+		if (board(binding)) {
+			return true;
+		}
+	}
+	for (const auto& binding: pixel->table_images) {
+		if (board(binding)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
                               uint32_t instance_count, const PreparedBindings* pixel,
                               std::span<const RenderColorInfo> colors, uint64_t tick,
@@ -539,6 +660,22 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 	if (!PanelTraceDrawWanted(colors, pixel) ||
 	    !Common::Experiments::Enabled(Common::Experiments::PanelTraceProbe)) {
 		return;
+	}
+	// Small-quad qualifier (#301), before the texture gather: a draw with
+	// no panel-family target and no exact board panel bound can only log
+	// as scene composite, which requires index_count <= 3000. Scene draws
+	// (>1000 vertices, 18712/20000 of #300's composite lines) leave here.
+	if (!PanelTraceSmallQuad(index_count)) {
+		bool rt_panel_any = false;
+		for (const auto& color: colors) {
+			const auto& info = color.desc.info;
+			rt_panel_any = rt_panel_any ||
+			               PanelTraceFamily(PanelTraceDrawFormatCode(info.pixel_format),
+			                                info.extent.width, info.extent.height);
+		}
+		if (!rt_panel_any && !PanelTraceDrawBoardTexBound(pixel)) {
+			return;
+		}
 	}
 	const auto& ctx = buffer.GetRegisters();
 	const auto& svp = ctx.GetScreenViewport();
@@ -684,16 +821,26 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 	static std::mutex      mutex;
 	static PanelTraceDedup dedup;
 	static PanelTraceRing  ring;
+	static uint64_t        board_composite_occ = 0;
+	static uint64_t        ring_last_gen       = 0;
 	std::lock_guard        lock {mutex};
 
-	// Ordering ring (#300), pushed before any dedup decision, once per
-	// draw: composite (board panel sampled) before compose (board panel
-	// written) when a draw does both -- sampling reads the pre-draw
-	// content. aux = crest flag in bit 32 | low 32 bits of pshash.
-	const auto ring_dump = [&] {
+	// Ordering ring (#300/#301), pushed before any dedup decision, once
+	// per draw: composite (board panel sampled) before compose (board
+	// panel written) when a draw does both -- sampling reads the pre-draw
+	// content. aux = crest flag in bit 32 | low 32 bits of pshash. Dumps
+	// are generation-synchronized (#301): board-composite milestones
+	// below request a dump and print this ring immediately; the cache TU
+	// prints its ring after its next board push. Header carries gen +
+	// trigger tick + this ring's last tick.
+	const auto ring_dump = [&](uint64_t generation, uint64_t trigger_tick) {
 		const uint64_t count = ring.SnapshotCount();
-		std::printf("NHL27PANELTRACE: src=draw ring-dump dump=%llu pushes=%llu count=%llu\n",
+		std::printf("NHL27PANELTRACE: src=draw ring-dump dump=%llu gen=%llu "
+		            "trigger_tick=%llu last_tick=%llu pushes=%llu count=%llu\n",
 		            static_cast<unsigned long long>(ring.dumps),
+		            static_cast<unsigned long long>(generation),
+		            static_cast<unsigned long long>(trigger_tick),
+		            static_cast<unsigned long long>(ring.last_tick),
 		            static_cast<unsigned long long>(ring.pushes),
 		            static_cast<unsigned long long>(count));
 		for (uint64_t i = 0; i < count; i++) {
@@ -711,17 +858,40 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 	};
 	const uint64_t ring_aux = (crest_flag ? (uint64_t {1} << 32u) : 0) |
 	                          static_cast<uint32_t>(ps_hash);
-	if (board_tex && ring.Push(tick, PanelTraceRingComposite, board_tex_addr, ring_aux)) {
-		ring_dump();
+	if (board_tex) {
+		ring.Push(tick, PanelTraceRingComposite, board_tex_addr, ring_aux);
 	}
+	bool has_nonpanel_rt = false;
 	for (const auto& color: colors) {
 		const auto& rt_info = color.desc.info;
+		if (!PanelTraceFamily(PanelTraceDrawFormatCode(rt_info.pixel_format),
+		                      rt_info.extent.width, rt_info.extent.height)) {
+			has_nonpanel_rt = true;
+		}
 		if (PanelTraceBoardClass(PanelTraceDrawFormatCode(rt_info.pixel_format),
 		                         rt_info.extent.width, rt_info.extent.height)) {
-			if (ring.Push(tick, PanelTraceRingCompose, rt_info.data.address, ring_aux)) {
-				ring_dump();
-			}
+			ring.Push(tick, PanelTraceRingCompose, rt_info.data.address, ring_aux);
 			break;
+		}
+	}
+	// Synchronized dump trigger (#301): count board_tex composite
+	// occurrences (board panel bound, sampled into a non-panel target,
+	// once per draw); at a milestone, request the shared generation and
+	// dump this ring immediately -- the triggering composite (and any
+	// same-draw compose) is already pushed, so the window ends at this
+	// board episode. The cache TU dumps the same generation after its
+	// next board push.
+	if (board_tex && has_nonpanel_rt) {
+		++board_composite_occ;
+		if (PanelTraceBoardCompositeMilestone(board_composite_occ)) {
+			const uint64_t generation =
+			    Common::Experiments::PanelTraceRequestRingDump(tick);
+			const bool due =
+			    PanelTraceRingSyncDue(generation, ring_last_gen, ring.dumps);
+			ring_last_gen = generation;
+			if (due && ring.NoteDump()) {
+				ring_dump(generation, tick);
+			}
 		}
 	}
 
@@ -730,11 +900,13 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		const auto& rt_info = color.desc.info;
 		const bool  rt_panel = PanelTraceFamily(PanelTraceDrawFormatCode(rt_info.pixel_format),
 		                                        rt_info.extent.width, rt_info.extent.height);
-		// Per-target class: panel target = compose (draw); non-panel
-		// target with a panel texture bound = composite. Anything else
-		// in a wanted draw (extra MRT slots) is not this probe's surface.
-		const int cls = rt_panel ? PanelTraceDraw
-		                         : (panel_tex ? PanelTraceComposite : -1);
+		// Per-target class (#301): panel target = compose (draw,
+		// unchanged); non-panel target with the exact board panel bound =
+		// board_composite (own budget); non-panel target with a non-board
+		// panel texture bound = composite, small quads only. Anything
+		// else in a wanted draw (extra MRT slots, scene draws) is not
+		// this probe's surface.
+		const int cls = PanelTraceDrawClass(rt_panel, board_tex, panel_tex, index_count);
 		if (cls < 0) {
 			continue;
 		}
@@ -794,7 +966,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			std::printf("NHL27PANELTRACE: src=draw cap-reached class=%s cap=%llu "
 			            "suppressed=%llu\n",
 			            PanelTraceClassName(cls),
-			            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
+			            static_cast<unsigned long long>(PanelTraceCapsForClass(cls).class_cap),
 			            static_cast<unsigned long long>(dedup.suppressed));
 			std::fflush(stdout);
 			continue;
@@ -804,12 +976,17 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		}
 		if (dedup.seq == 1 || dedup.seq % 10000 == 0) {
 			std::printf("NHL27PANELTRACE: src=draw verify-live seq=%llu classcap=%llu "
-			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1\n",
+			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
+		            "board301=1 boarddistinct=%llu scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
 			            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
 			            static_cast<unsigned long long>(PanelTraceDedup::kDistinctCap),
 			            static_cast<unsigned long long>(PanelTraceDedup::kRepeatBudget),
-			            static_cast<unsigned long long>(PanelTraceRing::kSize));
+			            static_cast<unsigned long long>(PanelTraceRing::kSize),
+		            static_cast<unsigned long long>(
+		                PanelTraceCapsForClass(PanelTraceBoardComposite).distinct_cap),
+		            static_cast<unsigned long long>(
+		                PanelTraceCapsForClass(PanelTraceComposite).distinct_cap));
 		}
 		char   tex_list[2048] = {};
 		size_t tex_off        = 0;
@@ -869,7 +1046,10 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		    "blend=%u,%u,%u,%u,%u,%u,%u,%u vp=%.1f,%.1f,%.1f,%.1f scissor=%d,%d,%d,%d "
 		    "draw=%u,%u,%u push=%u:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x state=0x%016llx\n",
 		    static_cast<unsigned long long>(dedup.seq), static_cast<unsigned long long>(tick),
-		    cls == PanelTraceComposite ? "composite" : "draw", PanelTraceClassName(cls),
+		    cls == PanelTraceBoardComposite
+	        ? "board_composite"
+	        : (cls == PanelTraceComposite ? "composite" : "draw"),
+	    PanelTraceClassName(cls),
 		    decision == PanelTraceDedup::Decision::First ? "first" : "repeat",
 		    static_cast<unsigned long long>(occ),
 		    static_cast<unsigned long long>(dedup.suppressed),

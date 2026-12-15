@@ -33,7 +33,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <vector>
 #include <set>
 #include <span>
 #include <string>
@@ -145,7 +147,7 @@ bool ReadbackStillsEnabled() {
 	return true;
 }
 
-// KYTY_PANELTRACE (panel lifecycle probe branch D + composite300, log-only,
+// KYTY_PANELTRACE (panel lifecycle probe branch D + composite300 + board301, log-only,
 // default on,
 // KYTY_PANELTRACE=0 kills it): #297 acquitted draw state -- the crest is
 // drawn into the board panel (1024x512 R8G8B8A8Unorm, one guest address all
@@ -161,7 +163,12 @@ bool ReadbackStillsEnabled() {
 // the board panel into the main RT was unlogged, and dedup left
 // steady-state ordering unproven. #300 adds (a) composite draw logging
 // in renderDraw.cpp and (b) a no-dedup board-class ordering ring here
-// and in the draw TU (geometric dumps, bounded by construction).
+// and in the draw TU. #300 r1: composite distinct cap hit by scene
+// churn (board_tex 530/20000 pre-cap), ring windows tick-disjoint,
+// sampling not acquitted. #301: board_composite own budget + small-
+// quad scene qualifier (draw TU), generation-synchronized ring dumps
+// (shared counter in experiments.h; this TU dumps after the first
+// board push past a draw-requested generation), content hash kept.
 // This probe logs every lifecycle event of the panel family in the texture
 // cache (clear, materialized color clear, copy, refresh outcome,
 // initialize/upload, download enqueue, texture/render-target binds with
@@ -175,8 +182,10 @@ bool ReadbackStillsEnabled() {
 // 64 usage texture, 128 usage storage, 256 usage depth, 512 usage video-out,
 // 1024 needs-rebind, 2048 download-still. Metadata kind: 0 none, 1 htile,
 // 2 dcc, 3 cmask. No rendering behaviour changes: reads only.
-// NHL27PANELTRACE pure core (panel lifecycle probe branch D + composite300:
-// final-composite sampling + board ordering ring after #299 branch 4). This text is
+// NHL27PANELTRACE pure core (panel lifecycle probe branch D + composite300 +
+// board301: board-tex-priority composite budget, small-quad scene qualifier,
+// generation-synchronized ring dumps, after #300 cap-hit + disjoint rings).
+// This text is
 // inserted verbatim into both textureCache.cpp (src=cache) and renderDraw.cpp
 // (src=draw); each TU owns its own dedup table and sequence, and the shared
 // scheduler tick correlates the two streams. Fixture includes this file
@@ -223,6 +232,7 @@ enum PanelTraceClass : int {
 	PanelTraceBindRt,
 	PanelTraceLifecycle,
 	PanelTraceComposite,
+	PanelTraceBoardComposite,
 	PanelTraceClassCount,
 };
 
@@ -230,15 +240,70 @@ inline const char* PanelTraceClassName(int cls) {
 	static const char* names[PanelTraceClassCount] = {
 	    "draw",     "clear",    "materialize", "copy",      "refresh", "initialize",
 	    "upload",   "download", "bind_tex",    "bind_rt",   "lifecycle", "composite",
+    "board_composite",
 	};
 	return cls >= 0 && cls < PanelTraceClassCount ? names[cls] : "?";
+}
+
+// Per-class dedup budgets (#301). #300: the single composite class hit
+// its 20000 distinct cap ~55 min in; 18712/20000 lines were >1000-vertex
+// scene draws binding a 512x512 panel-family texture (~440 distinct/min
+// churn), board_tex composite only 530/20000, and game-2 board episodes
+// fell post-cap. So board composite (exact 1024x512 bound, non-panel RT)
+// gets its OWN budget (distinct 20000 / class 30000 / repeat 3000) that
+// scene churn cannot spend, and the remaining scene composite class is
+// capped low (distinct 2000 / class 3000 / repeat 500) AND qualified to
+// small quads only (index_count <= 3000, i.e. <=1000 triangles): scene
+// draws are excluded by construction, hub small-quad composites (758 in
+// #300) still log. Panel-target compose (class draw) is unchanged.
+// Repeat budget keeps the #299/#300 semantics: repeat lines stop once
+// the class has logged that many lines total.
+struct PanelTraceClassCaps {
+	uint64_t class_cap;
+	uint64_t distinct_cap;
+	uint64_t repeat_budget;
+};
+
+[[nodiscard]] constexpr PanelTraceClassCaps PanelTraceCapsForClass(int cls) {
+	if (cls == PanelTraceBoardComposite) {
+		return {30000, 20000, 3000};
+	}
+	if (cls == PanelTraceComposite) {
+		return {3000, 2000, 500};
+	}
+	return {30000, 20000, 3000};
+}
+
+[[nodiscard]] constexpr bool PanelTraceSmallQuad(uint32_t index_count) {
+	return index_count <= 3000u;
+}
+
+// Draw-side class (#301): panel target = compose (draw, unchanged, any
+// index_count); non-panel target with the exact board panel bound =
+// board_composite (any index_count -- the board sample is the surface
+// under test); non-panel target with a non-board panel texture bound =
+// composite only for small quads; anything else is not logged (-1).
+[[nodiscard]] constexpr int PanelTraceDrawClass(bool rt_panel, bool board_tex, bool panel_tex,
+                                                uint32_t index_count) {
+	if (rt_panel) {
+		return PanelTraceDraw;
+	}
+	if (board_tex) {
+		return PanelTraceBoardComposite;
+	}
+	if (panel_tex && PanelTraceSmallQuad(index_count)) {
+		return PanelTraceComposite;
+	}
+	return -1;
 }
 
 // Dedup v2: first occurrence always logs; repeats every 65536th only
 // (v1 every-1024th flooded: occurrences run to millions, suppressed
 // 6.6M in 5 min, so 1024th repeats alone were 7694 lines). State hash
-// excludes tick/seq/push/index/view. Budgets per class: 30000 lines,
-// 20000 distinct, repeats stop at 3000 lines, one cap line per class;
+// excludes tick/seq/push/index/view. Budgets per class via
+// PanelTraceCapsForClass (#301 board/scene split above; defaults
+// 30000 lines / 20000 distinct / repeats stop at 3000 lines), one
+// cap line per class;
 // clear/copy/sample classes are separate so bind/refresh churn cannot
 // starve branch-deciding events. Sample simulation v2 family+first:
 // 1360 lines in #298's 4m45s navigation vs 12397 v1.
@@ -268,16 +333,17 @@ struct PanelTraceDedup {
 			return Decision::Suppress;
 		}
 		auto&    state = classes[cls];
+		const PanelTraceClassCaps caps = PanelTraceCapsForClass(cls);
 		Decision decision;
 		const auto it = state.seen.find(state_hash);
 		if (it != state.seen.end()) {
 			occ_out = ++it->second;
-			if (occ_out % kRepeatEvery != 0 || state.lines >= kRepeatBudget) {
+			if (occ_out % kRepeatEvery != 0 || state.lines >= caps.repeat_budget) {
 				++suppressed;
 				return Decision::Suppress;
 			}
 			decision = Decision::Repeat;
-		} else if (state.seen.size() >= kDistinctCap) {
+		} else if (state.seen.size() >= caps.distinct_cap) {
 			++suppressed;
 			return Decision::Suppress;
 		} else {
@@ -285,7 +351,7 @@ struct PanelTraceDedup {
 			occ_out  = 1;
 			decision = Decision::First;
 		}
-		if (state.lines >= kClassCap) {
+		if (state.lines >= caps.class_cap) {
 			++suppressed;
 			if (!state.cap_logged) {
 				state.cap_logged = true;
@@ -299,15 +365,21 @@ struct PanelTraceDedup {
 	}
 };
 
-// Ordering ring (#300): board-class events only, NO dedup, fixed 1024
-// entries {tick,kind,addr,aux}. #299's dedup (hash excludes tick, repeats
-// every 65536th) cannot prove steady-state ordering: a wrong-order clear
-// in a board episode creates no new distinct line. The ring records every
-// board-class event in push order and dumps the last 1024 at geometric
-// push counts 8192 / 65536 / 524288 / 4194304, so volume is bounded by
-// construction: at most 4 dumps x 1024 lines + 4 headers per TU per
-// session, however many millions of pushes occur. Each TU (cache, draw)
-// owns its ring; the shared scheduler tick merges the two dumps.
+// Ordering ring (#300, synchronized #301): board-class events only, NO
+// dedup, fixed 1024 entries {tick,kind,addr,aux}. #299's dedup (hash
+// excludes tick, repeats every 65536th) cannot prove steady-state
+// ordering: a wrong-order clear in a board episode creates no new
+// distinct line. #300 dumped each TU's ring at independent geometric
+// push counts and the windows came out tick-disjoint (zero overlap), so
+// compose->sample->clear still could not be reconstructed. #301: Push
+// never self-triggers. The draw TU counts board_tex composite
+// occurrences and at milestones 1/64/512/4096/32768/262144 requests a
+// dump through the shared generation counter in experiments.h
+// (PanelTraceRequestRingDump) and dumps its own ring immediately; the
+// cache TU checks the generation on each board ring push and dumps
+// after that push when it has advanced, so both windows end at the same
+// board episode and overlap. Cap 8 dumps per TU by construction
+// (<= 8 x 1025 lines/TU), however many pushes occur.
 // Cache kinds come from the event class; compose/composite are draw-side.
 enum PanelTraceRingKind : int {
 	PanelTraceRingClear = 0,
@@ -347,10 +419,8 @@ inline const char* PanelTraceRingKindName(int kind) {
 }
 
 struct PanelTraceRing {
-	static constexpr uint64_t kSize = 1024;
-	// Geometric dump triggers (push counts). Four triggers, then silence:
-	// the last dump is the steady-state window nearest session end.
-	static constexpr uint64_t kDumpAt[4] = {8192, 65536, 524288, 4194304};
+	static constexpr uint64_t kSize     = 1024;
+	static constexpr uint64_t kMaxDumps = 8;
 
 	struct Entry {
 		uint64_t tick = 0;
@@ -360,25 +430,31 @@ struct PanelTraceRing {
 	};
 
 	Entry    entries[kSize] {};
-	uint64_t pushes  = 0;
-	uint64_t dumps   = 0;
-	bool     enabled = true;
+	uint64_t pushes    = 0;
+	uint64_t dumps     = 0;
+	uint64_t last_tick = 0;
+	bool     enabled   = true;
 
-	// Returns true exactly when a dump is due (push count hit a trigger);
-	// the caller prints SnapshotCount() entries oldest-first via At().
-	bool Push(uint64_t tick, int kind, uint64_t addr, uint64_t aux) {
+	// Records one entry; never self-triggers a dump (#301 sync above).
+	// The caller decides dumps via PanelTraceRingSyncDue / milestones
+	// and prints SnapshotCount() entries oldest-first via At().
+	void Push(uint64_t tick, int kind, uint64_t addr, uint64_t aux) {
 		if (!enabled || kind < 0 || kind >= PanelTraceRingKindCount) {
-			return false;
+			return;
 		}
 		entries[pushes % kSize] = {tick, addr, aux, kind};
 		++pushes;
-		for (uint64_t trigger: kDumpAt) {
-			if (pushes == trigger) {
-				++dumps;
-				return true;
-			}
+		last_tick = tick;
+	}
+
+	// Counts one dump against the per-TU cap; false = cap reached, the
+	// caller must not print. Call before printing so dumps is 1-based.
+	bool NoteDump() {
+		if (dumps >= kMaxDumps) {
+			return false;
 		}
-		return false;
+		++dumps;
+		return true;
 	}
 
 	[[nodiscard]] uint64_t SnapshotCount() const { return pushes < kSize ? pushes : kSize; }
@@ -390,6 +466,23 @@ struct PanelTraceRing {
 	}
 };
 
+// Board-composite occurrence milestones that request a synchronized
+// ring dump (#301): first board sample, then geometric so early hub
+// episodes and late steady-state board episodes both get windows.
+[[nodiscard]] constexpr bool PanelTraceBoardCompositeMilestone(uint64_t occ) {
+	return occ == 1 || occ == 64 || occ == 512 || occ == 4096 || occ == 32768 ||
+	       occ == 262144;
+}
+
+// Synchronized-dump decision (#301), pure so the fixture can simulate
+// both TUs: a TU dumps when the shared generation has advanced past
+// the last generation it dumped for, until its 8-dump cap. The caller
+// records last_seen = generation whether or not it printed, so a
+// capped TU does not re-check the same generation on every push.
+[[nodiscard]] constexpr bool PanelTraceRingSyncDue(uint64_t generation, uint64_t last_seen,
+                                                   uint64_t dumps_done) {
+	return generation > last_seen && dumps_done < PanelTraceRing::kMaxDumps;
+}
 
 int PanelTraceFormatCode(vk::Format format) {
 	switch (format) {
@@ -470,17 +563,26 @@ int PanelTraceFormatCode(vk::Format format) {
 std::mutex      g_paneltrace_cache_mutex;
 PanelTraceDedup g_paneltrace_cache_dedup;
 PanelTraceRing  g_paneltrace_cache_ring;
+uint64_t        g_paneltrace_cache_ring_last_gen = 0;
 
-// Ring dump: header + last <=1024 board-class entries oldest-first. Ring
-// lines carry no seq (the gate counts dedup seq lines); a dump is a
-// bounded burst of <=1025 lines, at most 4 per TU per session, and the
-// verdict sheet excludes identified ring bursts from the rate gate.
-// Caller holds g_paneltrace_cache_mutex.
-void PanelTraceCacheRingDump() {
+// Ring dump (#301 synchronized): header + last <=1024 board-class
+// entries oldest-first. Ring lines carry no seq (the gate counts dedup
+// seq lines); a dump is a bounded burst of <=1025 lines, at most 8 per
+// TU per session, and the verdict sheet excludes identified ring bursts
+// from the rate gate. Header carries the shared generation, the draw
+// TU's trigger tick, and this ring's last tick so window overlap with
+// the draw dump of the same generation is checkable from the log alone.
+// Caller holds g_paneltrace_cache_mutex and counted the dump via
+// ring.NoteDump() before calling.
+void PanelTraceCacheRingDump(uint64_t generation, uint64_t trigger_tick) {
 	const PanelTraceRing& ring  = g_paneltrace_cache_ring;
 	const uint64_t        count = ring.SnapshotCount();
-	std::printf("NHL27PANELTRACE: src=cache ring-dump dump=%llu pushes=%llu count=%llu\n",
+	std::printf("NHL27PANELTRACE: src=cache ring-dump dump=%llu gen=%llu "
+	            "trigger_tick=%llu last_tick=%llu pushes=%llu count=%llu\n",
 	            static_cast<unsigned long long>(ring.dumps),
+	            static_cast<unsigned long long>(generation),
+	            static_cast<unsigned long long>(trigger_tick),
+	            static_cast<unsigned long long>(ring.last_tick),
 	            static_cast<unsigned long long>(ring.pushes),
 	            static_cast<unsigned long long>(count));
 	for (uint64_t i = 0; i < count; i++) {
@@ -520,17 +622,31 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 	const int ring_kind = PanelTraceRingKindForClass(cls);
 	if (ring_kind >= 0 &&
 	    PanelTraceBoardClass(PanelTraceFormatCode(image.info.pixel_format),
-	                         image.info.extent.width, image.info.extent.height) &&
-	    g_paneltrace_cache_ring.Push(tick, ring_kind, image.info.data.address,
-	                                 PanelTraceStateBits(image))) {
-		PanelTraceCacheRingDump();
+	                         image.info.extent.width, image.info.extent.height)) {
+		g_paneltrace_cache_ring.Push(tick, ring_kind, image.info.data.address,
+		                             PanelTraceStateBits(image));
+		// Synchronized dump (#301): if the draw TU requested a dump at a
+		// board-composite milestone since our last dump, dump now -- after
+		// this push -- so this window ends at the same board episode as
+		// the draw window of the same generation.
+		const uint64_t generation = Common::Experiments::PanelTraceRingDumpGeneration();
+		if (generation > g_paneltrace_cache_ring_last_gen) {
+			const bool due = PanelTraceRingSyncDue(generation,
+			                                       g_paneltrace_cache_ring_last_gen,
+			                                       g_paneltrace_cache_ring.dumps);
+			g_paneltrace_cache_ring_last_gen = generation;
+			if (due && g_paneltrace_cache_ring.NoteDump()) {
+				PanelTraceCacheRingDump(
+				    generation, Common::Experiments::PanelTraceRingDumpTick());
+			}
+		}
 	}
 	uint64_t                occ = 0;
 	const auto              decision = dedup.Offer(cls, state_hash, occ);
 	if (decision == PanelTraceDedup::Decision::CapReached) {
 		std::printf("NHL27PANELTRACE: src=cache cap-reached class=%s cap=%llu suppressed=%llu\n",
 		            PanelTraceClassName(cls),
-		            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
+		            static_cast<unsigned long long>(PanelTraceCapsForClass(cls).class_cap),
 		            static_cast<unsigned long long>(dedup.suppressed));
 		std::fflush(stdout);
 		return;
@@ -540,12 +656,17 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 	}
 	if (dedup.seq == 1 || dedup.seq % 10000 == 0) {
 		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
-		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1\n",
+		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
+		            "board301=1 boarddistinct=%llu scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
 		            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
 		            static_cast<unsigned long long>(PanelTraceDedup::kDistinctCap),
 		            static_cast<unsigned long long>(PanelTraceDedup::kRepeatBudget),
-		            static_cast<unsigned long long>(PanelTraceRing::kSize));
+		            static_cast<unsigned long long>(PanelTraceRing::kSize),
+		            static_cast<unsigned long long>(
+		                PanelTraceCapsForClass(PanelTraceBoardComposite).distinct_cap),
+		            static_cast<unsigned long long>(
+		                PanelTraceCapsForClass(PanelTraceComposite).distinct_cap));
 	}
 	const std::string extra = extra_fn();
 	const auto&       info  = image.info;
@@ -568,7 +689,375 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 	std::fflush(stdout);
 }
 
+// NHL27PANELTRACE content-hash pure core (#300 branch-3 pre-stage: composite
+// identical + ordering correct, boards still defective -> is the host panel
+// content itself wrong?). Inserted verbatim into textureCache.cpp only
+// (src=cache); fixture includes this file directly, so what is tested is
+// what ships. Log-only; KYTY_PANELTRACE=0 kills it with the rest of the
+// instrument. No guest writes, no state mutation beyond the download copy
+// the caller records (see REPORT.md perturbation note).
+//
+// Points: bind_tex = composite-sample point (FindTexture, after refresh,
+// before the composite draw is recorded: copy is ordered after compose,
+// before sample). pre_clear = ClearImage entry, before the clear is
+// recorded (composed+sampled content). bind_rt = FindRenderTarget after
+// refresh/commit (post-clear baseline before recompose).
+enum PanelContentPoint : int {
+	PanelContentBindTex  = 0,
+	PanelContentPreClear = 1,
+	PanelContentBindRt   = 2,
+	PanelContentPointCount,
+};
+
+inline const char* PanelContentPointName(int point) {
+	static const char* names[PanelContentPointCount] = {"bind_tex", "pre_clear", "bind_rt"};
+	return point >= 0 && point < PanelContentPointCount ? names[point] : "?";
+}
+
+// Throttle: occurrences run to millions (#299 bind_tex occ 393,216, clear
+// 327,680, refresh 720,896 per session), hashing every cycle would record
+// a 2 MiB GPU->host copy per frame. Per (addr,point,extent) key: milestone
+// occurrences 1,2,4,8,16,64,256,1024 (early cycles + first board window),
+// then every 2048th. Caps: 900 hashes/session global, 350/point, 160/key --
+// worst-case lines 2 per hash (enqueue + deferred result) = 1800, worst
+// copy volume 900 x 2 MiB = 1.8 GiB/session. Wall guard: >=500 ms between
+// hashes globally (occ==1 exempt so first sight of each panel/point is
+// never lost to another panel's hash); a wall-suppressed milestone is
+// lost, the every-2048th cadence continues. now_ms is caller-supplied
+// (steady_clock in the TU, synthetic in the fixture).
+struct PanelContentThrottle {
+	static constexpr uint64_t kGlobalCap   = 900;
+	static constexpr uint64_t kPointCap    = 350;
+	static constexpr uint64_t kPerKeyCap   = 160;
+	static constexpr uint64_t kEvery       = 2048;
+	static constexpr int64_t  kMinGapMs    = 500;
+	static constexpr uint64_t kMilestones[8] = {1, 2, 4, 8, 16, 64, 256, 1024};
+
+	std::unordered_map<uint64_t, uint64_t> occ_by_key;
+	std::unordered_map<uint64_t, uint64_t> hashes_by_key;
+	uint64_t                               per_point[PanelContentPointCount] = {};
+	uint64_t                               total      = 0;
+	uint64_t                               suppressed = 0;
+	uint64_t                               seq        = 0;
+	int64_t                                last_ms[PanelContentPointCount] = {-kMinGapMs, -kMinGapMs, -kMinGapMs};
+	bool                                   enabled    = true;
+
+	// True = hash this occurrence. occ_out = occurrence count for the key.
+	bool Offer(uint64_t key, int point, int64_t now_ms, uint64_t& occ_out) {
+		occ_out = 0;
+		if (!enabled || point < 0 || point >= PanelContentPointCount) {
+			++suppressed;
+			return false;
+		}
+		const uint64_t occ = ++occ_by_key[key];
+		occ_out            = occ;
+		bool wanted        = occ % kEvery == 0;
+		for (uint64_t milestone: kMilestones) {
+			wanted = wanted || occ == milestone;
+		}
+		if (!wanted || total >= kGlobalCap || per_point[point] >= kPointCap ||
+		    hashes_by_key[key] >= kPerKeyCap ||
+		    (occ != 1 && now_ms - last_ms[point] < kMinGapMs)) {
+			++suppressed;
+			return false;
+		}
+		++hashes_by_key[key];
+		++per_point[point];
+		++total;
+		++seq;
+		last_ms[point] = now_ms;
+		return true;
+	}
+};
+
+// Content stats over RGBA8 texel dwords. Full hash is FNV-1a 64 over every
+// texel dword in band order -- no sampling: a sampled hash's worst-case
+// miss is a crest-sized write between samples (the #283 coverage hole);
+// full hash of 2 MiB is ~0.5M dwords, priced in REPORT.md. Bands: 8 row
+// bands when the downloaded layout is linear with a known pitch (padding
+// texels excluded), else 8 byte-range bands over the guest-layout bytes
+// (tiled: tiling permutes texels, so nonzero/alpha counts stay exact and
+// band hashes still localize change in guest layout; row identity is not
+// claimed). Crest region is not identifiable from cache-side data (no
+// panel-to-screen mapping here), so bands + alpha stats carry the signal:
+// rgb present with alpha==0 = crest drawn but invisible; band uniform =
+// crest never landed / was cleared.
+struct PanelContentStats {
+	static constexpr int kBands = 8;
+
+	uint64_t hash            = 0xcbf29ce484222325ull;
+	uint64_t band_hash[kBands];
+	uint32_t texels          = 0;
+	uint32_t nonzero         = 0;
+	uint32_t alpha_nz        = 0;
+	uint32_t rgb_nz_alpha0   = 0;
+	uint32_t band_nonzero[kBands]      = {};
+	uint32_t band_rgb_alpha0[kBands]   = {};
+	uint32_t first_dword     = 0;
+	uint8_t  alpha_min       = 0xff;
+	uint8_t  alpha_max       = 0;
+	bool     uniform         = true;
+	bool     row_bands       = false;
+
+	PanelContentStats() {
+		for (int i = 0; i < kBands; i++) {
+			band_hash[i] = 0xcbf29ce484222325ull;
+		}
+	}
+};
+
+inline uint64_t PanelContentFnv(uint64_t hash, uint32_t dword) {
+	hash ^= dword;
+	hash *= 0x100000001b3ull;
+	return hash;
+}
+
+inline void PanelContentAddTexel(PanelContentStats& stats, int band, uint32_t dword) {
+	if (stats.texels == 0) {
+		stats.first_dword = dword;
+	} else if (dword != stats.first_dword) {
+		stats.uniform = false;
+	}
+	++stats.texels;
+	stats.hash            = PanelContentFnv(stats.hash, dword);
+	stats.band_hash[band] = PanelContentFnv(stats.band_hash[band], dword);
+	const uint32_t alpha  = dword >> 24u;
+	const uint32_t rgb    = dword & 0x00ffffffu;
+	if (dword != 0) {
+		++stats.nonzero;
+		++stats.band_nonzero[band];
+	}
+	if (alpha != 0) {
+		++stats.alpha_nz;
+	} else if (rgb != 0) {
+		++stats.rgb_nz_alpha0;
+		++stats.band_rgb_alpha0[band];
+	}
+	if (alpha < stats.alpha_min) {
+		stats.alpha_min = static_cast<uint8_t>(alpha);
+	}
+	if (alpha > stats.alpha_max) {
+		stats.alpha_max = static_cast<uint8_t>(alpha);
+	}
+}
+
+// pitch_texels: row pitch in texels for linear layout, 0/ignored if tiled.
+// Linear path requires size >= pitch*height*4; otherwise byte bands.
+inline PanelContentStats ComputePanelContentStats(const uint8_t* data, uint64_t size,
+                                                  uint32_t width, uint32_t height,
+                                                  uint32_t pitch_texels, bool tiled) {
+	PanelContentStats stats;
+	if (data == nullptr || size < 4) {
+		stats.uniform = size == 0;
+		return stats;
+	}
+	const bool linear = !tiled && pitch_texels >= width && width != 0 && height != 0 &&
+	                    size >= static_cast<uint64_t>(pitch_texels) * height * 4u;
+	stats.row_bands = linear;
+	if (linear) {
+		for (uint32_t y = 0; y < height; y++) {
+			const int band = static_cast<int>(
+			    std::min<uint64_t>(y * PanelContentStats::kBands / height,
+			                       PanelContentStats::kBands - 1));
+			const uint8_t* row = data + static_cast<uint64_t>(y) * pitch_texels * 4u;
+			for (uint32_t x = 0; x < width; x++) {
+				uint32_t dword = 0;
+				std::memcpy(&dword, row + static_cast<uint64_t>(x) * 4u, 4);
+				PanelContentAddTexel(stats, band, dword);
+			}
+		}
+		return stats;
+	}
+	const uint64_t dwords = size / 4u;
+	for (uint64_t i = 0; i < dwords; i++) {
+		const int band = static_cast<int>(
+		    std::min<uint64_t>(i * PanelContentStats::kBands / dwords,
+		                       PanelContentStats::kBands - 1));
+		uint32_t dword = 0;
+		std::memcpy(&dword, data + i * 4u, 4);
+		PanelContentAddTexel(stats, band, dword);
+	}
+	return stats;
+}
+
+// Content-hash throttle state: TU-wide, not function statics (same
+// reasoning as the dedup table above).
+std::mutex           g_panelcontent_mutex;
+PanelContentThrottle g_panelcontent_throttle;
+
 } // namespace
+
+// Panel content hash (#300 branch-3 pre-stage). Caller holds m_lock
+// (FindTexture / FindRenderTarget / ClearImage all do). Records a
+// download copy of the host panel into the shared Download utility
+// buffer -- the same path DownloadImageMemory uses, minus the guest
+// write -- snapshots guest bytes at enqueue, and hashes both in a
+// priority deferred operation (runs after the GPU completes the
+// submission containing the copy; m_master.Wait(tick) in
+// PriorityOperationsThread). Never EXITs: every refusal is a bounded
+// contenthash-skip line so a blind probe is visible at the gate.
+// Perturbation, stated plainly: Image::Download ends rendering and
+// transitions the panel to TransferSrcOptimal with AllCommands->Copy
+// barriers; the next compose/sample transits back. A missing-barrier /
+// layout race could therefore be masked on hashed cycles -- boards
+// going clean only in this session is itself a branch (REPORT.md).
+void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
+	auto&       image = m_slot_images[id];
+	const auto& info  = image.info;
+	if (!PanelTraceIsFamily(info) || !PanelTraceEnabled()) {
+		return;
+	}
+	const uint64_t tick = m_scheduler.CurrentTick();
+	const int64_t  now_ms =
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count();
+	uint64_t key = PanelTraceHash(0xcbf29ce484222325ull, info.data.address);
+	key          = PanelTraceHash(key, static_cast<uint64_t>(point + 1));
+	key          = PanelTraceHash(key, info.extent.width);
+	key          = PanelTraceHash(key, info.extent.height);
+	uint64_t occ = 0;
+	uint64_t seq = 0;
+	{
+		std::lock_guard lock {g_panelcontent_mutex};
+		if (!g_panelcontent_throttle.Offer(key, point, now_ms, occ)) {
+			return;
+		}
+		seq = g_panelcontent_throttle.seq;
+	}
+	const bool board = PanelTraceBoardClass(PanelTraceFormatCode(info.pixel_format),
+	                                        info.extent.width, info.extent.height);
+	const auto skip  = [&](const char* reason) {
+		std::printf("NHL27PANELTRACE: src=cache contenthash-skip seq=%llu tick=%llu "
+		            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u reason=%s "
+		            "state=%u metakind=%u tiled=%u size=%llu\n",
+		            static_cast<unsigned long long>(seq),
+		            static_cast<unsigned long long>(tick), PanelContentPointName(point),
+		            static_cast<unsigned long long>(occ),
+		            static_cast<unsigned long long>(info.data.address), info.extent.width,
+		            info.extent.height, board ? 1u : 0u, reason,
+		            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
+		            info.IsTiled() ? 1u : 0u,
+		            static_cast<unsigned long long>(info.data.size));
+		std::fflush(stdout);
+	};
+	if (image.depth_id) {
+		skip("depth");
+		return;
+	}
+	if (info.data.size == 0 || info.data.size > 8u * 1024u * 1024u) {
+		skip("size");
+		return;
+	}
+	if (!image.SafeToDownload()) {
+		skip("not_safe");
+		return;
+	}
+	if (!CanDownload(image)) {
+		skip("cannot_download");
+		return;
+	}
+	// Guest snapshot at enqueue: the comparison baseline. For a
+	// GPU-composed panel guest bytes are expected stale (no upload /
+	// download in #299); equality would itself be a finding.
+	auto       guest    = std::make_shared<std::vector<uint8_t>>(info.data.size);
+	const bool guest_ok = LibKernel::Memory::TryReadBacking(info.data.address, guest->data(),
+	                                                        info.data.size);
+	auto&      download = m_buffer_cache.GetUtilityBuffer(MemoryUsage::Download);
+	auto [mapped, offset] =
+	    download.Map(info.data.size, std::max<uint64_t>(info.bytes_per_block, 4));
+	if (mapped == nullptr) {
+		skip("map_fail");
+		return;
+	}
+	download.Commit();
+	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
+	            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u tiled=%u pitch=%u "
+	            "size=%llu guest_ok=%u state=%u metakind=%u levels=%u layers=%u\n",
+	            static_cast<unsigned long long>(seq),
+	            static_cast<unsigned long long>(tick), PanelContentPointName(point),
+	            static_cast<unsigned long long>(occ),
+	            static_cast<unsigned long long>(info.data.address), info.extent.width,
+	            info.extent.height, board ? 1u : 0u, info.IsTiled() ? 1u : 0u, info.pitch,
+	            static_cast<unsigned long long>(info.data.size), guest_ok ? 1u : 0u,
+	            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
+	            info.resources.levels, info.resources.layers);
+	std::fflush(stdout);
+	DownloadImage(image, download, offset, info.data.size, info.resources.levels);
+	// Host-read barrier, mirroring DownloadImageMemory.
+	vk::BufferMemoryBarrier barrier {};
+	barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite | vk::AccessFlagBits::eTransferWrite |
+	                        vk::AccessFlagBits::eShaderWrite;
+	barrier.dstAccessMask       = vk::AccessFlagBits::eHostRead;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer              = download.Handle();
+	barrier.offset              = offset;
+	barrier.size                = info.data.size;
+	m_scheduler.EndRendering();
+	m_scheduler.Current().Handle().pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+	                                               vk::PipelineStageFlagBits::eHost, {}, 0,
+	                                               nullptr, 1, &barrier, 0, nullptr);
+	const uint64_t address = info.data.address;
+	const uint64_t size    = info.data.size;
+	const uint32_t width   = info.extent.width;
+	const uint32_t height  = info.extent.height;
+	const uint32_t pitch   = info.pitch;
+	const bool     tiled   = info.IsTiled();
+	// Host-only completion: no guest range tracked, no guest write.
+	m_scheduler.DeferHostOperation(
+	    [&download, mapped, offset, size, guest, guest_ok, seq, tick, point, occ, address,
+	     width, height, pitch, tiled, board] {
+		    download.Invalidate(offset, size);
+		    const auto* host  = static_cast<const uint8_t*>(mapped);
+		    const auto  stats = ComputePanelContentStats(host, size, width, height, pitch,
+		                                                 tiled);
+		    uint64_t    equal = 0;
+		    PanelContentStats guest_stats;
+		    if (guest_ok) {
+			    guest_stats = ComputePanelContentStats(guest->data(), size, width, height,
+			                                           pitch, tiled);
+			    for (uint64_t i = 0; i < size; i++) {
+				    equal += host[i] == (*guest)[i] ? 1u : 0u;
+			    }
+		    }
+		    char bands_nz[128];
+		    char bands_rgb0[128];
+		    char bands_hash[192];
+		    int  pos_nz = 0, pos_rgb0 = 0, pos_hash = 0;
+		    for (int i = 0; i < PanelContentStats::kBands; i++) {
+			    pos_nz += std::snprintf(bands_nz + pos_nz, sizeof(bands_nz) - pos_nz,
+			                            i == 0 ? "%u" : ",%u", stats.band_nonzero[i]);
+			    pos_rgb0 += std::snprintf(bands_rgb0 + pos_rgb0,
+			                              sizeof(bands_rgb0) - pos_rgb0, i == 0 ? "%u" : ",%u",
+			                              stats.band_rgb_alpha0[i]);
+			    pos_hash += std::snprintf(bands_hash + pos_hash,
+			                              sizeof(bands_hash) - pos_hash, i == 0 ? "%llx" : ",%llx",
+			                              static_cast<unsigned long long>(stats.band_hash[i]));
+		    }
+		    std::printf(
+		        "NHL27PANELTRACE: src=cache contenthash seq=%llu tick=%llu point=%s occ=%llu "
+		        "addr=0x%llx extent=%ux%u board=%u tiled=%u row_bands=%u hash=0x%llx "
+		        "texels=%u nonzero=%u alpha_nz=%u rgb_alpha0=%u alpha_min=%u alpha_max=%u "
+		        "uniform=%u first=0x%x bands_nz=%s bands_rgb0=%s bands_hash=%s "
+		        "guest_ok=%u guest_hash=0x%llx guest_nonzero=%u guest_rgb_alpha0=%u "
+		        "equal_bytes=%llu size=%llu\n",
+		        static_cast<unsigned long long>(seq),
+		        static_cast<unsigned long long>(tick), PanelContentPointName(point),
+		        static_cast<unsigned long long>(occ),
+		        static_cast<unsigned long long>(address), width, height, board ? 1u : 0u,
+		        tiled ? 1u : 0u, stats.row_bands ? 1u : 0u,
+		        static_cast<unsigned long long>(stats.hash), stats.texels, stats.nonzero,
+		        stats.alpha_nz, stats.rgb_nz_alpha0, stats.alpha_min, stats.alpha_max,
+		        stats.uniform ? 1u : 0u, stats.first_dword, bands_nz, bands_rgb0, bands_hash,
+		        guest_ok ? 1u : 0u, static_cast<unsigned long long>(guest_stats.hash),
+		        guest_stats.nonzero, guest_stats.rgb_nz_alpha0,
+		        static_cast<unsigned long long>(equal),
+		        static_cast<unsigned long long>(size));
+		    std::fflush(stdout);
+	    },
+	    true);
+}
 
 TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler,
                            PageManager& page_manager, BufferCache& buffer_cache)
@@ -2955,6 +3444,11 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			}
 		}
 	}
+	if (desc.type == BindingType::Texture) {
+		// Composite-sample point: after RefreshImage, before the composite
+		// draw is recorded; the download copy orders after compose, before sample.
+		PanelContentHashMaybe(id, PanelContentBindTex);
+	}
 	switch (desc.type) {
 		case BindingType::Texture: break;
 		case BindingType::Storage:
@@ -3073,6 +3567,9 @@ vk::ImageView TextureCache::FindRenderTarget(ImageId id, const ImageDesc& desc) 
 	                      static_cast<uint32_t>(desc.view_info.type));
 	        return std::string(buf);
 	    }, PanelTraceIsFamily(desc.info));
+	// Post-clear baseline point: before MarkGpuModified so SafeToDownload
+	// reflects the true pre-bind state.
+	PanelContentHashMaybe(id, PanelContentBindRt);
 	image.MarkGpuModified();
 	image.usage.render_target = true;
 	RefreshImage(id);
@@ -3283,6 +3780,8 @@ void TextureCache::ClearImage(CommandBuffer& command, ImageId id, vk::Format for
 	                      clear.depthStencil.stencil);
 	        return std::string(buf);
 	    });
+	// Pre-clear point: composed+sampled content, before the clear records.
+	PanelContentHashMaybe(id, PanelContentPreClear);
 	const auto aspects = image.info.IsDepth() ? ImageViewOps::DepthAspectMask(image.backing.format)
 	                                          : vk::ImageAspectFlagBits::eColor;
 	EXIT_IF(range.baseMipLevel >= image.info.resources.levels);

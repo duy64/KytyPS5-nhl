@@ -228,6 +228,27 @@ State& GetState() {
 
 } // namespace
 
+namespace {
+// Shared #301 ring-dump generation + trigger tick (see experiments.h).
+std::atomic<uint64_t> g_paneltrace_ring_generation {0};
+std::atomic<uint64_t> g_paneltrace_ring_tick {0};
+} // namespace
+
+uint64_t PanelTraceRequestRingDump(uint64_t tick) noexcept {
+	// Tick first, then generation: a cache TU that observes the new
+	// generation must also observe this trigger tick (seq_cst atomics).
+	g_paneltrace_ring_tick.store(tick);
+	return g_paneltrace_ring_generation.fetch_add(1) + 1;
+}
+
+uint64_t PanelTraceRingDumpGeneration() noexcept {
+	return g_paneltrace_ring_generation.load();
+}
+
+uint64_t PanelTraceRingDumpTick() noexcept {
+	return g_paneltrace_ring_tick.load();
+}
+
 bool FalseShareReads() noexcept {
 	static const bool enabled = EnvSwitch("KYTY_FALSE_SHARE_READS", false);
 	return enabled;

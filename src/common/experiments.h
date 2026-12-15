@@ -71,7 +71,7 @@ enum Bit : uint64_t {
 	DirectGpuReads       = uint64_t {1} << 55u, // KYTY_DIRECT_GPU_READS (default off; downloads of bytes whose GPU writer already finished read the mapped game buffer, needs the same variable at startup; moved from bit 41 in the 2026-10-27 collision fix, was aliased to DispatchResolver)
 	AsyncReadback        = uint64_t {1} << 56u, // KYTY_ASYNC_READBACK (default off; guest and command-processor downloads wait on their own thread, not the execution thread; moved from bit 42 in the 2026-10-27 collision fix, was aliased to BdaLoadGroups)
 	SpeculateStrict      = uint64_t {1} << 57u, // KYTY_SPECULATE_STRICT (default off; with SpeculateDirtyReads, never guess bytes that changed twice or were guessed wrong once; moved from bit 43 in the 2026-10-27 collision fix, was aliased to DrawResolver)
-	PanelTraceProbe      = uint64_t {1} << 61u, // KYTY_PANELTRACE (default on; KYTY_PANELTRACE=0 kills it; log-only NHL27PANELTRACE composite-sample probe #300 after #299 branch 4: panel-family cache events + compose/composite draws + board ordering ring on one tick, per-event-class caps; bit 61 is free on main: 58/59/60/62 unused, 63 is the Uninitialized sentinel)
+	PanelTraceProbe      = uint64_t {1} << 61u, // KYTY_PANELTRACE (default on; KYTY_PANELTRACE=0 kills it; log-only NHL27PANELTRACE composite-sample probe #300 after #299 branch 4: panel-family cache events + compose/composite draws + board ordering ring on one tick, per-event-class caps; branch-3 build adds throttled panel content hash at bind_tex/pre_clear/bind_rt; #301 board-tex-priority composite budget + small-quad scene qualifier + generation-synchronized ring dumps (below); bit 61 is free on main: 58/59/60/62 unused, 63 is the Uninitialized sentinel)
 	// A/B only (no environment variable): selects the code a pending change replaces.
 	AbLegacy = 1u << 31u,
 	// A/B only, like AbLegacy, for the changes made after it was taken (AbLegacy also turns off
@@ -153,6 +153,20 @@ extern std::atomic<uint64_t> g_mask;
 [[nodiscard]] inline bool Enabled(Bit bit) noexcept {
 	return (Mask() & bit) != 0;
 }
+
+// NHL27PANELTRACE synchronized ring dumps (#301): #300's independent
+// geometric ring triggers produced tick-disjoint cache/draw windows, so
+// compose->sample->clear ordering stayed unproven. The draw TU counts
+// board_tex composite occurrences and at milestones calls
+// PanelTraceRequestRingDump(tick), which bumps the shared generation
+// (returned) and records the trigger tick, then dumps its own ring
+// immediately. The cache TU polls PanelTraceRingDumpGeneration() on
+// each board-class ring push and dumps after the first push past a new
+// generation, so both windows end at the same board episode. Log-only;
+// generation 0 = no dump requested yet.
+[[nodiscard]] uint64_t PanelTraceRequestRingDump(uint64_t tick) noexcept;
+[[nodiscard]] uint64_t PanelTraceRingDumpGeneration() noexcept;
+[[nodiscard]] uint64_t PanelTraceRingDumpTick() noexcept;
 
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's
 // reads of clean bytes on GPU-written pages through the backing.

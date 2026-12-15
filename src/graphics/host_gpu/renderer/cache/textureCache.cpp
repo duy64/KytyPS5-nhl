@@ -36,7 +36,9 @@
 #include <mutex>
 #include <set>
 #include <span>
+#include <string>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -141,6 +143,278 @@ bool ReadbackStillsEnabled() {
 	}
 	clear.float32 = channels;
 	return true;
+}
+
+// KYTY_PANELTRACE (panel lifecycle probe, branch D, log-only, default on,
+// KYTY_PANELTRACE=0 kills it): #297 acquitted draw state -- the crest is
+// drawn into the board panel (1024x512 R8G8B8A8Unorm, one guest address all
+// session) with state field-identical to shift-bar good draws, yet the
+// playing-team slots render blank (boards 75 defective / 0 clean). The
+// fault is downstream of the compose draw: a clear/overwrite after compose,
+// sampling before compose completes, stale host panel content (upload over
+// compose, refresh on dirty bits), or the display composite elsewhere.
+// This probe logs every lifecycle event of the panel family in the texture
+// cache (clear, materialized color clear, copy, refresh outcome,
+// initialize/upload, download enqueue, texture/render-target binds with
+// pre-refresh state and returned view, insert/delete/free) with the
+// scheduler tick, so one session orders compose vs clear vs sample vs
+// upload for the exact panel address on a defective board. The draw side
+// (renderDraw.cpp, src=draw) logs panel-target draws on the same tick.
+// Predicate first everywhere: family check before enabled check, lock,
+// hash, or printf. State bits: 1 cpu-dirty, 2 maybe-cpu-dirty,
+// 4 buffer-modified, 8 gpu-modified, 16 registered, 32 usage render-target,
+// 64 usage texture, 128 usage storage, 256 usage depth, 512 usage video-out,
+// 1024 needs-rebind, 2048 download-still. Metadata kind: 0 none, 1 htile,
+// 2 dcc, 3 cmask. No rendering behaviour changes: reads only.
+// NHL27PANELTRACE pure core (panel lifecycle probe, branch D). This text is
+// inserted verbatim into both textureCache.cpp (src=cache) and renderDraw.cpp
+// (src=draw); each TU owns its own dedup table and sequence, and the shared
+// scheduler tick correlates the two streams. Fixture includes this file
+// directly, so what is tested is what ships.
+//
+// Panel family v2 (#298 gate flood): R8G8B8A8Unorm/Srgb, extent
+// 512..1024 x 256..512. v1's 512..2048x256..1024 admitted the 1708x960
+// main render target (5834 of 9399 cache lines in 4m45s, one address
+// 4945) and repeat lines were 7694 of 12397. Board panel 1024x512 was
+// only 266 lines. v2 keeps board extent plus 512-class hub comparison,
+// excludes main RT / 1024x1024 / 2048 lanes by construction.
+// Format codes: 1 R8G8B8A8Unorm, 2 R8G8B8A8Srgb, 0 anything else.
+[[nodiscard]] constexpr bool PanelTraceFamily(int format_code, uint32_t width, uint32_t height) {
+	return (format_code == 1 || format_code == 2) && width >= 512u && width <= 1024u &&
+	       height >= 256u && height <= 512u;
+}
+
+[[nodiscard]] constexpr uint64_t PanelTraceHash(uint64_t seed, uint64_t value) {
+	uint64_t hash = seed ^ value;
+	hash *= 0x100000001b3ull;
+	return hash ^ (hash >> 29u);
+}
+
+// Event classes: budgets are per class so a flood in one (bind/refresh
+// repeats in navigation) cannot starve another (clear/copy/lifecycle).
+enum PanelTraceClass : int {
+	PanelTraceDraw = 0,
+	PanelTraceClear,
+	PanelTraceMaterialize,
+	PanelTraceCopy,
+	PanelTraceRefresh,
+	PanelTraceInitialize,
+	PanelTraceUpload,
+	PanelTraceDownload,
+	PanelTraceBindTex,
+	PanelTraceBindRt,
+	PanelTraceLifecycle,
+	PanelTraceClassCount,
+};
+
+inline const char* PanelTraceClassName(int cls) {
+	static const char* names[PanelTraceClassCount] = {
+	    "draw",     "clear",    "materialize", "copy",      "refresh", "initialize",
+	    "upload",   "download", "bind_tex",    "bind_rt",   "lifecycle",
+	};
+	return cls >= 0 && cls < PanelTraceClassCount ? names[cls] : "?";
+}
+
+// Dedup v2: first occurrence always logs; repeats every 65536th only
+// (v1 every-1024th flooded: occurrences run to millions, suppressed
+// 6.6M in 5 min, so 1024th repeats alone were 7694 lines). State hash
+// excludes tick/seq/push/index/view. Budgets per class: 30000 lines,
+// 20000 distinct, repeats stop at 3000 lines, one cap line per class;
+// clear/copy/sample classes are separate so bind/refresh churn cannot
+// starve branch-deciding events. Sample simulation v2 family+first:
+// 1360 lines in #298's 4m45s navigation vs 12397 v1.
+struct PanelTraceDedup {
+	static constexpr uint64_t kClassCap     = 30000;
+	static constexpr uint64_t kDistinctCap  = 20000;
+	static constexpr uint64_t kRepeatBudget = 3000;
+	static constexpr uint64_t kRepeatEvery  = 65536;
+
+	enum class Decision { Suppress, First, Repeat, CapReached };
+
+	struct ClassState {
+		std::unordered_map<uint64_t, uint64_t> seen;
+		uint64_t                               lines      = 0;
+		bool                                   cap_logged = false;
+	};
+
+	ClassState classes[PanelTraceClassCount];
+	uint64_t   seq        = 0;
+	uint64_t   suppressed = 0;
+	bool       enabled    = true;
+
+	Decision Offer(int cls, uint64_t state_hash, uint64_t& occ_out) {
+		occ_out = 0;
+		if (!enabled || cls < 0 || cls >= PanelTraceClassCount) {
+			++suppressed;
+			return Decision::Suppress;
+		}
+		auto&    state = classes[cls];
+		Decision decision;
+		const auto it = state.seen.find(state_hash);
+		if (it != state.seen.end()) {
+			occ_out = ++it->second;
+			if (occ_out % kRepeatEvery != 0 || state.lines >= kRepeatBudget) {
+				++suppressed;
+				return Decision::Suppress;
+			}
+			decision = Decision::Repeat;
+		} else if (state.seen.size() >= kDistinctCap) {
+			++suppressed;
+			return Decision::Suppress;
+		} else {
+			state.seen.emplace(state_hash, 1);
+			occ_out  = 1;
+			decision = Decision::First;
+		}
+		if (state.lines >= kClassCap) {
+			++suppressed;
+			if (!state.cap_logged) {
+				state.cap_logged = true;
+				return Decision::CapReached;
+			}
+			return Decision::Suppress;
+		}
+		++state.lines;
+		++seq;
+		return decision;
+	}
+};
+
+
+int PanelTraceFormatCode(vk::Format format) {
+	switch (format) {
+		case vk::Format::eR8G8B8A8Unorm: return 1;
+		case vk::Format::eR8G8B8A8Srgb: return 2;
+		default: return 0;
+	}
+}
+
+[[nodiscard]] bool PanelTraceIsFamily(const ImageInfo& info) {
+	return PanelTraceFamily(PanelTraceFormatCode(info.pixel_format), info.extent.width,
+	                        info.extent.height);
+}
+
+[[nodiscard]] bool PanelTraceEnabled() {
+	return Common::Experiments::Enabled(Common::Experiments::PanelTraceProbe);
+}
+
+[[nodiscard]] uint32_t PanelTraceStateBits(const Image& image) {
+	uint32_t bits = 0;
+	if (image.IsDefinitelyCpuDirty()) bits |= 1u;
+	if (image.IsMaybeCpuDirty()) bits |= 2u;
+	if (image.IsBufferModified()) bits |= 4u;
+	if (image.IsGpuModified()) bits |= 8u;
+	if (image.registered) bits |= 16u;
+	if (image.usage.render_target) bits |= 32u;
+	if (image.usage.texture) bits |= 64u;
+	if (image.usage.storage) bits |= 128u;
+	if (image.usage.depth_target) bits |= 256u;
+	if (image.usage.video_out) bits |= 512u;
+	if (image.binding.needs_rebind) bits |= 1024u;
+	if (image.download_still) bits |= 2048u;
+	return bits;
+}
+
+// Identity hash: guest range, extent, format, image incarnation (id +
+// backing handle, so a replaced host image at the same guest address is a
+// new state), metadata kind, and state bits. Excludes tick/seq/view handle.
+[[nodiscard]] uint64_t PanelTraceHashImage(uint64_t seed, const Image& image, ImageId id) {
+	const auto& info = image.info;
+	uint64_t    hash = PanelTraceHash(seed, info.data.address);
+	hash = PanelTraceHash(hash, info.data.size);
+	hash = PanelTraceHash(hash, info.extent.width);
+	hash = PanelTraceHash(hash, info.extent.height);
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(info.pixel_format));
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(info.guest_format));
+	hash = PanelTraceHash(hash, info.resources.levels);
+	hash = PanelTraceHash(hash, info.resources.layers);
+	hash = PanelTraceHash(hash, id.index);
+	hash = PanelTraceHash(hash, id.generation);
+	hash = PanelTraceHash(hash, static_cast<uint64_t>(
+	                                reinterpret_cast<uintptr_t>(static_cast<VkImage>(image.backing.image))));
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(info.metadata.kind));
+	hash = PanelTraceHash(hash, PanelTraceStateBits(image));
+	return hash;
+}
+
+[[nodiscard]] uint64_t PanelTraceHashDesc(uint64_t seed, const TextureCache::ImageDesc& desc) {
+	uint64_t hash = PanelTraceHash(seed, desc.info.data.address);
+	hash = PanelTraceHash(hash, desc.info.data.size);
+	hash = PanelTraceHash(hash, desc.info.extent.width);
+	hash = PanelTraceHash(hash, desc.info.extent.height);
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(desc.info.pixel_format));
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(desc.info.metadata.kind));
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(desc.type));
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(desc.view_info.format));
+	hash = PanelTraceHash(hash, desc.view_info.base_level);
+	hash = PanelTraceHash(hash, desc.view_info.level_count);
+	hash = PanelTraceHash(hash, desc.view_info.base_layer);
+	hash = PanelTraceHash(hash, desc.view_info.layer_count);
+	hash = PanelTraceHash(hash, static_cast<uint32_t>(desc.view_info.type));
+	return hash;
+}
+
+// TU-wide dedup + mutex: namespace scope, NOT function statics inside the
+// template below -- each hook site is a distinct instantiation and would
+// otherwise get its own table, sequence, and caps.
+std::mutex      g_paneltrace_cache_mutex;
+PanelTraceDedup g_paneltrace_cache_dedup;
+
+// One cache event. Predicate and enabled checks run before either lambda,
+// so a non-panel image costs two integer compares. hash_fn builds the
+// state hash (identity + event fields, never tick/seq/view handle);
+// extra_fn builds the trailing fields and runs only when the line logs.
+template <typename HashFn, typename ExtraFn>
+void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageId id,
+                          const CommandScheduler& scheduler, HashFn&& hash_fn,
+                          ExtraFn&& extra_fn, bool desc_family = false) {
+	if ((!desc_family && !PanelTraceIsFamily(image.info)) || !PanelTraceEnabled()) {
+		return;
+	}
+	const uint64_t tick       = scheduler.CurrentTick();
+	const uint64_t state_hash = hash_fn();
+	PanelTraceDedup&        dedup = g_paneltrace_cache_dedup;
+	std::lock_guard         lock {g_paneltrace_cache_mutex};
+	uint64_t                occ = 0;
+	const auto              decision = dedup.Offer(cls, state_hash, occ);
+	if (decision == PanelTraceDedup::Decision::CapReached) {
+		std::printf("NHL27PANELTRACE: src=cache cap-reached class=%s cap=%llu suppressed=%llu\n",
+		            PanelTraceClassName(cls),
+		            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
+		            static_cast<unsigned long long>(dedup.suppressed));
+		std::fflush(stdout);
+		return;
+	}
+	if (decision == PanelTraceDedup::Decision::Suppress) {
+		return;
+	}
+	if (dedup.seq == 1 || dedup.seq % 10000 == 0) {
+		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
+		            "distinctcap=%llu repeatbudget=%llu\n",
+		            static_cast<unsigned long long>(dedup.seq),
+		            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
+		            static_cast<unsigned long long>(PanelTraceDedup::kDistinctCap),
+		            static_cast<unsigned long long>(PanelTraceDedup::kRepeatBudget));
+	}
+	const std::string extra = extra_fn();
+	const auto&       info  = image.info;
+	std::printf(
+	    "NHL27PANELTRACE: src=cache seq=%llu tick=%llu event=%s class=%s reason=%s occ=%llu "
+	    "suppressed=%llu addr=0x%llx size=%llu extent=%ux%u fmt=%s levels=%u layers=%u "
+	    "image_id=%u:%u backing=0x%llx state=%u metakind=%u %s\n",
+	    static_cast<unsigned long long>(dedup.seq), static_cast<unsigned long long>(tick), event,
+	    PanelTraceClassName(cls),
+	    decision == PanelTraceDedup::Decision::First ? "first" : "repeat",
+	    static_cast<unsigned long long>(occ),
+	    static_cast<unsigned long long>(dedup.suppressed),
+	    static_cast<unsigned long long>(info.data.address),
+	    static_cast<unsigned long long>(info.data.size), info.extent.width, info.extent.height,
+	    vk::to_string(info.pixel_format).c_str(), info.resources.levels, info.resources.layers,
+	    id.index, id.generation,
+	    static_cast<unsigned long long>(
+	        reinterpret_cast<uintptr_t>(static_cast<VkImage>(image.backing.image))),
+	    PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind), extra.c_str());
+	std::fflush(stdout);
 }
 
 } // namespace
@@ -297,6 +571,19 @@ ImageId TextureCache::InsertImage(const ImageInfo& info) {
 		RegisterImage(id);
 		BumpGeneration(info.data.address, info.data.address + info.data.size);
 	}
+	PanelTraceCacheEvent(PanelTraceLifecycle, "insert", m_slot_images[id], id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1001u), m_slot_images[id], id);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "samples=%u tile=%u guestfmt=%u",
+	                      info.samples,
+	                      static_cast<uint32_t>(info.tile_mode),
+	                      static_cast<uint32_t>(info.guest_format));
+	        return std::string(buf);
+	    });
 
 	return id;
 }
@@ -415,6 +702,20 @@ size_t TextureCache::ExactLookupSlot(const ImageInfo& info) noexcept {
 void TextureCache::DeleteImage(ImageId id) {
 	GenCount(FrameBreakdown::g_delta.gen_delete);  // UnregisterImage below logs the range
 	auto* image = m_slot_images.try_get(id);
+	if (image != nullptr) {
+		PanelTraceCacheEvent(PanelTraceLifecycle, "delete", *image, id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1002u), *image, id);
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "registered=%u depth_id=%u",
+		                      image->registered ? 1u : 0u,
+		                      image->depth_id ? 1u : 0u);
+		        return std::string(buf);
+		    });
+	}
 	if (image == nullptr || !image->registered) {
 		return;
 	}
@@ -516,6 +817,17 @@ bool TextureCache::WriteBackAliasedImage(ImageId id) {
 void TextureCache::FreeImage(ImageId id) {
 	GenCount(FrameBreakdown::g_delta.gen_free);  // DeleteImage -> UnregisterImage logs the range
 	auto& image = m_slot_images[id];
+	PanelTraceCacheEvent(PanelTraceLifecycle, "free", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1003u), image, id);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "alias_free=%u",
+	                      m_alias_free_in_progress ? 1u : 0u);
+	        return std::string(buf);
+	    });
 	if (ImageChurnLogLine()) {
 		std::printf("NHL27IMAGE: free addr=0x%llx size=0x%llx fmt=%s %ux%u gpu_modified=%d frame=%llu\n",
 		            static_cast<unsigned long long>(image.info.data.address),
@@ -922,6 +1234,8 @@ bool TextureCache::CopyD16(Image& destination, Image& source) {
 }
 
 void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
+	const bool panel_copy = PanelTraceIsFamily(m_slot_images[destination_id].info) ||
+	                        PanelTraceIsFamily(m_slot_images[source_id].info);
 	RefreshCopySource(source_id);
 	auto& destination = m_slot_images[destination_id];
 	auto& source      = m_slot_images[source_id];
@@ -933,6 +1247,41 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 	if (source.IsBufferModified()) {
 		if (source.info.data == destination.info.data) {
 			destination.MarkBufferModified();
+		}
+		if (panel_copy) {
+			PanelTraceCacheEvent(PanelTraceCopy, "copy_mark_only", PanelTraceIsFamily(destination.info) ? destination : source, PanelTraceIsFamily(destination.info) ? destination_id : source_id, m_scheduler,
+			    [&] {
+			        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1004u), PanelTraceIsFamily(destination.info) ? destination : source, PanelTraceIsFamily(destination.info) ? destination_id : source_id);
+			        hash = PanelTraceHashImage(hash, source, source_id);
+			        hash = PanelTraceHash(hash, 1u);
+			        return hash;
+			    },
+			    [&] {
+			        char buf[512];
+			        std::snprintf(buf, sizeof(buf), "path=%s dst=0x%llx:%llu:%ux%u:%s:id%u:%u:backing0x%llx:state%u:metakind%u src=0x%llx:%llu:%ux%u:%s:id%u:%u:backing0x%llx:state%u:metakind%u",
+			                      "mark_only",
+			                      static_cast<unsigned long long>(destination.info.data.address),
+			                      static_cast<unsigned long long>(destination.info.data.size),
+			                      destination.info.extent.width,
+			                      destination.info.extent.height,
+			                      vk::to_string(destination.info.pixel_format).c_str(),
+			                      destination_id.index,
+			                      destination_id.generation,
+			                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImage>(destination.backing.image))),
+			                      PanelTraceStateBits(destination),
+			                      static_cast<uint32_t>(destination.info.metadata.kind),
+			                      static_cast<unsigned long long>(source.info.data.address),
+			                      static_cast<unsigned long long>(source.info.data.size),
+			                      source.info.extent.width,
+			                      source.info.extent.height,
+			                      vk::to_string(source.info.pixel_format).c_str(),
+			                      source_id.index,
+			                      source_id.generation,
+			                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImage>(source.backing.image))),
+			                      PanelTraceStateBits(source),
+			                      static_cast<uint32_t>(source.info.metadata.kind));
+			        return std::string(buf);
+			    });
 		}
 		return;
 	}
@@ -946,9 +1295,11 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 	    (source.backing.format == destination.backing.format ||
 	     (!source_depth && !dest_depth &&
 	      vk::blockSize(source.backing.format) == vk::blockSize(destination.backing.format)));
+	const char* copy_path = direct_copy ? "direct" : "d16";
 	if (direct_copy) {
 		destination.CopyImage(source);
 	} else if (!CopyD16(destination, source)) {
+		copy_path = "buffer";
 		if (source.backing.samples != 1 || destination.backing.samples != 1) {
 			EXIT("TextureCache: cross-format multisample image copy is unsupported\n");
 		}
@@ -959,10 +1310,47 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 		destination.MarkGpuModified();
 	}
 	destination.ClearBufferModified();
+	if (panel_copy) {
+		PanelTraceCacheEvent(PanelTraceCopy, "copy_image", PanelTraceIsFamily(destination.info) ? destination : source, PanelTraceIsFamily(destination.info) ? destination_id : source_id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1005u), PanelTraceIsFamily(destination.info) ? destination : source, PanelTraceIsFamily(destination.info) ? destination_id : source_id);
+		        hash = PanelTraceHashImage(hash, source, source_id);
+		        hash = PanelTraceHash(hash, direct_copy ? 2u : 3u);
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "path=%s dst=0x%llx:%llu:%ux%u:%s:id%u:%u:backing0x%llx:state%u:metakind%u src=0x%llx:%llu:%ux%u:%s:id%u:%u:backing0x%llx:state%u:metakind%u",
+		                      copy_path,
+		                      static_cast<unsigned long long>(destination.info.data.address),
+		                      static_cast<unsigned long long>(destination.info.data.size),
+		                      destination.info.extent.width,
+		                      destination.info.extent.height,
+		                      vk::to_string(destination.info.pixel_format).c_str(),
+		                      destination_id.index,
+		                      destination_id.generation,
+		                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImage>(destination.backing.image))),
+		                      PanelTraceStateBits(destination),
+		                      static_cast<uint32_t>(destination.info.metadata.kind),
+		                      static_cast<unsigned long long>(source.info.data.address),
+		                      static_cast<unsigned long long>(source.info.data.size),
+		                      source.info.extent.width,
+		                      source.info.extent.height,
+		                      vk::to_string(source.info.pixel_format).c_str(),
+		                      source_id.index,
+		                      source_id.generation,
+		                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImage>(source.backing.image))),
+		                      PanelTraceStateBits(source),
+		                      static_cast<uint32_t>(source.info.metadata.kind));
+		        return std::string(buf);
+		    });
+	}
 }
 
 void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint32_t mip,
                                 uint32_t layer) {
+	const bool panel_copy = PanelTraceIsFamily(m_slot_images[destination_id].info) ||
+	                        PanelTraceIsFamily(m_slot_images[source_id].info);
 	RefreshCopySource(source_id);
 	if (m_slot_images[destination_id].IsBufferModified()) {
 		RefreshImage(destination_id);
@@ -976,6 +1364,44 @@ void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint3
 	destination.CopyMip(source, mip, layer);
 	if (source.IsGpuModified()) {
 		destination.MarkGpuModified();
+	}
+	if (panel_copy) {
+		PanelTraceCacheEvent(PanelTraceCopy, "copy_mip", PanelTraceIsFamily(destination.info) ? destination : source, PanelTraceIsFamily(destination.info) ? destination_id : source_id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1006u), PanelTraceIsFamily(destination.info) ? destination : source, PanelTraceIsFamily(destination.info) ? destination_id : source_id);
+		        hash = PanelTraceHashImage(hash, source, source_id);
+		        hash = PanelTraceHash(hash, mip);
+		        hash = PanelTraceHash(hash, layer);
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "mip=%u layer=%u path=%s dst=0x%llx:%llu:%ux%u:%s:id%u:%u:backing0x%llx:state%u:metakind%u src=0x%llx:%llu:%ux%u:%s:id%u:%u:backing0x%llx:state%u:metakind%u",
+		                      mip,
+		                      layer,
+		                      "mip",
+		                      static_cast<unsigned long long>(destination.info.data.address),
+		                      static_cast<unsigned long long>(destination.info.data.size),
+		                      destination.info.extent.width,
+		                      destination.info.extent.height,
+		                      vk::to_string(destination.info.pixel_format).c_str(),
+		                      destination_id.index,
+		                      destination_id.generation,
+		                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImage>(destination.backing.image))),
+		                      PanelTraceStateBits(destination),
+		                      static_cast<uint32_t>(destination.info.metadata.kind),
+		                      static_cast<unsigned long long>(source.info.data.address),
+		                      static_cast<unsigned long long>(source.info.data.size),
+		                      source.info.extent.width,
+		                      source.info.extent.height,
+		                      vk::to_string(source.info.pixel_format).c_str(),
+		                      source_id.index,
+		                      source_id.generation,
+		                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImage>(source.backing.image))),
+		                      PanelTraceStateBits(source),
+		                      static_cast<uint32_t>(source.info.metadata.kind));
+		        return std::string(buf);
+		    });
 	}
 }
 
@@ -1422,6 +1848,21 @@ void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_off
 	auto& destination = image.depth_id ? m_slot_images[image.depth_id] : image;
 	const auto& info        = image.info;
 	const auto  binding     = image.depth_id ? BindingType::DepthTarget : UploadBinding(image);
+	PanelTraceCacheEvent(PanelTraceUpload, "upload", image, ImageId {}, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1007u), image, ImageId {});
+	        hash = PanelTraceHash(hash, static_cast<uint32_t>(binding));
+	        hash = PanelTraceHash(hash, source_offset);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "binding=%u source_offset=%llu depth_id=%u",
+	                      static_cast<uint32_t>(binding),
+	                      static_cast<unsigned long long>(source_offset),
+	                      image.depth_id ? 1u : 0u);
+	        return std::string(buf);
+	    });
 	if (binding != BindingType::DepthTarget) {
 		if ((binding == BindingType::RenderTarget || binding == BindingType::VideoOut) &&
 		    (info.resources.layers == 0 || info.data.size % info.resources.layers != 0 ||
@@ -1486,6 +1927,21 @@ void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_off
 
 void TextureCache::InitializeImage(ImageId id) {
 	auto& image = m_slot_images[id];
+	PanelTraceCacheEvent(PanelTraceInitialize, "initialize", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1008u), image, id);
+	        hash = PanelTraceHash(hash, static_cast<uint32_t>(image.info.metadata.compression));
+	        hash = PanelTraceHash(hash, image.info.samples);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "outcome=%s compression=%u samples=%u",
+	                      image.info.metadata.compression != VideoOutCompression::Uncompressed ? "skip_compressed" : image.info.samples > 1 ? "skip_msaa" : (image.IsBufferModified() || image.IsCpuDirty()) ? "upload" : "no_upload",
+	                      static_cast<uint32_t>(image.info.metadata.compression),
+	                      image.info.samples);
+	        return std::string(buf);
+	    });
 	TrackImage(id);
 	if (image.info.metadata.compression != VideoOutCompression::Uncompressed) {
 		if (image.IsCpuDirty()) {
@@ -1655,6 +2111,31 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 				const auto value = clear.color.float32[0];
 				clear.depthStencil = {value, 0u};
 			}
+			PanelTraceCacheEvent(PanelTraceMaterialize, "materialize_clear", image, id, m_scheduler,
+			    [&] {
+			        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1009u), image, id);
+			        hash = PanelTraceHashDesc(hash, desc);
+			        hash = PanelTraceHash(hash, code);
+			        hash = PanelTraceHash(hash, slice);
+			        uint32_t clear_bits = 0;
+			        for (int i = 0; i < 4; i++) { std::memcpy(&clear_bits, &clear.color.float32[i], 4); hash = PanelTraceHash(hash, clear_bits); }
+			        return hash;
+			    },
+			    [&] {
+			        char buf[512];
+			        std::snprintf(buf, sizeof(buf), "code=%u slice=%u metakind_desc=%u clear=%.6g,%.6g,%.6g,%.6g viewfmt=%s meta_range=0x%llx:%llu",
+			                      static_cast<uint32_t>(code),
+			                      slice,
+			                      static_cast<uint32_t>(desc.info.metadata.kind),
+			                      clear.color.float32[0],
+			                      clear.color.float32[1],
+			                      clear.color.float32[2],
+			                      clear.color.float32[3],
+			                      vk::to_string(view.format).c_str(),
+			                      static_cast<unsigned long long>(range.address),
+			                      static_cast<unsigned long long>(range.size));
+			        return std::string(buf);
+			    }, PanelTraceIsFamily(desc.info));
 			ClearImage(m_scheduler.Current(), id, depth ? image.backing.format : view.format,
 			           {depth ? vk::ImageAspectFlagBits::eDepth : vk::ImageAspectFlagBits::eColor,
 			            view.base_level, view.level_count,
@@ -1736,6 +2217,27 @@ bool TextureCache::MaterializeColorClearOnGpu(ImageId id, const ImageDesc& desc,
 	if (image.IsBufferModified() || image.IsCpuDirty()) {
 		InitializeImage(id);
 	}
+	PanelTraceCacheEvent(PanelTraceMaterialize, "materialize_gpu", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1010u), image, id);
+	        hash = PanelTraceHashDesc(hash, desc);
+	        hash = PanelTraceHash(hash, candidates);
+	        hash = PanelTraceHash(hash, slice_size);
+	        hash = PanelTraceHash(hash, count);
+	        for (size_t k = 0; k < candidates; k++) hash = PanelTraceHash(hash, codes[k]);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "candidates=%llu slice_size=%llu count=%u image_first=%u metakind_desc=%u meta_addr=0x%llx",
+	                      static_cast<unsigned long long>(candidates),
+	                      static_cast<unsigned long long>(slice_size),
+	                      count,
+	                      image_first,
+	                      static_cast<uint32_t>(desc.info.metadata.kind),
+	                      static_cast<unsigned long long>(address));
+	        return std::string(buf);
+	    }, PanelTraceIsFamily(desc.info));
 	const auto       native = command.Handle();
 	const vk::Extent2D extent {std::max(image.info.extent.width >> view.base_level, 1u),
 	                           std::max(image.info.extent.height >> view.base_level, 1u)};
@@ -1786,6 +2288,24 @@ void TextureCache::RefreshImage(ImageId id) {
 	if (image.depth_id &&
 	    (m_slot_images[image.depth_id].info.metadata.stencil_compressed ||
 	     m_slot_images[image.depth_id].info.samples != 1)) {
+		PanelTraceCacheEvent(PanelTraceRefresh, "refresh", image, id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1011u), image, id);
+		        hash = PanelTraceHash(hash, 1011u);
+		        hash = PanelTraceHash(hash, static_cast<uint32_t>(image.info.metadata.compression));
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "outcome=%s cpu_definite=%u maybe=%u buffer=%u gpu=%u compression=%u",
+		                      "skip_depth_stencil",
+		                      image.IsDefinitelyCpuDirty() ? 1u : 0u,
+		                      image.IsMaybeCpuDirty() ? 1u : 0u,
+		                      image.IsBufferModified() ? 1u : 0u,
+		                      image.IsGpuModified() ? 1u : 0u,
+		                      static_cast<uint32_t>(image.info.metadata.compression));
+		        return std::string(buf);
+		    });
 		return;
 	}
 	TrackImage(id);
@@ -1797,11 +2317,65 @@ void TextureCache::RefreshImage(ImageId id) {
 		if (cpu_dirty) {
 			EXIT("TextureCache: compressed guest image refresh is unsupported\n");
 		}
+		PanelTraceCacheEvent(PanelTraceRefresh, "refresh", image, id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1012u), image, id);
+		        hash = PanelTraceHash(hash, 1012u);
+		        hash = PanelTraceHash(hash, static_cast<uint32_t>(image.info.metadata.compression));
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "outcome=%s cpu_definite=%u maybe=%u buffer=%u gpu=%u compression=%u",
+		                      "skip_compressed",
+		                      image.IsDefinitelyCpuDirty() ? 1u : 0u,
+		                      image.IsMaybeCpuDirty() ? 1u : 0u,
+		                      image.IsBufferModified() ? 1u : 0u,
+		                      image.IsGpuModified() ? 1u : 0u,
+		                      static_cast<uint32_t>(image.info.metadata.compression));
+		        return std::string(buf);
+		    });
 		return;
 	}
 	if (!cpu_dirty) {
+		PanelTraceCacheEvent(PanelTraceRefresh, "refresh", image, id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1013u), image, id);
+		        hash = PanelTraceHash(hash, 1013u);
+		        hash = PanelTraceHash(hash, static_cast<uint32_t>(image.info.metadata.compression));
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "outcome=%s cpu_definite=%u maybe=%u buffer=%u gpu=%u compression=%u",
+		                      "skip_clean",
+		                      image.IsDefinitelyCpuDirty() ? 1u : 0u,
+		                      image.IsMaybeCpuDirty() ? 1u : 0u,
+		                      image.IsBufferModified() ? 1u : 0u,
+		                      image.IsGpuModified() ? 1u : 0u,
+		                      static_cast<uint32_t>(image.info.metadata.compression));
+		        return std::string(buf);
+		    });
 		return;
 	}
+	PanelTraceCacheEvent(PanelTraceRefresh, "refresh", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1014u), image, id);
+	        hash = PanelTraceHash(hash, 1014u);
+	        hash = PanelTraceHash(hash, static_cast<uint32_t>(image.info.metadata.compression));
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "outcome=%s cpu_definite=%u maybe=%u buffer=%u gpu=%u compression=%u",
+	                      "upload",
+	                      image.IsDefinitelyCpuDirty() ? 1u : 0u,
+	                      image.IsMaybeCpuDirty() ? 1u : 0u,
+	                      image.IsBufferModified() ? 1u : 0u,
+	                      image.IsGpuModified() ? 1u : 0u,
+	                      static_cast<uint32_t>(image.info.metadata.compression));
+	        return std::string(buf);
+	    });
 	FrameBreakdown::TexAdd(FrameBreakdown::g_tex.uploads);
 	InitializeImage(id);
 }
@@ -2184,6 +2758,28 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 	std::scoped_lock lock {m_lock};
 	auto&            image = m_slot_images[id];
 	TouchImage(image);
+	PanelTraceCacheEvent(PanelTraceBindTex, "bind_tex", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1015u), image, id);
+	        hash = PanelTraceHashDesc(hash, desc);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "bindtype=%u desc_extent=%ux%u desc_fmt=%s metakind_desc=%u viewfmt=%s base_level=%u level_count=%u base_layer=%u layer_count=%u viewtype=%u",
+	                      static_cast<uint32_t>(desc.type),
+	                      desc.info.extent.width,
+	                      desc.info.extent.height,
+	                      vk::to_string(desc.info.pixel_format).c_str(),
+	                      static_cast<uint32_t>(desc.info.metadata.kind),
+	                      vk::to_string(desc.view_info.format).c_str(),
+	                      desc.view_info.base_level,
+	                      desc.view_info.level_count,
+	                      desc.view_info.base_layer,
+	                      desc.view_info.layer_count,
+	                      static_cast<uint32_t>(desc.view_info.type));
+	        return std::string(buf);
+	    }, PanelTraceIsFamily(desc.info));
 	if (!image.info.data.Empty()) {
 		if (!image.registered || image.depth_id || image.binding.needs_rebind) {
 			EXIT("TextureCache: texture requires rediscovery before final acquisition\n");
@@ -2226,9 +2822,59 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			m_shadowed_images.push_back(id);
 			m_storage_shadows_pending.store(true, std::memory_order_release);
 		}
-		return image.PrepareShadowStorage(desc.view_info);
+		const auto shadow_view = image.PrepareShadowStorage(desc.view_info);
+		PanelTraceCacheEvent(PanelTraceBindTex, "bind_tex_view", image, id, m_scheduler,
+		    [&] {
+		        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1016u), image, id);
+		        hash = PanelTraceHashDesc(hash, desc);
+		        hash = PanelTraceHash(hash, 1u);
+		        return hash;
+		    },
+		    [&] {
+		        char buf[512];
+		        std::snprintf(buf, sizeof(buf), "view=0x%llx shadow=1 bindtype=%u desc_extent=%ux%u desc_fmt=%s metakind_desc=%u viewfmt=%s base_level=%u level_count=%u base_layer=%u layer_count=%u viewtype=%u",
+		                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImageView>(shadow_view))),
+		                      static_cast<uint32_t>(desc.type),
+		                      desc.info.extent.width,
+		                      desc.info.extent.height,
+		                      vk::to_string(desc.info.pixel_format).c_str(),
+		                      static_cast<uint32_t>(desc.info.metadata.kind),
+		                      vk::to_string(desc.view_info.format).c_str(),
+		                      desc.view_info.base_level,
+		                      desc.view_info.level_count,
+		                      desc.view_info.base_layer,
+		                      desc.view_info.layer_count,
+		                      static_cast<uint32_t>(desc.view_info.type));
+		        return std::string(buf);
+		    }, PanelTraceIsFamily(desc.info));
+		return shadow_view;
 	}
-	return image.FindView(desc.view_info);
+	const auto view = image.FindView(desc.view_info);
+	PanelTraceCacheEvent(PanelTraceBindTex, "bind_tex_view", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1017u), image, id);
+	        hash = PanelTraceHashDesc(hash, desc);
+	        hash = PanelTraceHash(hash, 0u);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "view=0x%llx shadow=0 bindtype=%u desc_extent=%ux%u desc_fmt=%s metakind_desc=%u viewfmt=%s base_level=%u level_count=%u base_layer=%u layer_count=%u viewtype=%u",
+	                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImageView>(view))),
+	                      static_cast<uint32_t>(desc.type),
+	                      desc.info.extent.width,
+	                      desc.info.extent.height,
+	                      vk::to_string(desc.info.pixel_format).c_str(),
+	                      static_cast<uint32_t>(desc.info.metadata.kind),
+	                      vk::to_string(desc.view_info.format).c_str(),
+	                      desc.view_info.base_level,
+	                      desc.view_info.level_count,
+	                      desc.view_info.base_layer,
+	                      desc.view_info.layer_count,
+	                      static_cast<uint32_t>(desc.view_info.type));
+	        return std::string(buf);
+	    }, PanelTraceIsFamily(desc.info));
+	return view;
 }
 
 void TextureCache::FlushStorageShadows() {
@@ -2254,12 +2900,58 @@ vk::ImageView TextureCache::FindRenderTarget(ImageId id, const ImageDesc& desc) 
 		EXIT("TextureCache: color target requires rediscovery before final acquisition\n");
 	}
 	TouchImage(image);
+	PanelTraceCacheEvent(PanelTraceBindRt, "bind_rt", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1018u), image, id);
+	        hash = PanelTraceHashDesc(hash, desc);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "bindtype=%u desc_extent=%ux%u desc_fmt=%s metakind_desc=%u viewfmt=%s base_level=%u level_count=%u base_layer=%u layer_count=%u viewtype=%u",
+	                      static_cast<uint32_t>(desc.type),
+	                      desc.info.extent.width,
+	                      desc.info.extent.height,
+	                      vk::to_string(desc.info.pixel_format).c_str(),
+	                      static_cast<uint32_t>(desc.info.metadata.kind),
+	                      vk::to_string(desc.view_info.format).c_str(),
+	                      desc.view_info.base_level,
+	                      desc.view_info.level_count,
+	                      desc.view_info.base_layer,
+	                      desc.view_info.layer_count,
+	                      static_cast<uint32_t>(desc.view_info.type));
+	        return std::string(buf);
+	    }, PanelTraceIsFamily(desc.info));
 	image.MarkGpuModified();
 	image.usage.render_target = true;
 	RefreshImage(id);
 	CommitGpuWrite(image);
 	TrackImageDownload(id, image, false);
-	return image.FindView(desc.view_info);
+	const auto view = image.FindView(desc.view_info);
+	PanelTraceCacheEvent(PanelTraceBindRt, "bind_rt_view", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1019u), image, id);
+	        hash = PanelTraceHashDesc(hash, desc);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "view=0x%llx bindtype=%u desc_extent=%ux%u desc_fmt=%s metakind_desc=%u viewfmt=%s base_level=%u level_count=%u base_layer=%u layer_count=%u viewtype=%u",
+	                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(static_cast<VkImageView>(view))),
+	                      static_cast<uint32_t>(desc.type),
+	                      desc.info.extent.width,
+	                      desc.info.extent.height,
+	                      vk::to_string(desc.info.pixel_format).c_str(),
+	                      static_cast<uint32_t>(desc.info.metadata.kind),
+	                      vk::to_string(desc.view_info.format).c_str(),
+	                      desc.view_info.base_level,
+	                      desc.view_info.level_count,
+	                      desc.view_info.base_layer,
+	                      desc.view_info.layer_count,
+	                      static_cast<uint32_t>(desc.view_info.type));
+	        return std::string(buf);
+	    }, PanelTraceIsFamily(desc.info));
+	return view;
 }
 
 vk::ImageView TextureCache::FindDepthTarget(ImageId id, const ImageDesc& desc, ImageId* stencil) {
@@ -2409,6 +3101,37 @@ bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address
 void TextureCache::ClearImage(CommandBuffer& command, ImageId id, vk::Format format,
                               const vk::ImageSubresourceRange& range, const vk::ClearValue& clear) {
 	auto& image = m_slot_images[id];
+	PanelTraceCacheEvent(PanelTraceClear, "clear_image", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1020u), image, id);
+	        hash = PanelTraceHash(hash, static_cast<uint32_t>(format));
+	        hash = PanelTraceHash(hash, static_cast<uint32_t>(range.aspectMask));
+	        hash = PanelTraceHash(hash, range.baseMipLevel);
+	        hash = PanelTraceHash(hash, range.levelCount);
+	        hash = PanelTraceHash(hash, range.baseArrayLayer);
+	        hash = PanelTraceHash(hash, range.layerCount);
+	        uint32_t clear_bits = 0;
+	        for (int i = 0; i < 4; i++) { std::memcpy(&clear_bits, &clear.color.float32[i], 4); hash = PanelTraceHash(hash, clear_bits); }
+	        hash = PanelTraceHash(hash, clear.depthStencil.stencil);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "clearfmt=%s aspect=0x%x base_level=%u level_count=%u base_layer=%u layer_count=%u clear=%.6g,%.6g,%.6g,%.6g depth=%.6g stencil=%u",
+	                      vk::to_string(format).c_str(),
+	                      static_cast<uint32_t>(range.aspectMask),
+	                      range.baseMipLevel,
+	                      range.levelCount,
+	                      range.baseArrayLayer,
+	                      range.layerCount,
+	                      clear.color.float32[0],
+	                      clear.color.float32[1],
+	                      clear.color.float32[2],
+	                      clear.color.float32[3],
+	                      clear.depthStencil.depth,
+	                      clear.depthStencil.stencil);
+	        return std::string(buf);
+	    });
 	const auto aspects = image.info.IsDepth() ? ImageViewOps::DepthAspectMask(image.backing.format)
 	                                          : vk::ImageAspectFlagBits::eColor;
 	EXIT_IF(range.baseMipLevel >= image.info.resources.levels);
@@ -2671,6 +3394,20 @@ bool TextureCache::DownloadImageMemory(ImageId id, bool tolerant_write) {
 		return false;
 	}
 	download.Flush(offset, range.size);
+	PanelTraceCacheEvent(PanelTraceDownload, "download_enqueue", image, id, m_scheduler,
+	    [&] {
+	        uint64_t hash = PanelTraceHashImage(PanelTraceHash(0xcbf29ce484222325ull, 1021u), image, id);
+	        hash = PanelTraceHash(hash, tolerant_write ? 1u : 0u);
+	        return hash;
+	    },
+	    [&] {
+	        char buf[512];
+	        std::snprintf(buf, sizeof(buf), "tolerant=%u range=0x%llx:%llu",
+	                      tolerant_write ? 1u : 0u,
+	                      static_cast<unsigned long long>(range.address),
+	                      static_cast<unsigned long long>(range.size));
+	        return std::string(buf);
+	    });
 
 	DownloadImage(image, download, offset, range.size, image.info.resources.levels);
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::TextureDownloadBytes, range.size);

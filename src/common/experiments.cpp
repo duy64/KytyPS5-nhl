@@ -233,6 +233,10 @@ namespace {
 std::atomic<uint64_t> g_paneltrace_ring_generation {0};
 std::atomic<uint64_t> g_paneltrace_ring_tick {0};
 } // namespace
+// #305 companion registry storage (see experiments.h). Outside the
+// anonymous namespace: the header declares these extern.
+std::atomic<uint64_t> g_panel_companion_addrs[kPanelCompanionCap] {};
+std::atomic<uint64_t> g_panel_companion_refused {0};
 
 uint64_t PanelTraceRequestRingDump(uint64_t tick) noexcept {
 	// Tick first, then generation: a cache TU that observes the new

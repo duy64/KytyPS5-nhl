@@ -698,6 +698,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		uint32_t id_generation;
 		bool     panel;
 		bool     board;
+		bool     companion;
 		uint32_t base_level;
 		uint32_t level_count;
 		uint32_t base_layer;
@@ -721,7 +722,13 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			const bool  bc3     = info.guest_format == Prospero::BufferFormat::kBc3UNorm ||
 			                  info.guest_format == Prospero::BufferFormat::kBc3Srgb;
 			const bool  panel   = PanelTraceFamily(fmt, info.extent.width, info.extent.height);
-			const bool  board   = PanelTraceBoardClass(fmt, info.extent.width, info.extent.height);
+			const bool  board   = PanelTraceBoardClass(fmt, info.extent.width,
+			                                            info.extent.height);
+			// #305 companion candidate: guest BC3 exactly 1024x1024
+			// (sampled board_composite companion; registration below
+			// additionally requires board co-binding).
+			const bool  companion = bc3 && info.extent.width == 1024u &&
+			                        info.extent.height == 1024u;
 			if (!bc3 && !panel) {
 				return;
 			}
@@ -770,6 +777,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 				    binding.image_id.generation,
 				    panel,
 				    board,
+				    companion,
 				    view_info.base_level,
 				    view_info.level_count,
 				    view_info.base_layer,
@@ -872,6 +880,42 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		                         rt_info.extent.width, rt_info.extent.height)) {
 			ring.Push(tick, PanelTraceRingCompose, rt_info.data.address, ring_aux);
 			break;
+		}
+	}
+	// #305: register the companion co-bound with the board panel in
+	// a board-composite draw (board bound + non-panel target), so
+	// the cache TU can dump it at bind_tex. Last-address cache
+	// keeps the common case to one compare; register/refused lines
+	// are bounded by the registry cap + address changes.
+	if (board_tex && has_nonpanel_rt) {
+		static uint64_t last_companion_addr = 0;
+		for (size_t i = 0; i < tex_count; i++) {
+			const auto& entry = tex_entries[i];
+			if (!entry.companion || entry.board ||
+			    entry.addr == last_companion_addr) {
+				continue;
+			}
+			bool is_new     = false;
+			const bool registered =
+			    Common::Experiments::PanelTraceRegisterCompanion(entry.addr, is_new);
+			if (registered) {
+				last_companion_addr = entry.addr;
+			}
+			if (is_new || !registered) {
+				std::printf("NHL27PANELTRACE: src=draw companion305-register "
+				            "tick=%llu addr=0x%llx extent=%ux%u guestfmt=%u "
+				            "registered=%llu refused=%llu action=%s\n",
+				            static_cast<unsigned long long>(tick),
+				            static_cast<unsigned long long>(entry.addr), entry.width,
+				            entry.height, entry.guest_fmt,
+				            static_cast<unsigned long long>(
+				                Common::Experiments::PanelTraceCompanionCount()),
+				            static_cast<unsigned long long>(
+				                Common::Experiments::g_panel_companion_refused.load(
+				                    std::memory_order_relaxed)),
+				            registered ? "registered" : "cap_refused");
+				std::fflush(stdout);
+			}
 		}
 	}
 	// Synchronized dump trigger (#301): count board_tex composite
@@ -978,6 +1022,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			std::printf("NHL27PANELTRACE: src=draw verify-live seq=%llu classcap=%llu "
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
+		            "companion305=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),

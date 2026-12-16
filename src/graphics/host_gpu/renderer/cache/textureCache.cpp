@@ -1307,7 +1307,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        static_cast<unsigned long long>(occ),
 			        static_cast<unsigned long long>(address), width, height,
 			        static_cast<unsigned long long>(lstats.hash), lstats.nonzero,
-			        lstats.alpha_nz, lstats.rgb_alpha0, regions.slot.texels,
+			        lstats.alpha_nz, lstats.rgb_nz_alpha0, regions.slot.texels,
 			        regions.slot.nonzero, regions.slot.distinct,
 			        regions.slot.rgb_alpha0, regions.name.distinct,
 			        regions.name.nonzero, regions.right.distinct, rgba_ok ? 1u : 0u,

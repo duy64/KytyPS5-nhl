@@ -490,6 +490,8 @@ int PanelTraceFormatCode(vk::Format format) {
 	switch (format) {
 		case vk::Format::eR8G8B8A8Unorm: return 1;
 		case vk::Format::eR8G8B8A8Srgb: return 2;
+		case vk::Format::eBc3UnormBlock: return 3;
+		case vk::Format::eBc3SrgbBlock: return 4;
 		default: return 0;
 	}
 }
@@ -660,6 +662,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
+		            "companion305=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -963,6 +966,35 @@ inline PanelContentStats ComputePanelContentStats(const uint8_t* data, uint64_t 
 // cycles that already record a 2 MiB download + barrier.
 // Refused unseen hashes log one hashdump304 line each (no dedup
 // seq, gate impact nil) so coverage is auditable from the log.
+//
+// #305: #304 r1 branch 6(f) -- 41 board dumps (stride 21,
+// episode 5, burst 15) all splash/scene, zero leaders content;
+// the 1024x512 panel at bind_tex never holds leaders. The
+// board_composite draws sample tex_count=2: the board panel
+// plus ONE companion 1024x1024 BC3 texture (guest fmt 174, 11
+// levels, view fmt 138), only 2 addresses all session
+// (12c3f3a000, then 12dee5a000; 1 switch). #305 dumps that
+// companion instead of the board panel: the draw TU registers
+// its address (experiments.h registry, cap 4 -- extent alone
+// names 49 distinct 1024x1024 BC3 textures in sampled lists),
+// this TU dumps registered addresses at bind_tex with the
+// #303 episode burst (0/+600/+1800 ms, cap 8 episodes, same
+// trigger file) plus #304 hash pools (stride hash%5==0 cap
+// 26, episode pool 4/episode + 8/session within 120 s) on a
+// companion-only throttle/hash state, so board/hub hash
+// cadence cannot starve it and vice versa. Board dump pools
+// retire (board contenthash logging continues); hub cap-4
+// control unchanged. Companion mip0 is BC3: 1 MiB raw .bc3
+// sidecar + pure-decoded PPM (4 MiB/dump). Volume replayed on
+// the #304 r1 real sample (volume-sim305.py): >=262144
+// board-composite draws proven by ring milestone gen 6;
+// 135-252 companion hash events across bind scenarios,
+// ~48-49 companion dumps, <=203 MiB session; cap worst case
+// 26+8+24 companion + 4 hub <=239 MiB. Refused unseen hashes
+// log one companion305 line each (no dedup seq). Verify-live
+// gains companion305=1, keeping hashdump304=1/episodedump303=1;
+// sidecar prefix and dump dir move to companion305, trigger
+// filename unchanged (harness v106 compatible).
 struct PanelDumpState {
 	static constexpr uint64_t kBoardCap   = 8;
 	static constexpr uint64_t kHubCap     = 4;
@@ -1079,8 +1111,8 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "hashdump304-%s-%llu-tick%llu.%s",
-	              board ? "board" : "hub",
+	std::snprintf(buf, sizeof(buf), "companion305-%s-%llu-tick%llu.%s",
+	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -1236,7 +1268,7 @@ struct EpisodeDumpState {
 inline std::string EpisodeDumpFileName(uint64_t episode, uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "hashdump304-board-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "companion305-companion-e%llu-b%llu-tick%llu.%s",
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1340,10 +1372,140 @@ struct HashDumpState {
 inline std::string HashDumpFileName(uint64_t index, uint64_t tick,
                                     const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "hashdump304-board-h%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "companion305-companion-h%llu-tick%llu.%s",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
+}
+
+// Companion dump pure core (#305, design note above). Shape is the
+// sampled board_composite companion: guest BC3, exactly 1024x1024.
+// Registration (experiments.h) decides which such address is the
+// companion; shape alone admits 49 distinct textures in the sample.
+[[nodiscard]] constexpr bool CompanionShape(bool guest_bc3, uint32_t width,
+                                            uint32_t height) {
+	return guest_bc3 && width == 1024u && height == 1024u;
+}
+
+// Dump kind from host format code (PanelTraceFormatCode): 1 = BC3
+// block host image (raw .bc3 sidecar + decoded PPM), 2 = RGBA8 host
+// image (raw .rgba + PPM, the #302 path), 0 = not dumpable. The
+// sample's view fmt 138 is BC3 sRGB block, so kind 1 is expected;
+// kind 2 covers a host-side expansion, kind 0 logs a bounded skip
+// instead of silently dumping nothing.
+[[nodiscard]] constexpr int CompanionDumpKind(bool guest_bc3, int format_code,
+                                              uint32_t width, uint32_t height) {
+	if (!CompanionShape(guest_bc3, width, height)) {
+		return 0;
+	}
+	if (format_code == 3 || format_code == 4) {
+		return 1;
+	}
+	if (format_code == 1 || format_code == 2) {
+		return 2;
+	}
+	return 0;
+}
+
+// Linear mip0 copy size: BC3 is 16 bytes per 4x4 block; RGBA8 is
+// 4 bytes per texel. 1024x1024 -> 1 MiB / 4 MiB.
+[[nodiscard]] constexpr uint64_t CompanionDumpSize(int kind, uint32_t width,
+                                                   uint32_t height) {
+	if (kind == 1) {
+		return static_cast<uint64_t>((width + 3u) / 4u) * ((height + 3u) / 4u) * 16u;
+	}
+	if (kind == 2) {
+		return static_cast<uint64_t>(width) * height * 4u;
+	}
+	return 0;
+}
+
+// BC3 (DXT5) mip0 decode to packed RGBA8, row pitch = width texels.
+// Alpha block: endpoints a0/a1 + 3-bit indices (8-value ramp when
+// a0 > a1, 6-value + 0/255 otherwise). Color block: RGB565 endpoints
+// c0/c1 + 2-bit indices, always the 4-color ramp (BC3 has no
+// 1-bit-alpha mode). Returns empty on a short buffer; the raw .bc3
+// sidecar is written regardless, so a decode failure loses only
+// the PPM/region stats, never the evidence.
+inline std::vector<uint8_t> DecodeBc3ToRgba(const uint8_t* data, uint64_t size,
+                                            uint32_t width, uint32_t height) {
+	std::vector<uint8_t> rgba;
+	if (data == nullptr || width == 0 || height == 0 ||
+	    size < CompanionDumpSize(1, width, height)) {
+		return rgba;
+	}
+	rgba.resize(static_cast<size_t>(width) * height * 4u);
+	const uint32_t blocks_x = (width + 3u) / 4u;
+	const uint32_t blocks_y = (height + 3u) / 4u;
+	for (uint32_t by = 0; by < blocks_y; by++) {
+		for (uint32_t bx = 0; bx < blocks_x; bx++) {
+			const uint8_t* block =
+			    data + (static_cast<uint64_t>(by) * blocks_x + bx) * 16u;
+			uint8_t alpha[8];
+			alpha[0] = block[0];
+			alpha[1] = block[1];
+			if (alpha[0] > alpha[1]) {
+				for (int i = 1; i <= 6; i++) {
+					alpha[1 + i] = static_cast<uint8_t>(
+					    ((7 - i) * alpha[0] + i * alpha[1]) / 7);
+				}
+			} else {
+				for (int i = 1; i <= 4; i++) {
+					alpha[1 + i] = static_cast<uint8_t>(
+					    ((5 - i) * alpha[0] + i * alpha[1]) / 5);
+				}
+				alpha[6] = 0;
+				alpha[7] = 255;
+			}
+			uint64_t alpha_bits = 0;
+			for (int i = 0; i < 6; i++) {
+				alpha_bits |= static_cast<uint64_t>(block[2 + i]) << (8 * i);
+			}
+			const uint16_t c0 = static_cast<uint16_t>(block[8] | (block[9] << 8u));
+			const uint16_t c1 = static_cast<uint16_t>(block[10] | (block[11] << 8u));
+			uint8_t        color[4][3];
+			const auto     expand = [](uint16_t c, uint8_t* rgb) {
+				const uint32_t r = (c >> 11u) & 31u;
+				const uint32_t g = (c >> 5u) & 63u;
+				const uint32_t b = c & 31u;
+				rgb[0]           = static_cast<uint8_t>((r << 3u) | (r >> 2u));
+				rgb[1]           = static_cast<uint8_t>((g << 2u) | (g >> 4u));
+				rgb[2]           = static_cast<uint8_t>((b << 3u) | (b >> 2u));
+			};
+			expand(c0, color[0]);
+			expand(c1, color[1]);
+			for (int ch = 0; ch < 3; ch++) {
+				color[2][ch] = static_cast<uint8_t>(
+				    (2 * color[0][ch] + color[1][ch]) / 3);
+				color[3][ch] = static_cast<uint8_t>(
+				    (color[0][ch] + 2 * color[1][ch]) / 3);
+			}
+			uint32_t color_bits = 0;
+			for (int i = 0; i < 4; i++) {
+				color_bits |= static_cast<uint32_t>(block[12 + i]) << (8 * i);
+			}
+			for (uint32_t y = 0; y < 4; y++) {
+				for (uint32_t x = 0; x < 4; x++) {
+					const uint32_t px = bx * 4u + x;
+					const uint32_t py = by * 4u + y;
+					if (px >= width || py >= height) {
+						continue;
+					}
+					const uint32_t texel     = y * 4u + x;
+					const uint32_t a_index   = static_cast<uint32_t>(
+					    (alpha_bits >> (3u * texel)) & 7u);
+					const uint32_t c_index   = (color_bits >> (2u * texel)) & 3u;
+					uint8_t*       dst       =
+					    rgba.data() + (static_cast<size_t>(py) * width + px) * 4u;
+					dst[0] = color[c_index][0];
+					dst[1] = color[c_index][1];
+					dst[2] = color[c_index][2];
+					dst[3] = alpha[a_index];
+				}
+			}
+		}
+	}
+	return rgba;
 }
 
 // Content-hash throttle + panel-dump state: TU-wide, not function
@@ -1353,6 +1515,12 @@ PanelContentThrottle g_panelcontent_throttle;
 PanelDumpState       g_paneldump_state;
 EpisodeDumpState     g_episodedump_state;
 HashDumpState        g_hashdump_state;
+// #305: companion-only throttle + hash state (board/hub keep the
+// pair above; episode state is shared, burst consumed only on
+// companion binds). Separate caps so neither surface starves
+// the other's hash cadence.
+PanelContentThrottle g_companion_throttle;
+HashDumpState        g_companion_hash_state;
 
 } // namespace
 
@@ -1373,7 +1541,41 @@ HashDumpState        g_hashdump_state;
 void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	auto&       image = m_slot_images[id];
 	const auto& info  = image.info;
-	if (!PanelTraceIsFamily(info) || !PanelTraceEnabled()) {
+	if (!PanelTraceEnabled()) {
+		return;
+	}
+	// #305 companion: guest-BC3 1024x1024 at bind_tex whose address
+	// the draw TU registered from a board-composite draw. Shape
+	// check first (two compares + guest format), registry scan
+	// only for shape matches, so non-companion binds stay cheap.
+	const bool companion_shape =
+	    point == PanelContentBindTex &&
+	    CompanionShape(info.guest_format == Prospero::BufferFormat::kBc3UNorm ||
+	                       info.guest_format == Prospero::BufferFormat::kBc3Srgb,
+	                   info.extent.width, info.extent.height);
+	const bool companion =
+	    companion_shape &&
+	    Common::Experiments::PanelTraceIsCompanion(info.data.address);
+	if (!companion && !PanelTraceIsFamily(info)) {
+		// Bounded skip audit: a shape match that is never registered
+		// (registry full, or board-composite co-binding changed) must
+		// not fail silently. Cap 16 lines/session; caller holds
+		// m_lock, so the statics need no extra synchronization.
+		if (companion_shape) {
+			static uint64_t skip_lines = 0;
+			if (skip_lines < 16) {
+				++skip_lines;
+				std::printf("NHL27PANELTRACE: src=cache companion305-skip "
+				            "addr=0x%llx extent=%ux%u guestfmt=%u "
+				            "registered=%llu reason=unregistered\n",
+				            static_cast<unsigned long long>(info.data.address),
+				            info.extent.width, info.extent.height,
+				            static_cast<uint32_t>(info.guest_format),
+				            static_cast<unsigned long long>(
+				                Common::Experiments::PanelTraceCompanionCount()));
+				std::fflush(stdout);
+			}
+		}
 		return;
 	}
 	const uint64_t tick = m_scheduler.CurrentTick();
@@ -1397,10 +1599,33 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	    info.extent.width != 0 && info.extent.height != 0 &&
 	    (info.pixel_format == vk::Format::eR8G8B8A8Unorm ||
 	     info.pixel_format == vk::Format::eR8G8B8A8Srgb);
+	const int companion_kind =
+	    companion ? CompanionDumpKind(true, PanelTraceFormatCode(info.pixel_format),
+	                                  info.extent.width, info.extent.height)
+	              : 0;
+	const bool companion_eligible =
+	    companion && companion_kind != 0 && info.samples == 1 &&
+	    image.backing.samples == 1 && info.resources.levels >= 1 &&
+	    info.resources.layers >= 1;
+	if (companion && !companion_eligible) {
+		static uint64_t format_skip_lines = 0;
+		if (format_skip_lines < 16) {
+			++format_skip_lines;
+			std::printf("NHL27PANELTRACE: src=cache companion305-skip "
+			            "addr=0x%llx extent=%ux%u guestfmt=%u pixfmt=%u "
+			            "samples=%u reason=format\n",
+			            static_cast<unsigned long long>(info.data.address),
+			            info.extent.width, info.extent.height,
+			            static_cast<uint32_t>(info.guest_format),
+			            static_cast<uint32_t>(info.pixel_format), info.samples);
+			std::fflush(stdout);
+		}
+		return;
+	}
 	bool episode_forced = false;
 	uint64_t hash_episode_id    = 0;
 	int64_t  hash_ms_since_episode = -1;
-	if (board && dump_eligible) {
+	if ((board && dump_eligible) || companion_eligible) {
 		// Episode trigger poll (#303), rate-limited to 100 ms: board
 		// bind_tex occurrences run to six figures per session, so the
 		// file is opened at most 10x/s and only on board binds. The
@@ -1454,7 +1679,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			}
 		}
 		std::lock_guard lock {g_panelcontent_mutex};
-		episode_forced = g_episodedump_state.BurstDue(now_ms);
+		episode_forced = companion_eligible && g_episodedump_state.BurstDue(now_ms);
 		if (g_episodedump_state.episodes_accepted > 0) {
 			hash_episode_id       = g_episodedump_state.current_episode;
 			hash_ms_since_episode = now_ms - g_episodedump_state.last_accept_ms;
@@ -1470,25 +1695,26 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	uint64_t seq = 0;
 	{
 		std::lock_guard lock {g_panelcontent_mutex};
-		const bool      offered =
-		    g_panelcontent_throttle.Offer(key, point, now_ms, occ);
+		PanelContentThrottle& throttle =
+		    companion ? g_companion_throttle : g_panelcontent_throttle;
+		const bool      offered = throttle.Offer(key, point, now_ms, occ);
 		if (!offered && !episode_forced) {
 			return;
 		}
 		// Episode binds bypass milestone/cap/wall refusal; seq still
 		// advances so enqueue/result lines stay pairable.
-		seq = offered ? g_panelcontent_throttle.seq
-		              : ++g_panelcontent_throttle.seq;
+		seq = offered ? throttle.seq : ++throttle.seq;
 	}
 	const auto skip  = [&](const char* reason) {
 		std::printf("NHL27PANELTRACE: src=cache contenthash-skip seq=%llu tick=%llu "
-		            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u reason=%s "
+		            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u "
+		            "companion=%u reason=%s "
 		            "state=%u metakind=%u tiled=%u size=%llu\n",
 		            static_cast<unsigned long long>(seq),
 		            static_cast<unsigned long long>(tick), PanelContentPointName(point),
 		            static_cast<unsigned long long>(occ),
 		            static_cast<unsigned long long>(info.data.address), info.extent.width,
-		            info.extent.height, board ? 1u : 0u, reason,
+		            info.extent.height, board ? 1u : 0u, companion ? 1u : 0u, reason,
 		            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
 		            info.IsTiled() ? 1u : 0u,
 		            static_cast<unsigned long long>(info.data.size));
@@ -1536,19 +1762,22 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	download.Commit();
 	// Hub dump decision keeps the #302 cadence control; board
 	// dump_due was decided by the episode burst consume above.
-	if (dump_eligible && !board) {
+	if (dump_eligible && !board && !companion) {
 		std::lock_guard lock {g_panelcontent_mutex};
 		dump_due = g_paneldump_state.Offer(
 		    board, now_ms,
 		    Common::Experiments::PanelTraceRingDumpGeneration(), dump_index);
 	}
-	// #304: board hash events that are not burst dumps record the
-	// linear copy speculatively; the deferred op admits or discards
-	// by content hash (HashDumpState). Hub dump_due is unaffected.
-	const bool hash_candidate = board && dump_eligible && !dump_due;
+	// #305: companion hash events that are not burst dumps record
+	// the linear copy speculatively (#304 mechanism, new surface);
+	// the deferred op admits or discards by content hash. Hub
+	// dump_due is unaffected; board dumps retired.
+	const bool hash_candidate = companion_eligible && !dump_due;
 	const bool dump_copy      = dump_due || hash_candidate;
 	const uint64_t dump_size =
-	    static_cast<uint64_t>(info.extent.width) * info.extent.height * 4u;
+	    companion ? CompanionDumpSize(companion_kind, info.extent.width,
+	                                  info.extent.height)
+	              : static_cast<uint64_t>(info.extent.width) * info.extent.height * 4u;
 	void*    dump_mapped = nullptr;
 	uint64_t dump_offset = 0;
 	std::string dump_dir;
@@ -1567,17 +1796,19 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "hashdump304";
+			                                                      : "companion305";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
-	            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u tiled=%u pitch=%u "
+	            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u companion=%u "
+	            "tiled=%u pitch=%u "
 	            "size=%llu guest_ok=%u state=%u metakind=%u levels=%u layers=%u\n",
 	            static_cast<unsigned long long>(seq),
 	            static_cast<unsigned long long>(tick), PanelContentPointName(point),
 	            static_cast<unsigned long long>(occ),
 	            static_cast<unsigned long long>(info.data.address), info.extent.width,
-	            info.extent.height, board ? 1u : 0u, info.IsTiled() ? 1u : 0u, info.pitch,
+	            info.extent.height, board ? 1u : 0u, companion ? 1u : 0u,
+	            info.IsTiled() ? 1u : 0u, info.pitch,
 	            static_cast<unsigned long long>(info.data.size), guest_ok ? 1u : 0u,
 	            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
 	            info.resources.levels, info.resources.layers);
@@ -1624,7 +1855,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	    [&download, mapped, offset, size, guest, guest_ok, seq, tick, point, occ, address,
 	     width, height, pitch, tiled, board, dump_due, dump_mapped, dump_offset,
 	     dump_size, dump_index, dump_dir, dump_episode, dump_burst, dump_token,
-	     hash_candidate, hash_episode_id, hash_ms_since_episode] {
+	     hash_candidate, hash_episode_id, hash_ms_since_episode, companion,
+	     companion_kind] {
 		    download.Invalidate(offset, size);
 		    const auto* host  = static_cast<const uint8_t*>(mapped);
 		    const auto  stats = ComputePanelContentStats(host, size, width, height, pitch,
@@ -1654,7 +1886,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		    }
 		    std::printf(
 		        "NHL27PANELTRACE: src=cache contenthash seq=%llu tick=%llu point=%s occ=%llu "
-		        "addr=0x%llx extent=%ux%u board=%u tiled=%u row_bands=%u hash=0x%llx "
+		        "addr=0x%llx extent=%ux%u board=%u companion=%u tiled=%u "
+		        "row_bands=%u hash=0x%llx "
 		        "texels=%u nonzero=%u alpha_nz=%u rgb_alpha0=%u alpha_min=%u alpha_max=%u "
 		        "uniform=%u first=0x%x bands_nz=%s bands_rgb0=%s bands_hash=%s "
 		        "guest_ok=%u guest_hash=0x%llx guest_nonzero=%u guest_rgb_alpha0=%u "
@@ -1663,7 +1896,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		        static_cast<unsigned long long>(tick), PanelContentPointName(point),
 		        static_cast<unsigned long long>(occ),
 		        static_cast<unsigned long long>(address), width, height, board ? 1u : 0u,
-		        tiled ? 1u : 0u, stats.row_bands ? 1u : 0u,
+		        companion ? 1u : 0u, tiled ? 1u : 0u, stats.row_bands ? 1u : 0u,
 		        static_cast<unsigned long long>(stats.hash), stats.texels, stats.nonzero,
 		        stats.alpha_nz, stats.rgb_nz_alpha0, stats.alpha_min, stats.alpha_max,
 		        stats.uniform ? 1u : 0u, stats.first_dword, bands_nz, bands_rgb0, bands_hash,
@@ -1676,22 +1909,22 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		    uint64_t    write_index   = dump_index;
 		    uint64_t    write_episode = dump_episode;
 		    bool        is_hash_dump = false;
-		    const char* pool         = board ? "burst" : "hub";
-		    if (board && dump_mapped != nullptr && dump_due) {
+		    const char* pool         = companion ? "burst" : "hub";
+		    if (companion && dump_mapped != nullptr && dump_due) {
 		    std::lock_guard lock {g_panelcontent_mutex};
-		    g_hashdump_state.NoteSeen(stats.hash);
+		    g_companion_hash_state.NoteSeen(stats.hash);
 		    } else if (hash_candidate && dump_mapped != nullptr) {
 		    uint64_t hash_index = 0;
 		    HashDumpState::Action action;
 		    uint64_t unseen = 0, stride_dumps = 0, episode_dumps = 0;
 		    {
 			    std::lock_guard lock {g_panelcontent_mutex};
-			    action = g_hashdump_state.OfferHash(
+			    action = g_companion_hash_state.OfferHash(
 			        stats.hash, hash_episode_id, hash_ms_since_episode,
 			        hash_index);
-			    unseen        = g_hashdump_state.unseen;
-			    stride_dumps  = g_hashdump_state.stride_dumps;
-			    episode_dumps = g_hashdump_state.episode_dumps;
+			    unseen        = g_companion_hash_state.unseen;
+			    stride_dumps  = g_companion_hash_state.stride_dumps;
+			    episode_dumps = g_companion_hash_state.episode_dumps;
 		    }
 		    if (action == HashDumpState::kStride ||
 		        action == HashDumpState::kEpisode) {
@@ -1702,7 +1935,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			    write_episode = hash_episode_id;
 		    } else if (action != HashDumpState::kSeen) {
 			    std::printf(
-			        "NHL27PANELTRACE: src=cache hashdump304 tick=%llu "
+			        "NHL27PANELTRACE: src=cache companion305 tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
 			        static_cast<unsigned long long>(tick),
@@ -1720,18 +1953,31 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		    if (write_due && dump_mapped != nullptr) {
 			    download.Invalidate(dump_offset, dump_size);
 			    const auto* linear = static_cast<const uint8_t*>(dump_mapped);
-			    const auto  lstats = ComputePanelContentStats(linear, dump_size, width,
+			    // BC3 companion: decode mip0 for stats/regions/PPM; the
+			    // raw .bc3 sidecar below is the evidence either way.
+			    std::vector<uint8_t> decoded;
+			    const uint8_t*       texels     = linear;
+			    uint64_t             texel_size = dump_size;
+			    if (companion_kind == 1) {
+				    decoded = DecodeBc3ToRgba(linear, dump_size, width, height);
+				    if (!decoded.empty()) {
+					    texels     = decoded.data();
+					    texel_size = decoded.size();
+				    }
+			    }
+			    const auto  lstats = ComputePanelContentStats(texels, texel_size, width,
 			                                                  height, width, false);
 			    const auto  regions =
-			        ComputePanelDumpRegions(linear, dump_size, width, height, width);
+			        ComputePanelDumpRegions(texels, texel_size, width, height, width);
 			    std::error_code ec;
 			    std::filesystem::create_directories(dump_dir, ec);
 			    const std::string base =
 			        dump_dir + "/" +
 			        (is_hash_dump ? HashDumpFileName(write_index, tick, "")
-			         : board ? EpisodeDumpFileName(write_episode, dump_burst, tick, "")
-			                 : PanelDumpFileName(board, dump_index, tick, ""));
-			    const std::string rgba_path = base + "rgba";
+			         : companion ? EpisodeDumpFileName(write_episode, dump_burst, tick, "")
+			                     : PanelDumpFileName(board, dump_index, tick, ""));
+			    const std::string rgba_path =
+			        base + (companion_kind == 1 ? "bc3" : "rgba");
 			    const std::string ppm_path  = base + "ppm";
 			    bool              rgba_ok   = false;
 			    if (std::FILE* f = std::fopen(rgba_path.c_str(), "wb")) {
@@ -1739,7 +1985,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 				    std::fclose(f);
 			    }
 			    bool       ppm_ok = false;
-			    const auto rgb    = PanelDumpLinearToRgb(linear, dump_size, width,
+			    const auto rgb    = PanelDumpLinearToRgb(texels, texel_size, width,
 			                                             height, width);
 			    if (!rgb.empty()) {
 				    if (std::FILE* f = std::fopen(ppm_path.c_str(), "wb")) {
@@ -1751,7 +1997,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			    std::printf(
 			        "NHL27PANELTRACE: src=cache paneldump index=%llu board=%u "
 			        "episode=%llu burst=%llu token=%llu tick=%llu "
-			        "pool=%s content_hash=0x%llx occ=%llu addr=0x%llx "
+			        "pool=%s companion=%u dump_kind=%s content_hash=0x%llx "
+			        "occ=%llu addr=0x%llx "
 			        "extent=%ux%u hash=0x%llx nonzero=%u "
 			        "alpha_nz=%u rgb_alpha0=%u slot_texels=%u slot_nonzero=%u "
 			        "slot_distinct=%u slot_rgb_alpha0=%u name_distinct=%u "
@@ -1761,7 +2008,9 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        static_cast<unsigned long long>(dump_burst),
 			        static_cast<unsigned long long>(dump_token),
 			        static_cast<unsigned long long>(tick),
-			        pool, static_cast<unsigned long long>(stats.hash),
+			        pool, companion ? 1u : 0u,
+			        companion_kind == 1 ? "bc3" : "rgba",
+			        static_cast<unsigned long long>(stats.hash),
 			        static_cast<unsigned long long>(occ),
 			        static_cast<unsigned long long>(address), width, height,
 			        static_cast<unsigned long long>(lstats.hash), lstats.nonzero,

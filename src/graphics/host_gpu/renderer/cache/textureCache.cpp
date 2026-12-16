@@ -42,6 +42,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -658,7 +659,8 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 	if (dedup.seq == 1 || dedup.seq % 10000 == 0) {
 		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
-		            "board301=1 paneldump302=1 episodedump303=1 boarddistinct=%llu "
+		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
+		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
 		            static_cast<unsigned long long>(PanelTraceDedup::kClassCap),
@@ -931,6 +933,36 @@ inline PanelContentStats ComputePanelContentStats(const uint8_t* data, uint64_t 
 // + 4 hub dumps, <=28 MiB sidecars; cap worst case 24 board + 4
 // hub, <=91 MiB. Trigger/paneldump lines carry no dedup seq;
 // forced hashes add <=24 seq/session, gate impact nil.
+//
+// #304: #303 r2 branch 6(e) -- the episode chain worked (3
+// triggers, 3 accepted, 9 burst dumps) but every board dump was
+// splash/scene pixels, never leaders content: trigger latency
+// ~4 s lets the board rotate away, or leaders content never sits
+// in this panel at bind time during the episode. #304 therefore
+// also dumps the board panel on content-hash change, independent
+// of episode timing: every board bind_tex content-hash event
+// records the linear dump copy speculatively (the hash is only
+// known in the deferred op, after the copy must be recorded),
+// and the deferred op writes the sidecars only if the content
+// hash is unseen this session and admitted. Admission is capped
+// in two pools because dedup alone does not bound volume: in
+// #303 r2 all 147 board bind_tex hash events were distinct
+// hashes, so a first-N cap would exhaust in the first third of
+// the session. Stride pool: hash % 5 == 0, cap 26 (pseudo-random
+// sampling of distinct contents, no phase aliasing against a
+// rotating panel). Episode pool: unseen hash within 120 s after
+// an accepted episode trigger, cap 4/episode and 8/session,
+// bypassing the stride so leaders-window content is not crowded
+// out. Episode burst and hub control unchanged; burst hashes
+// enter the seen set so the hash pools never re-dump them.
+// Volume replayed on the #303 r2 real sample (volume-sim304.py):
+// 34 hash dumps expected, <=119 MiB hash sidecars, ~158 MiB
+// session total with burst + hub; cap worst case 34 hash + 24
+// burst + 4 hub. Speculative copies: <=147/session at #303 r2
+// rates (throttle point cap 350 bounds the worst case), on
+// cycles that already record a 2 MiB download + barrier.
+// Refused unseen hashes log one hashdump304 line each (no dedup
+// seq, gate impact nil) so coverage is auditable from the log.
 struct PanelDumpState {
 	static constexpr uint64_t kBoardCap   = 8;
 	static constexpr uint64_t kHubCap     = 4;
@@ -1047,7 +1079,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "episodedump303-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "hashdump304-%s-%llu-tick%llu.%s",
 	              board ? "board" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1204,9 +1236,112 @@ struct EpisodeDumpState {
 inline std::string EpisodeDumpFileName(uint64_t episode, uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "episodedump303-board-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "hashdump304-board-e%llu-b%llu-tick%llu.%s",
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
+	              static_cast<unsigned long long>(tick), ext);
+	return buf;
+}
+
+// Hash-change board dump state (#304, design note above). Pure:
+// caller supplies the deferred content hash and the episode snapshot
+// taken at enqueue (episode id + ms since that episode was accepted,
+// -1 when no episode has been accepted), so the fixture drives every
+// branch without GPU or filesystem. Dedup key is the contenthash
+// stats.hash (guest-layout FNV), the same hash family the trace logs;
+// the linear dump hash is logged separately as hash= on the
+// paneldump line.
+struct HashDumpState {
+	static constexpr uint64_t kStrideMod        = 5;
+	static constexpr uint64_t kStrideCap        = 26;
+	static constexpr uint64_t kEpisodePoolCap   = 8;
+	static constexpr uint64_t kPerEpisodeCap    = 4;
+	static constexpr int64_t  kEpisodeWindowMs  = 120000;
+	static constexpr uint64_t kSeenCap          = 512;
+
+	enum Action : int {
+		kSeen           = 0,
+		kStride         = 1,
+		kEpisode        = 2,
+		kStrideRefused  = 3,
+		kCapRefused     = 4,
+		kSeenOverflow   = 5,
+	};
+
+	bool     enabled          = true;
+	std::unordered_set<uint64_t> seen;
+	uint64_t offered          = 0;
+	uint64_t unseen           = 0;
+	uint64_t seen_repeat      = 0;
+	uint64_t stride_dumps     = 0;
+	uint64_t episode_dumps    = 0;
+	uint64_t stride_refused   = 0;
+	uint64_t cap_refused      = 0;
+	uint64_t seen_overflow    = 0;
+	uint64_t hash_dumps       = 0; // session hash-dump index source
+	uint64_t pool_episode_id  = 0;
+	uint64_t pool_episode_used = 0;
+
+	// Record a hash dumped by another pool (episode burst) so the
+	// hash pools never re-dump the same content.
+	void NoteSeen(uint64_t hash) {
+		if (seen.size() < kSeenCap) {
+			seen.insert(hash);
+		}
+	}
+	// One board bind_tex content hash. index_out is the 1-based
+	// session hash-dump index when admitted, else 0. Every offered
+	// hash enters the seen set (admitted or refused) so a repeat is
+	// always kSeen, never a second admission chance.
+	Action OfferHash(uint64_t hash, uint64_t episode_id,
+	                 int64_t ms_since_episode, uint64_t& index_out) {
+		index_out = 0;
+		if (!enabled) {
+			return kSeen;
+		}
+		++offered;
+		if (seen.find(hash) != seen.end()) {
+			++seen_repeat;
+			return kSeen;
+		}
+		if (seen.size() >= kSeenCap) {
+			++seen_overflow;
+			return kSeenOverflow;
+		}
+		seen.insert(hash);
+		++unseen;
+		if (episode_id != pool_episode_id) {
+			pool_episode_id   = episode_id;
+			pool_episode_used = 0;
+		}
+		const bool in_window = episode_id != 0 && ms_since_episode >= 0 &&
+		                       ms_since_episode <= kEpisodeWindowMs;
+		if (in_window && pool_episode_used < kPerEpisodeCap &&
+		    episode_dumps < kEpisodePoolCap) {
+			++pool_episode_used;
+			++episode_dumps;
+			index_out = ++hash_dumps;
+			return kEpisode;
+		}
+		if (hash % kStrideMod == 0) {
+			if (stride_dumps < kStrideCap) {
+				++stride_dumps;
+				index_out = ++hash_dumps;
+				return kStride;
+			}
+			++cap_refused;
+			return kCapRefused;
+		}
+		++stride_refused;
+		return kStrideRefused;
+	}
+};
+
+inline std::string HashDumpFileName(uint64_t index, uint64_t tick,
+                                    const char* ext) {
+	char buf[128];
+	std::snprintf(buf, sizeof(buf), "hashdump304-board-h%llu-tick%llu.%s",
+	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
 }
@@ -1217,6 +1352,7 @@ std::mutex           g_panelcontent_mutex;
 PanelContentThrottle g_panelcontent_throttle;
 PanelDumpState       g_paneldump_state;
 EpisodeDumpState     g_episodedump_state;
+HashDumpState        g_hashdump_state;
 
 } // namespace
 
@@ -1262,6 +1398,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	    (info.pixel_format == vk::Format::eR8G8B8A8Unorm ||
 	     info.pixel_format == vk::Format::eR8G8B8A8Srgb);
 	bool episode_forced = false;
+	uint64_t hash_episode_id    = 0;
+	int64_t  hash_ms_since_episode = -1;
 	if (board && dump_eligible) {
 		// Episode trigger poll (#303), rate-limited to 100 ms: board
 		// bind_tex occurrences run to six figures per session, so the
@@ -1317,6 +1455,10 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		}
 		std::lock_guard lock {g_panelcontent_mutex};
 		episode_forced = g_episodedump_state.BurstDue(now_ms);
+		if (g_episodedump_state.episodes_accepted > 0) {
+			hash_episode_id       = g_episodedump_state.current_episode;
+			hash_ms_since_episode = now_ms - g_episodedump_state.last_accept_ms;
+		}
 	}
 	if (episode_forced &&
 	    (image.depth_id || info.data.size == 0 ||
@@ -1400,12 +1542,17 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		    board, now_ms,
 		    Common::Experiments::PanelTraceRingDumpGeneration(), dump_index);
 	}
+	// #304: board hash events that are not burst dumps record the
+	// linear copy speculatively; the deferred op admits or discards
+	// by content hash (HashDumpState). Hub dump_due is unaffected.
+	const bool hash_candidate = board && dump_eligible && !dump_due;
+	const bool dump_copy      = dump_due || hash_candidate;
 	const uint64_t dump_size =
 	    static_cast<uint64_t>(info.extent.width) * info.extent.height * 4u;
 	void*    dump_mapped = nullptr;
 	uint64_t dump_offset = 0;
 	std::string dump_dir;
-	if (dump_due) {
+	if (dump_copy) {
 		auto [dmapped, doffset] = download.Map(dump_size, 4);
 		dump_mapped = dmapped;
 		dump_offset = doffset;
@@ -1420,7 +1567,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "episodedump303";
+			                                                      : "hashdump304";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
@@ -1436,7 +1583,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	            info.resources.levels, info.resources.layers);
 	std::fflush(stdout);
 	DownloadImage(image, download, offset, info.data.size, info.resources.levels);
-	if (dump_due) {
+	if (dump_copy && dump_mapped != nullptr) {
 		// Direct linear copy of mip0/layer0 host texels (rowLength=
 		// width): the panel as sampled, no guest tiling involved.
 		const std::array dump_copies {vk::BufferImageCopy {
@@ -1457,7 +1604,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	m_scheduler.EndRendering();
 	std::array<vk::BufferMemoryBarrier, 2> barriers {barrier, barrier};
 	uint32_t                               barrier_count = 1;
-	if (dump_due) {
+	if (dump_copy && dump_mapped != nullptr) {
 		barriers[1].offset = dump_offset;
 		barriers[1].size   = dump_size;
 		barrier_count      = 2;
@@ -1476,7 +1623,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	m_scheduler.DeferHostOperation(
 	    [&download, mapped, offset, size, guest, guest_ok, seq, tick, point, occ, address,
 	     width, height, pitch, tiled, board, dump_due, dump_mapped, dump_offset,
-	     dump_size, dump_index, dump_dir, dump_episode, dump_burst, dump_token] {
+	     dump_size, dump_index, dump_dir, dump_episode, dump_burst, dump_token,
+	     hash_candidate, hash_episode_id, hash_ms_since_episode] {
 		    download.Invalidate(offset, size);
 		    const auto* host  = static_cast<const uint8_t*>(mapped);
 		    const auto  stats = ComputePanelContentStats(host, size, width, height, pitch,
@@ -1524,7 +1672,52 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		        static_cast<unsigned long long>(equal),
 		        static_cast<unsigned long long>(size));
 		    std::fflush(stdout);
-		    if (dump_due && dump_mapped != nullptr) {
+			    bool        write_due     = dump_due;
+		    uint64_t    write_index   = dump_index;
+		    uint64_t    write_episode = dump_episode;
+		    bool        is_hash_dump = false;
+		    const char* pool         = board ? "burst" : "hub";
+		    if (board && dump_mapped != nullptr && dump_due) {
+		    std::lock_guard lock {g_panelcontent_mutex};
+		    g_hashdump_state.NoteSeen(stats.hash);
+		    } else if (hash_candidate && dump_mapped != nullptr) {
+		    uint64_t hash_index = 0;
+		    HashDumpState::Action action;
+		    uint64_t unseen = 0, stride_dumps = 0, episode_dumps = 0;
+		    {
+			    std::lock_guard lock {g_panelcontent_mutex};
+			    action = g_hashdump_state.OfferHash(
+			        stats.hash, hash_episode_id, hash_ms_since_episode,
+			        hash_index);
+			    unseen        = g_hashdump_state.unseen;
+			    stride_dumps  = g_hashdump_state.stride_dumps;
+			    episode_dumps = g_hashdump_state.episode_dumps;
+		    }
+		    if (action == HashDumpState::kStride ||
+		        action == HashDumpState::kEpisode) {
+			    write_due    = true;
+			    is_hash_dump = true;
+			    pool = action == HashDumpState::kEpisode ? "episode" : "stride";
+			    write_index   = hash_index;
+			    write_episode = hash_episode_id;
+		    } else if (action != HashDumpState::kSeen) {
+			    std::printf(
+			        "NHL27PANELTRACE: src=cache hashdump304 tick=%llu "
+			        "action=%s content_hash=0x%llx unseen=%llu "
+			        "stride_dumps=%llu episode_dumps=%llu\n",
+			        static_cast<unsigned long long>(tick),
+			        action == HashDumpState::kCapRefused ? "cap_refused"
+			        : action == HashDumpState::kSeenOverflow
+			            ? "seen_overflow"
+			            : "stride_refused",
+			        static_cast<unsigned long long>(stats.hash),
+			        static_cast<unsigned long long>(unseen),
+			        static_cast<unsigned long long>(stride_dumps),
+			        static_cast<unsigned long long>(episode_dumps));
+			    std::fflush(stdout);
+		    }
+		    }
+		    if (write_due && dump_mapped != nullptr) {
 			    download.Invalidate(dump_offset, dump_size);
 			    const auto* linear = static_cast<const uint8_t*>(dump_mapped);
 			    const auto  lstats = ComputePanelContentStats(linear, dump_size, width,
@@ -1535,8 +1728,9 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			    std::filesystem::create_directories(dump_dir, ec);
 			    const std::string base =
 			        dump_dir + "/" +
-			        (board ? EpisodeDumpFileName(dump_episode, dump_burst, tick, "")
-			               : PanelDumpFileName(board, dump_index, tick, ""));
+			        (is_hash_dump ? HashDumpFileName(write_index, tick, "")
+			         : board ? EpisodeDumpFileName(write_episode, dump_burst, tick, "")
+			                 : PanelDumpFileName(board, dump_index, tick, ""));
 			    const std::string rgba_path = base + "rgba";
 			    const std::string ppm_path  = base + "ppm";
 			    bool              rgba_ok   = false;
@@ -1557,15 +1751,17 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			    std::printf(
 			        "NHL27PANELTRACE: src=cache paneldump index=%llu board=%u "
 			        "episode=%llu burst=%llu token=%llu tick=%llu "
-			        "occ=%llu addr=0x%llx extent=%ux%u hash=0x%llx nonzero=%u "
+			        "pool=%s content_hash=0x%llx occ=%llu addr=0x%llx "
+			        "extent=%ux%u hash=0x%llx nonzero=%u "
 			        "alpha_nz=%u rgb_alpha0=%u slot_texels=%u slot_nonzero=%u "
 			        "slot_distinct=%u slot_rgb_alpha0=%u name_distinct=%u "
 			        "name_nonzero=%u right_distinct=%u rgba_ok=%u ppm_ok=%u path=%s\n",
-			        static_cast<unsigned long long>(dump_index), board ? 1u : 0u,
-			        static_cast<unsigned long long>(dump_episode),
+			        static_cast<unsigned long long>(write_index), board ? 1u : 0u,
+			        static_cast<unsigned long long>(write_episode),
 			        static_cast<unsigned long long>(dump_burst),
 			        static_cast<unsigned long long>(dump_token),
 			        static_cast<unsigned long long>(tick),
+			        pool, static_cast<unsigned long long>(stats.hash),
 			        static_cast<unsigned long long>(occ),
 			        static_cast<unsigned long long>(address), width, height,
 			        static_cast<unsigned long long>(lstats.hash), lstats.nonzero,

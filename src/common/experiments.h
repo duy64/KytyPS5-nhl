@@ -168,6 +168,69 @@ extern std::atomic<uint64_t> g_mask;
 [[nodiscard]] uint64_t PanelTraceRingDumpGeneration() noexcept;
 [[nodiscard]] uint64_t PanelTraceRingDumpTick() noexcept;
 
+// Board-composite companion registry (#305): #304 r1 branch 6(f) --
+// 41 board panel dumps all splash/scene, leaders content never in
+// the 1024x512 panel at bind_tex. Every sampled board_composite
+// draw (920/920, tex_count=2) also samples ONE companion texture:
+// 1024x1024 BC3 (guest fmt 174, 11 levels, view fmt 138 = BC3 sRGB
+// block), only 2 addresses all session, 1 switch. That companion
+// is the unexamined surface. Extent alone cannot name it (49
+// distinct 1024x1024 BC3 addresses in sampled tex lists), so the
+// draw TU registers the non-board BC3 1024x1024 address co-bound
+// with the board panel in a board-composite draw, and the cache TU
+// dumps only registered addresses at bind_tex. Cap 4 distinct
+// addresses; registration is lock-free (CAS claim), races benign:
+// a lost claim re-registers on the next board-composite draw.
+inline constexpr uint64_t kPanelCompanionCap = 4;
+extern std::atomic<uint64_t> g_panel_companion_addrs[kPanelCompanionCap];
+extern std::atomic<uint64_t> g_panel_companion_refused;
+// True when addr is registered after the call; is_new_out is true
+// only for the call that claimed the slot (bounded log lines).
+inline bool PanelTraceRegisterCompanion(uint64_t addr, bool& is_new_out) noexcept {
+	is_new_out = false;
+	if (addr == 0) {
+		return false;
+	}
+	for (uint64_t i = 0; i < kPanelCompanionCap; i++) {
+		if (g_panel_companion_addrs[i].load(std::memory_order_relaxed) == addr) {
+			return true;
+		}
+	}
+	for (uint64_t i = 0; i < kPanelCompanionCap; i++) {
+		uint64_t expected = 0;
+		if (g_panel_companion_addrs[i].compare_exchange_strong(
+		        expected, addr, std::memory_order_relaxed)) {
+			is_new_out = true;
+			return true;
+		}
+		if (expected == addr) {
+			return true;
+		}
+	}
+	g_panel_companion_refused.fetch_add(1, std::memory_order_relaxed);
+	return false;
+}
+[[nodiscard]] inline bool PanelTraceIsCompanion(uint64_t addr) noexcept {
+	if (addr == 0) {
+		return false;
+	}
+	for (uint64_t i = 0; i < kPanelCompanionCap; i++) {
+		if (g_panel_companion_addrs[i].load(std::memory_order_relaxed) == addr) {
+			return true;
+		}
+	}
+	return false;
+}
+[[nodiscard]] inline uint64_t PanelTraceCompanionCount() noexcept {
+	uint64_t count = 0;
+	for (uint64_t i = 0; i < kPanelCompanionCap; i++) {
+		count += g_panel_companion_addrs[i].load(std::memory_order_relaxed) != 0
+		             ? 1u
+		             : 0u;
+	}
+	return count;
+}
+
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's
 // reads of clean bytes on GPU-written pages through the backing.
 [[nodiscard]] bool FalseShareReads() noexcept;

@@ -231,6 +231,35 @@ inline bool PanelTraceRegisterCompanion(uint64_t addr, bool& is_new_out) noexcep
 	return count;
 }
 
+// Board episode publish (#307 composite census): #306 branch 6(e) --
+// companion dumps landed but hold a halftone dot-grid, no leaders
+// rows; panel acquitted #304. Names render, so the final board image
+// is built from a surface neither dump holds. The draw TU censuses
+// draws into the board_composite render target during accepted board
+// episodes (all pixel textures, not just BC3/panel) plus an always-on
+// crest tier. Episode state lives in the cache TU (trigger poll on
+// board/companion bind_tex); on accept it publishes (episode, accept
+// steady-clock ms) here and the draw TU reads the window
+// accept..accept+10000 ms (= kBurstExpiryMs). Inline variables, not
+// extern: no experiments.cpp change, push stays 3 files. Log-only;
+// PanelTraceProbe bit 61 gates both sides, KYTY_PANELTRACE=0 kills it.
+inline std::atomic<uint64_t> g_panel_episode_id {0};
+inline std::atomic<int64_t>  g_panel_episode_accept_ms {-1};
+inline void PanelTracePublishEpisode(uint64_t episode, int64_t accept_ms) noexcept {
+	g_panel_episode_accept_ms.store(accept_ms, std::memory_order_relaxed);
+	g_panel_episode_id.store(episode, std::memory_order_relaxed);
+}
+// True inside the published episode window; episode_out always carries
+// the last published episode (0 = none yet) so crest-tier lines outside
+// a window still name the nearest episode.
+[[nodiscard]] inline bool PanelTraceEpisodeWindow(int64_t now_ms,
+                                                  uint64_t& episode_out) noexcept {
+	episode_out              = g_panel_episode_id.load(std::memory_order_relaxed);
+	const int64_t accept_ms  = g_panel_episode_accept_ms.load(std::memory_order_relaxed);
+	return episode_out != 0 && accept_ms >= 0 && now_ms >= accept_ms &&
+	       now_ms - accept_ms <= 10000;
+}
+
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's
 // reads of clean bytes on GPU-written pages through the backing.
 [[nodiscard]] bool FalseShareReads() noexcept;

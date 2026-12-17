@@ -664,7 +664,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
-		            "companion305=1 companion306=1 composite307=1 g177dump308=1 "
+		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -1308,6 +1308,22 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
 	return buf;
 }
 
+// #309 g177first309: #308 registered g177 x2 and hashed 5 unseen
+// contents, but all 5 were stride_refused (hash%5 = 2,1,2,2,2) and
+// no bind landed in a burst/episode window, so zero g177 dumps --
+// a stride lottery, not evidence about the surface. HashDumpState
+// therefore gains a deterministic "first" pool: the first
+// first_cap unseen contents dump unconditionally (action kFirst,
+// pool=first), ahead of episode/stride, so a sparse surface
+// cannot be starved by hash arithmetic. first_cap defaults to 0
+// and only g_g177_hash_state sets it (16); companion/board hash
+// state is byte-identical to #308. Burst/episode/stride pools and
+// caps are unchanged and take over once the first pool is spent;
+// a repeat is still kSeen and never spends first_cap, and content
+// dumped by the burst pool (NoteSeen) never reaches OfferHash.
+// Sidecar filename prefix stays g177dump308-... (minimal diff);
+// the arm step separates runs by KYTY_PANELDUMP_DIR=g177first309.
+//
 // Hash-change board dump state (#304, design note above). Pure:
 // caller supplies the deferred content hash and the episode snapshot
 // taken at enqueue (episode id + ms since that episode was accepted,
@@ -1331,13 +1347,16 @@ struct HashDumpState {
 		kStrideRefused  = 3,
 		kCapRefused     = 4,
 		kSeenOverflow   = 5,
+		kFirst          = 6, // #309 first pool
 	};
 
 	bool     enabled          = true;
-	std::unordered_set<uint64_t> seen;
+	uint64_t first_cap        = 0; // #309: 0 = first pool off
+	std::unordered_set<uint64_t> seen {};
 	uint64_t offered          = 0;
 	uint64_t unseen           = 0;
 	uint64_t seen_repeat      = 0;
+	uint64_t first_dumps      = 0; // #309
 	uint64_t stride_dumps     = 0;
 	uint64_t episode_dumps    = 0;
 	uint64_t stride_refused   = 0;
@@ -1375,6 +1394,11 @@ struct HashDumpState {
 		}
 		seen.insert(hash);
 		++unseen;
+		if (first_dumps < first_cap) {
+			++first_dumps;
+			index_out = ++hash_dumps;
+			return kFirst;
+		}
 		if (episode_id != pool_episode_id) {
 			pool_episode_id   = episode_id;
 			pool_episode_used = 0;
@@ -1682,9 +1706,11 @@ HashDumpState        g_companion_hash_state;
 // named caps as companion; separate state so companion/hub
 // cadence and dumps are unchanged). The g177 episode state
 // observes the same trigger polls as the companion one.
+// #309: g177 hash state alone gets first_cap=16 (deterministic
+// first pool); companion/board keep the first_cap=0 default.
 EpisodeDumpState     g_g177_episode_state;
 PanelContentThrottle g_g177_throttle;
-HashDumpState        g_g177_hash_state;
+HashDumpState        g_g177_hash_state {.first_cap = 16};
 
 } // namespace
 
@@ -2192,10 +2218,13 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			    episode_dumps = hash_state.episode_dumps;
 		    }
 		    if (action == HashDumpState::kStride ||
-		        action == HashDumpState::kEpisode) {
+		        action == HashDumpState::kEpisode ||
+		        action == HashDumpState::kFirst) {
 			    write_due    = true;
 			    is_hash_dump = true;
-			    pool = action == HashDumpState::kEpisode ? "episode" : "stride";
+			    pool = action == HashDumpState::kEpisode ? "episode"
+			           : action == HashDumpState::kFirst ? "first"
+			                                             : "stride";
 			    write_index   = hash_index;
 			    write_episode = hash_episode_id;
 		    } else if (action != HashDumpState::kSeen) {

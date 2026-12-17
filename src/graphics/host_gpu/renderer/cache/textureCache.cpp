@@ -662,7 +662,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
-		            "companion305=1 companion306=1 "
+		            "companion305=1 companion306=1 composite307=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -1669,6 +1669,10 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 				std::lock_guard lock {g_panelcontent_mutex};
 				action  = g_episodedump_state.Observe(now_ms, present, token);
 				episode = g_episodedump_state.current_episode;
+			}
+			if (action == EpisodeDumpState::kAccepted) {
+				// #307: publish the episode window for the draw TU census.
+				Common::Experiments::PanelTracePublishEpisode(episode, now_ms);
 			}
 			if (action != EpisodeDumpState::kNone) {
 				std::printf("NHL27PANELTRACE: src=cache episodedump-trigger "

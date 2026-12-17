@@ -662,7 +662,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		std::printf("NHL27PANELTRACE: src=cache verify-live seq=%llu classcap=%llu "
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
-		            "companion305=1 "
+		            "companion305=1 companion306=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -992,7 +992,7 @@ inline PanelContentStats ComputePanelContentStats(const uint8_t* data, uint64_t 
 // ~48-49 companion dumps, <=203 MiB session; cap worst case
 // 26+8+24 companion + 4 hub <=239 MiB. Refused unseen hashes
 // log one companion305 line each (no dedup seq). Verify-live
-// gains companion305=1, keeping hashdump304=1/episodedump303=1;
+// gains companion305=1 companion306=1, keeping hashdump304=1/episodedump303=1;
 // sidecar prefix and dump dir move to companion305, trigger
 // filename unchanged (harness v106 compatible).
 struct PanelDumpState {
@@ -1622,6 +1622,14 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		}
 		return;
 	}
+	// #306: companion is upload-only (never GPU-modified), so
+	// SafeToDownload() (gpu_modified && !buffer && !cpu_dirty)
+	// blocked every companion bind in #305 (state=80). Host copy
+	// is current when not cpu/buffer dirty; gpu_modified is not
+	// required for a registered companion.
+	const bool download_safe =
+	    companion ? (!image.IsCpuDirty() && !image.IsBufferModified())
+	              : image.SafeToDownload();
 	bool episode_forced = false;
 	uint64_t hash_episode_id    = 0;
 	int64_t  hash_ms_since_episode = -1;
@@ -1687,7 +1695,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	}
 	if (episode_forced &&
 	    (image.depth_id || info.data.size == 0 ||
-	     info.data.size > 8u * 1024u * 1024u || !image.SafeToDownload() ||
+	     info.data.size > 8u * 1024u * 1024u || !download_safe ||
 	     !CanDownload(image))) {
 		return;
 	}
@@ -1728,7 +1736,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		skip("size");
 		return;
 	}
-	if (!image.SafeToDownload()) {
+	if (!download_safe) {
 		skip("not_safe");
 		return;
 	}

@@ -1022,7 +1022,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			std::printf("NHL27PANELTRACE: src=draw verify-live seq=%llu classcap=%llu "
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
-		            "companion305=1 companion306=1 "
+		            "companion305=1 companion306=1 composite307=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -1121,6 +1121,330 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		    static_cast<uint32_t>(buffer.GetUserConfig().GetPrimType()),
 		    pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u, push0, push1, push2, push3,
 		    push4, push5, push6, push7, static_cast<unsigned long long>(hash));
+		std::fflush(stdout);
+	}
+}
+
+// Composite census (#307): #306 branch 6(e) -- companion is a halftone
+// dot-grid (no leaders rows), panel acquitted #304, names still render.
+// Two blind spots hid the surface that builds the final board image:
+// LogPanelTraceDraw's gather drops every binding that is not BC3 or
+// panel-family, and its wanted predicate never fires for a crest draw
+// (BC3 512x512) into the final RT. This census logs, deduped and
+// capped, (a) draws into a learned board_composite RT extent during a
+// published episode window (experiments.h, accept..accept+10000 ms)
+// that are small quads or bind a BC3/panel texture -- scene draws into
+// the same RT are counted, not lined; and (b) always, crest-texture
+// draws into a non-panel RT (small quads only outside windows).
+// Gather is ALL pixel textures. RT extents are learned from
+// board_tex + non-panel-RT draws (learn-then-census, same draw).
+// Caps: 1000 lines/episode, 3000/session, crest tier 512, one cap-hit
+// line each; volume sim on real #306 numbers worst case 3516 lines,
+// under the 5000/6-min gate (stage-composite307 REPORT). Own mutex and
+// census_seq: the dedup mutex is function-local to LogPanelTraceDraw,
+// and census must run on draws that function never sees. Log-only;
+// PanelTraceProbe gates it, KYTY_PANELTRACE=0 kills it.
+struct CompositeCensusState {
+	static constexpr uint64_t kPerEpisodeCap = 1000;
+	static constexpr uint64_t kSessionCap    = 3000;
+	static constexpr uint64_t kCrestCap      = 512;
+	static constexpr size_t   kRtExtentCap   = 8;
+
+	enum class OfferResult : int { Suppress, Emit, CapEpisode, CapSession, CapCrest };
+
+	uint64_t rt_extents[kRtExtentCap] {};
+	size_t   rt_count = 0;
+	std::unordered_map<uint64_t, uint64_t> seen; // key -> occurrences
+	uint64_t census_seq       = 0;
+	uint64_t lines            = 0;
+	uint64_t crest_lines      = 0;
+	uint64_t ep_lines         = 0;
+	uint64_t current_episode  = 0;
+	uint64_t suppressed       = 0;
+	uint64_t scene_counted    = 0;
+	bool     session_cap_logged = false;
+	bool     crest_cap_logged   = false;
+	uint64_t ep_cap_logged_for  = 0;
+
+	void LearnRtExtent(uint32_t width, uint32_t height) {
+		const uint64_t key = (uint64_t {width} << 32u) | height;
+		for (size_t i = 0; i < rt_count; i++) {
+			if (rt_extents[i] == key) {
+				return;
+			}
+		}
+		if (rt_count < kRtExtentCap) {
+			rt_extents[rt_count++] = key;
+		}
+	}
+	[[nodiscard]] bool RtKnown(uint32_t width, uint32_t height) const {
+		const uint64_t key = (uint64_t {width} << 32u) | height;
+		for (size_t i = 0; i < rt_count; i++) {
+			if (rt_extents[i] == key) {
+				return true;
+			}
+		}
+		return false;
+	}
+	OfferResult Offer(uint64_t key, bool crest_tier, uint64_t episode, uint64_t& occ_out) {
+		occ_out = 0;
+		const auto it = seen.find(key);
+		if (it != seen.end()) {
+			occ_out = ++it->second;
+			++suppressed;
+			return OfferResult::Suppress;
+		}
+		if (crest_tier) {
+			if (crest_lines >= kCrestCap) {
+				++suppressed;
+				if (!crest_cap_logged) {
+					crest_cap_logged = true;
+					return OfferResult::CapCrest;
+				}
+				return OfferResult::Suppress;
+			}
+		} else {
+			if (episode != current_episode) {
+				current_episode = episode;
+				ep_lines        = 0;
+			}
+			if (ep_lines >= kPerEpisodeCap) {
+				++suppressed;
+				if (ep_cap_logged_for != episode) {
+					ep_cap_logged_for = episode;
+					return OfferResult::CapEpisode;
+				}
+				return OfferResult::Suppress;
+			}
+			if (lines >= kSessionCap) {
+				++suppressed;
+				if (!session_cap_logged) {
+					session_cap_logged = true;
+					return OfferResult::CapSession;
+				}
+				return OfferResult::Suppress;
+			}
+		}
+		seen.emplace(key, 1);
+		occ_out = 1;
+		if (crest_tier) {
+			++crest_lines;
+		} else {
+			++lines;
+			++ep_lines;
+		}
+		++census_seq;
+		return OfferResult::Emit;
+	}
+};
+
+static void LogCompositeCensus(uint32_t index_count, uint32_t instance_count,
+                               const PreparedBindings* pixel,
+                               std::span<const RenderColorInfo> colors, uint64_t tick,
+                               uint64_t ps_hash) {
+	if (!Common::Experiments::Enabled(Common::Experiments::PanelTraceProbe)) {
+		return;
+	}
+	const int64_t now_ms =
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count();
+	uint64_t   episode   = 0;
+	const bool in_window = Common::Experiments::PanelTraceEpisodeWindow(now_ms, episode);
+	const bool small_quad = PanelTraceSmallQuad(index_count);
+	if (!in_window && !small_quad) {
+		return; // crest-tier scan gate outside windows
+	}
+	// Pre-scan bound textures (flags only, no storage): decides whether
+	// the full gather can produce a line at all.
+	bool crest_flag = false;
+	bool panel_tex  = false;
+	bool board_tex  = false;
+	bool ui_tex     = false; // BC3 or panel-family bound
+	if (pixel != nullptr) {
+		const auto scan = [&](const TextureBinding& binding) {
+			const auto& info  = binding.desc.info;
+			const int   fmt   = PanelTraceDrawFormatCode(info.pixel_format);
+			const bool  bc3   = info.guest_format == Prospero::BufferFormat::kBc3UNorm ||
+			                  info.guest_format == Prospero::BufferFormat::kBc3Srgb;
+			const bool  panel = PanelTraceFamily(fmt, info.extent.width, info.extent.height);
+			if (bc3 && info.extent.width == 512u && info.extent.height == 512u &&
+			    info.resources.levels == 1u) {
+				crest_flag = true;
+			}
+			panel_tex = panel_tex || panel;
+			board_tex = board_tex ||
+			            PanelTraceBoardClass(fmt, info.extent.width, info.extent.height);
+			ui_tex = ui_tex || bc3 || panel;
+		};
+		for (const auto& binding: pixel->images) {
+			if (binding.image_id) {
+				scan(binding);
+			}
+		}
+		for (const auto& binding: pixel->table_images) {
+			if (binding.image_id) {
+				scan(binding);
+			}
+		}
+	}
+	bool has_nonpanel_rt = false;
+	for (const auto& color: colors) {
+		const auto& rt_info = color.desc.info;
+		if (!PanelTraceFamily(PanelTraceDrawFormatCode(rt_info.pixel_format),
+		                      rt_info.extent.width, rt_info.extent.height)) {
+			has_nonpanel_rt = true;
+		}
+	}
+	const bool crest_possible = crest_flag && has_nonpanel_rt;
+	if (!crest_possible && !(in_window && (small_quad || ui_tex))) {
+		// Scene draw in a window: counted under the lock below only if
+		// it targets a learned RT. Outside a window, a board_composite
+		// draw still proceeds so its RT extents are learned long before
+		// any episode (board sample draws are 12-192 indices, inside
+		// the small-quad gate above); it lines nothing there.
+		if (!in_window && !(board_tex && has_nonpanel_rt)) {
+			return;
+		}
+	}
+	// Gather ALL pixel textures (the widening vs LogPanelTraceDraw).
+	struct CensusTex {
+		uint64_t addr;
+		uint32_t width;
+		uint32_t height;
+		uint32_t guest_fmt;
+		int64_t  slot;
+		int64_t  table;
+	};
+	std::array<CensusTex, 32> tex_entries {};
+	size_t                    tex_count = 0;
+	size_t                    tex_more  = 0;
+	if (pixel != nullptr && (crest_possible || (small_quad || ui_tex))) {
+		const auto consider = [&](const TextureBinding& binding, int64_t slot, int64_t table) {
+			const auto& info = binding.desc.info;
+			if (tex_count < tex_entries.size()) {
+				tex_entries[tex_count++] = {info.data.address, info.extent.width,
+				                            info.extent.height,
+				                            static_cast<uint32_t>(info.guest_format), slot,
+				                            table};
+			} else {
+				++tex_more;
+			}
+		};
+		for (size_t i = 0; i < pixel->images.size(); i++) {
+			if (pixel->images[i].image_id) {
+				consider(pixel->images[i], static_cast<int64_t>(i), -1);
+			}
+		}
+		for (size_t k = 0; k < pixel->table_images.size(); k++) {
+			if (pixel->table_images[k].image_id) {
+				consider(pixel->table_images[k], -1,
+				         k < pixel->table_roots.size()
+				             ? static_cast<int64_t>(pixel->table_roots[k])
+				             : -1);
+			}
+		}
+	}
+
+	static std::mutex           census_mutex;
+	static CompositeCensusState census;
+	std::lock_guard             lock {census_mutex};
+	// Learn-then-census: a board_composite draw teaches its RT extents
+	// before its own census evaluation.
+	if (board_tex && has_nonpanel_rt) {
+		for (const auto& color: colors) {
+			const auto& rt_info = color.desc.info;
+			if (!PanelTraceFamily(PanelTraceDrawFormatCode(rt_info.pixel_format),
+			                      rt_info.extent.width, rt_info.extent.height)) {
+				census.LearnRtExtent(rt_info.extent.width, rt_info.extent.height);
+			}
+		}
+	}
+	for (const auto& color: colors) {
+		const auto& rt_info  = color.desc.info;
+		const bool  rt_panel = PanelTraceFamily(
+            PanelTraceDrawFormatCode(rt_info.pixel_format), rt_info.extent.width,
+            rt_info.extent.height);
+		const bool crest_tier = crest_flag && !rt_panel;
+		if (!crest_tier) {
+			if (!in_window || !census.RtKnown(rt_info.extent.width, rt_info.extent.height)) {
+				continue;
+			}
+			if (!small_quad && !ui_tex) {
+				++census.scene_counted; // scene churn: counted, not lined
+				continue;
+			}
+		}
+		uint64_t key = PanelTraceHash(0xcbf29ce484222325ull, ps_hash);
+		key          = PanelTraceHash(key, crest_tier ? 1u : 0u);
+		key          = PanelTraceHash(key, rt_info.extent.width);
+		key          = PanelTraceHash(key, rt_info.extent.height);
+		for (size_t i = 0; i < tex_count; i++) {
+			key = PanelTraceHash(key, tex_entries[i].addr);
+			key = PanelTraceHash(key, tex_entries[i].width);
+			key = PanelTraceHash(key, tex_entries[i].height);
+		}
+		key = PanelTraceHash(key, tex_count + tex_more);
+		uint64_t    occ    = 0;
+		const auto  result = census.Offer(key, crest_tier, episode, occ);
+		if (result == CompositeCensusState::OfferResult::Suppress) {
+			continue;
+		}
+		if (result != CompositeCensusState::OfferResult::Emit) {
+			std::printf("NHL27PANELTRACE: src=draw event=composite307_cap tier=%s "
+			            "episode=%llu tick=%llu lines=%llu crest_lines=%llu "
+			            "ep_lines=%llu scene_counted=%llu suppressed=%llu\n",
+			            result == CompositeCensusState::OfferResult::CapCrest
+			                ? "crest"
+			                : (result == CompositeCensusState::OfferResult::CapEpisode
+			                       ? "episode"
+			                       : "session"),
+			            static_cast<unsigned long long>(episode),
+			            static_cast<unsigned long long>(tick),
+			            static_cast<unsigned long long>(census.lines),
+			            static_cast<unsigned long long>(census.crest_lines),
+			            static_cast<unsigned long long>(census.ep_lines),
+			            static_cast<unsigned long long>(census.scene_counted),
+			            static_cast<unsigned long long>(census.suppressed));
+			std::fflush(stdout);
+			continue;
+		}
+		char   tex_list[2048] = {};
+		size_t tex_off        = 0;
+		const size_t shown    = tex_count < 12 ? tex_count : 12;
+		for (size_t i = 0; i < shown; i++) {
+			const auto& entry   = tex_entries[i];
+			const int   written = std::snprintf(
+			    tex_list + tex_off, sizeof(tex_list) - tex_off,
+			    "%s%llx:%ux%u:g%u:s%lld:t%lld", i == 0 ? "" : ",",
+			    static_cast<unsigned long long>(entry.addr), entry.width, entry.height,
+			    entry.guest_fmt, static_cast<long long>(entry.slot),
+			    static_cast<long long>(entry.table));
+			if (written < 0 || static_cast<size_t>(written) >= sizeof(tex_list) - tex_off) {
+				tex_off = sizeof(tex_list) - 1;
+				break;
+			}
+			tex_off += static_cast<size_t>(written);
+		}
+		std::printf(
+		    "NHL27PANELTRACE: src=draw event=composite307_census census_seq=%llu "
+		    "episode=%llu tier=%s tick=%llu pshash=0x%016llx rt=0x%llx rtextent=%ux%u "
+		    "rtfmt=%s rtslot=%u draw=%u,%u crest=%u panel_tex=%u board_tex=%u "
+		    "tex_count=%llu tex_more=%llu tex=[%s] occ=%llu suppressed=%llu "
+		    "scene_counted=%llu\n",
+		    static_cast<unsigned long long>(census.census_seq),
+		    static_cast<unsigned long long>(episode), crest_tier ? "crest" : "window",
+		    static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(ps_hash),
+		    static_cast<unsigned long long>(rt_info.data.address), rt_info.extent.width,
+		    rt_info.extent.height, vk::to_string(rt_info.pixel_format).c_str(),
+		    color.target_slot, index_count, instance_count, crest_flag ? 1u : 0u,
+		    panel_tex ? 1u : 0u, board_tex ? 1u : 0u,
+		    static_cast<unsigned long long>(tex_count + tex_more),
+		    static_cast<unsigned long long>(tex_more + (tex_count - shown)), tex_list,
+		    static_cast<unsigned long long>(occ),
+		    static_cast<unsigned long long>(census.suppressed),
+		    static_cast<unsigned long long>(census.scene_counted));
 		std::fflush(stdout);
 	}
 }
@@ -2789,6 +3113,17 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		                      ? state.ps_input_info.stage.program->shader_hash
 		                      : 0);
 	}
+	// #307 census runs beside, not inside, the wanted predicate: a crest
+	// draw into the final RT binds no panel-family texture, so the
+	// predicate above never fires for it. LogCompositeCensus gates
+	// itself (probe bit, episode window, small-quad crest scan).
+	LogCompositeCensus(draw.index_count, draw.instance_count,
+	                   bindings.pixel ? &*bindings.pixel : nullptr,
+	                   std::span {state.colors, state.color_count},
+	                   m_context.GetCommandScheduler().CurrentTick(),
+	                   state.ps_active && state.ps_input_info.stage
+	                       ? state.ps_input_info.stage.program->shader_hash
+	                       : 0);
 	resolve_section.Stop();
 	BufferCache::PerfTimerScope vertex_section(BufferCache::PerfTimer::DrawVertex);
 	PreparedVertexBuffers vertex_bindings;

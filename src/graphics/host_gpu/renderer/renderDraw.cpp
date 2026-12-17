@@ -699,6 +699,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		bool     panel;
 		bool     board;
 		bool     companion;
+		bool     g177;
 		uint32_t base_level;
 		uint32_t level_count;
 		uint32_t base_layer;
@@ -706,6 +707,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		uint32_t view_fmt;
 		uint32_t desc_type;
 		uint32_t layout;
+		uint32_t pix_fmt;
 	};
 	std::array<TexEntry, 24> tex_entries {};
 	size_t                   tex_count  = 0;
@@ -729,7 +731,14 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			// additionally requires board co-binding).
 			const bool  companion = bc3 && info.extent.width == 1024u &&
 			                        info.extent.height == 1024u;
-			if (!bc3 && !panel) {
+			// #308 g177 candidate: guest BC5 (fmt 177) exactly
+			// 1024x1024 at slot 0 (census board_composite s0);
+			// registration below additionally requires board
+			// co-binding, a non-panel RT and the census pshash.
+			const bool  g177 = Common::Experiments::PanelTraceG177Candidate(
+			    static_cast<uint32_t>(info.guest_format), info.extent.width,
+			    info.extent.height, slot);
+			if (!bc3 && !panel && !g177) {
 				return;
 			}
 			if (bc3 && info.extent.width == 512u && info.extent.height == 512u &&
@@ -755,6 +764,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			tex_hash  = PanelTraceHash(tex_hash, binding.image_id.generation);
 			tex_hash  = PanelTraceHash(tex_hash, panel ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, board ? 1u : 0u);
+			tex_hash  = PanelTraceHash(tex_hash, g177 ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.base_level);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.level_count);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.base_layer);
@@ -778,6 +788,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 				    panel,
 				    board,
 				    companion,
+				    g177,
 				    view_info.base_level,
 				    view_info.level_count,
 				    view_info.base_layer,
@@ -785,6 +796,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 				    static_cast<uint32_t>(view_info.format),
 				    static_cast<uint32_t>(binding.desc.type),
 				    static_cast<uint32_t>(binding.layout),
+				    static_cast<uint32_t>(info.pixel_format),
 				};
 			} else {
 				++tex_more;
@@ -898,10 +910,13 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			bool is_new     = false;
 			const bool registered =
 			    Common::Experiments::PanelTraceRegisterCompanion(entry.addr, is_new);
-			if (registered) {
-				last_companion_addr = entry.addr;
-			}
-			if (is_new || !registered) {
+			// #308 gate hardening: cache refused addresses too, so a
+			// full registry logs once per address change, never per
+			// board_composite draw (millions of occurrences).
+			last_companion_addr = entry.addr;
+			static uint64_t companion_register_lines = 0;
+			if ((is_new || !registered) && companion_register_lines < 16) {
+				++companion_register_lines;
 				std::printf("NHL27PANELTRACE: src=draw companion305-register "
 				            "tick=%llu addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -912,6 +927,45 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 				                Common::Experiments::PanelTraceCompanionCount()),
 				            static_cast<unsigned long long>(
 				                Common::Experiments::g_panel_companion_refused.load(
+				                    std::memory_order_relaxed)),
+				            registered ? "registered" : "cap_refused");
+				std::fflush(stdout);
+			}
+		}
+	}
+	// #308: register the g177 (BC5 1024x1024, slot 0) co-bound with
+	// the board panel on the census board_composite pshash, so the
+	// cache TU can dump/hash it at bind_tex. Same last-address cache
+	// and bounded lines as the companion registration above.
+	if (Common::Experiments::PanelTraceG177RegisterWanted(board_tex,
+	                                                      has_nonpanel_rt,
+	                                                      ps_hash)) {
+		static uint64_t last_g177_addr = 0;
+		for (size_t i = 0; i < tex_count; i++) {
+			const auto& entry = tex_entries[i];
+			if (!entry.g177 || entry.board || entry.addr == last_g177_addr) {
+				continue;
+			}
+			bool       is_new     = false;
+			const bool registered =
+			    Common::Experiments::PanelTraceRegisterG177(entry.addr, is_new);
+			last_g177_addr = entry.addr;
+			static uint64_t g177_register_lines = 0;
+			if ((is_new || !registered) && g177_register_lines < 16) {
+				++g177_register_lines;
+				std::printf("NHL27PANELTRACE: src=draw g177dump308-register "
+				            "tick=%llu addr=0x%llx extent=%ux%u guestfmt=%u "
+				            "pixfmt=%u slot=%lld pshash=0x%016llx "
+				            "registered=%llu refused=%llu action=%s\n",
+				            static_cast<unsigned long long>(tick),
+				            static_cast<unsigned long long>(entry.addr), entry.width,
+				            entry.height, entry.guest_fmt, entry.pix_fmt,
+				            static_cast<long long>(entry.slot),
+				            static_cast<unsigned long long>(ps_hash),
+				            static_cast<unsigned long long>(
+				                Common::Experiments::PanelTraceG177Count()),
+				            static_cast<unsigned long long>(
+				                Common::Experiments::g_panel_g177_refused.load(
 				                    std::memory_order_relaxed)),
 				            registered ? "registered" : "cap_refused");
 				std::fflush(stdout);
@@ -1022,7 +1076,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			std::printf("NHL27PANELTRACE: src=draw verify-live seq=%llu classcap=%llu "
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
-		            "companion305=1 companion306=1 composite307=1 "
+		            "companion305=1 companion306=1 composite307=1 g177dump308=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),

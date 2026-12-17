@@ -231,6 +231,80 @@ inline bool PanelTraceRegisterCompanion(uint64_t addr, bool& is_new_out) noexcep
 	return count;
 }
 
+// Board-composite g177 registry (#308 g177dump308): #307 branch 2 -- the
+// board_composite draw (pshash 0xf6d59530ca065410, tex_count=10)
+// samples a NEW 1024x1024 texture at slot 0, guest fmt 177 =
+// Prospero::BufferFormat::kBc5UNorm (gpu_defs.h; host
+// vk::Format::eBc5UnormBlock, vulkanCommon.cpp), besides the
+// acquitted companion g174 s5 and panel g56 s6. Census: 2
+// board_tex lines (ep1 0x12d1d0a000, ep3 0x12e390a000), same
+// pshash both games; shape alone names 2057 census appearances /
+// hundreds of addresses, so registration requires extent + guest
+// fmt + slot 0 co-bound on a board_tex + non-panel-RT draw with
+// that pshash -- never address or shape alone. Census stays live,
+// so pshash/slot drift is diagnosable, not silent. Inline
+// variables (the #307 episode-publish pattern), not extern: no
+// experiments.cpp change, push stays 3 files. Cap 4, lock-free CAS
+// claim like the companion registry; companion registry unchanged.
+inline constexpr uint64_t kPanelG177Cap         = 4;
+inline constexpr uint64_t kPanelG177BoardPshash = 0xf6d59530ca065410ull;
+[[nodiscard]] constexpr bool PanelTraceG177Candidate(uint32_t guest_fmt,
+                                                     uint32_t width,
+                                                     uint32_t height,
+                                                     int64_t  slot) noexcept {
+	return guest_fmt == 177u && width == 1024u && height == 1024u && slot == 0;
+}
+[[nodiscard]] constexpr bool PanelTraceG177RegisterWanted(
+    bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
+	return board_tex && has_nonpanel_rt && ps_hash == kPanelG177BoardPshash;
+}
+inline std::atomic<uint64_t> g_panel_g177_addrs[kPanelG177Cap] {};
+inline std::atomic<uint64_t> g_panel_g177_refused {0};
+inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
+	is_new_out = false;
+	if (addr == 0) {
+		return false;
+	}
+	for (uint64_t i = 0; i < kPanelG177Cap; i++) {
+		if (g_panel_g177_addrs[i].load(std::memory_order_relaxed) == addr) {
+			return true;
+		}
+	}
+	for (uint64_t i = 0; i < kPanelG177Cap; i++) {
+		uint64_t expected = 0;
+		if (g_panel_g177_addrs[i].compare_exchange_strong(
+		        expected, addr, std::memory_order_relaxed)) {
+			is_new_out = true;
+			return true;
+		}
+		if (expected == addr) {
+			return true;
+		}
+	}
+	g_panel_g177_refused.fetch_add(1, std::memory_order_relaxed);
+	return false;
+}
+[[nodiscard]] inline bool PanelTraceIsG177(uint64_t addr) noexcept {
+	if (addr == 0) {
+		return false;
+	}
+	for (uint64_t i = 0; i < kPanelG177Cap; i++) {
+		if (g_panel_g177_addrs[i].load(std::memory_order_relaxed) == addr) {
+			return true;
+		}
+	}
+	return false;
+}
+[[nodiscard]] inline uint64_t PanelTraceG177Count() noexcept {
+	uint64_t count = 0;
+	for (uint64_t i = 0; i < kPanelG177Cap; i++) {
+		count += g_panel_g177_addrs[i].load(std::memory_order_relaxed) != 0
+		             ? 1u
+		             : 0u;
+	}
+	return count;
+}
+
 // Board episode publish (#307 composite census): #306 branch 6(e) --
 // companion dumps landed but hold a halftone dot-grid, no leaders
 // rows; panel acquitted #304. Names render, so the final board image

@@ -305,6 +305,111 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
+// Board-composite g71/g62 registries (#310 g71g62dump310): #309
+// branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
+// identical R=G=128), so panel (#304), companion (#306) and g177
+// are acquitted; boards 119 defective / 0 clean. The remaining
+// textures sampled by the board_composite draw (pshash
+// 0xf6d59530ca065410, tex_count=10) are g62 64x4 guest fmt 62
+// (k32_32UInt, gpu_defs.h; host eR32G32Uint) at slot 1 and two
+// g71 128x128 guest fmt 71 (k16_16_16_16Float; host
+// eR16G16B16A16Sfloat) at slots 2 and 9 (census #307, addresses
+// stable across #307/#308: g62 0x1186a60000, g71 0x11b4000000 +
+// 0x1186d80000). Registration requires extent + guest fmt + slot
+// co-bound on a board_tex + non-panel-RT draw with that pshash --
+// never address or shape alone (128x128 RGBA16F shape alone is
+// common in scene binds). Inline registries cap 4 each, lock-free
+// CAS claim like the companion/g177 registries; census stays
+// live so pshash/slot drift is diagnosable, not silent.
+inline constexpr uint64_t kPanelG71G62BoardPshash = 0xf6d59530ca065410ull;
+[[nodiscard]] constexpr bool PanelTraceG71Candidate(uint32_t guest_fmt,
+                                                    uint32_t width,
+                                                    uint32_t height,
+                                                    int64_t  slot) noexcept {
+	return guest_fmt == 71u && width == 128u && height == 128u &&
+	       (slot == 2 || slot == 9);
+}
+[[nodiscard]] constexpr bool PanelTraceG62Candidate(uint32_t guest_fmt,
+                                                    uint32_t width,
+                                                    uint32_t height,
+                                                    int64_t  slot) noexcept {
+	return guest_fmt == 62u && width == 64u && height == 4u && slot == 1;
+}
+[[nodiscard]] constexpr bool PanelTraceG71G62RegisterWanted(
+    bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
+	return board_tex && has_nonpanel_rt && ps_hash == kPanelG71G62BoardPshash;
+}
+struct PanelTraceAddrRegistry {
+	static constexpr uint64_t kCap = 4;
+	std::atomic<uint64_t>     addrs[kCap] {};
+	std::atomic<uint64_t>     refused {0};
+	bool Register(uint64_t addr, bool& is_new_out) noexcept {
+		is_new_out = false;
+		if (addr == 0) {
+			return false;
+		}
+		for (uint64_t i = 0; i < kCap; i++) {
+			if (addrs[i].load(std::memory_order_relaxed) == addr) {
+				return true;
+			}
+		}
+		for (uint64_t i = 0; i < kCap; i++) {
+			uint64_t expected = 0;
+			if (addrs[i].compare_exchange_strong(expected, addr,
+			                                     std::memory_order_relaxed)) {
+				is_new_out = true;
+				return true;
+			}
+			if (expected == addr) {
+				return true;
+			}
+		}
+		refused.fetch_add(1, std::memory_order_relaxed);
+		return false;
+	}
+	[[nodiscard]] bool Contains(uint64_t addr) const noexcept {
+		if (addr == 0) {
+			return false;
+		}
+		for (uint64_t i = 0; i < kCap; i++) {
+			if (addrs[i].load(std::memory_order_relaxed) == addr) {
+				return true;
+			}
+		}
+		return false;
+	}
+	[[nodiscard]] uint64_t Count() const noexcept {
+		uint64_t count = 0;
+		for (uint64_t i = 0; i < kCap; i++) {
+			count += addrs[i].load(std::memory_order_relaxed) != 0 ? 1u : 0u;
+		}
+		return count;
+	}
+	[[nodiscard]] uint64_t Refused() const noexcept {
+		return refused.load(std::memory_order_relaxed);
+	}
+};
+inline PanelTraceAddrRegistry g_panel_g71_registry;
+inline PanelTraceAddrRegistry g_panel_g62_registry;
+inline bool PanelTraceRegisterG71(uint64_t addr, bool& is_new_out) noexcept {
+	return g_panel_g71_registry.Register(addr, is_new_out);
+}
+[[nodiscard]] inline bool PanelTraceIsG71(uint64_t addr) noexcept {
+	return g_panel_g71_registry.Contains(addr);
+}
+[[nodiscard]] inline uint64_t PanelTraceG71Count() noexcept {
+	return g_panel_g71_registry.Count();
+}
+inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
+	return g_panel_g62_registry.Register(addr, is_new_out);
+}
+[[nodiscard]] inline bool PanelTraceIsG62(uint64_t addr) noexcept {
+	return g_panel_g62_registry.Contains(addr);
+}
+[[nodiscard]] inline uint64_t PanelTraceG62Count() noexcept {
+	return g_panel_g62_registry.Count();
+}
+
 // Board episode publish (#307 composite census): #306 branch 6(e) --
 // companion dumps landed but hold a halftone dot-grid, no leaders
 // rows; panel acquitted #304. Names render, so the final board image

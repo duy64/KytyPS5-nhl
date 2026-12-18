@@ -700,6 +700,8 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		bool     board;
 		bool     companion;
 		bool     g177;
+		bool     g71;
+		bool     g62;
 		uint32_t base_level;
 		uint32_t level_count;
 		uint32_t base_layer;
@@ -738,7 +740,17 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			const bool  g177 = Common::Experiments::PanelTraceG177Candidate(
 			    static_cast<uint32_t>(info.guest_format), info.extent.width,
 			    info.extent.height, slot);
-			if (!bc3 && !panel && !g177) {
+			// #310 g71/g62 candidates: guest fmt 71 128x128 slots 2+9,
+			// guest fmt 62 64x4 slot 1 (census board_composite);
+			// registration below additionally requires board
+			// co-binding, a non-panel RT and the census pshash.
+			const bool  g71 = Common::Experiments::PanelTraceG71Candidate(
+			    static_cast<uint32_t>(info.guest_format), info.extent.width,
+			    info.extent.height, slot);
+			const bool  g62 = Common::Experiments::PanelTraceG62Candidate(
+			    static_cast<uint32_t>(info.guest_format), info.extent.width,
+			    info.extent.height, slot);
+			if (!bc3 && !panel && !g177 && !g71 && !g62) {
 				return;
 			}
 			if (bc3 && info.extent.width == 512u && info.extent.height == 512u &&
@@ -765,6 +777,8 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			tex_hash  = PanelTraceHash(tex_hash, panel ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, board ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, g177 ? 1u : 0u);
+			tex_hash  = PanelTraceHash(tex_hash, g71 ? 1u : 0u);
+			tex_hash  = PanelTraceHash(tex_hash, g62 ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.base_level);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.level_count);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.base_layer);
@@ -789,6 +803,8 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 				    board,
 				    companion,
 				    g177,
+				    g71,
+				    g62,
 				    view_info.base_level,
 				    view_info.level_count,
 				    view_info.base_layer,
@@ -972,6 +988,64 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 		}
 	}
+	// #310: register g71 (128x128 fmt71, slots 2+9) and g62 (64x4
+	// fmt62, slot 1) co-bound with the board panel on the census
+	// board_composite pshash, so the cache TU can dump/hash them at
+	// bind_tex. g71 has TWO addresses in the same draw, so its
+	// last-address cache holds both (a single-entry cache would
+	// re-register on every board_composite draw); bounded lines.
+	if (Common::Experiments::PanelTraceG71G62RegisterWanted(board_tex,
+	                                                        has_nonpanel_rt,
+	                                                        ps_hash)) {
+		static uint64_t last_g71_addrs[2] = {0, 0};
+		static uint64_t last_g62_addr     = 0;
+		static uint64_t g71g62_register_lines = 0;
+		for (size_t i = 0; i < tex_count; i++) {
+			const auto& entry = tex_entries[i];
+			if (entry.board || (!entry.g71 && !entry.g62)) {
+				continue;
+			}
+			if (entry.g71 && (entry.addr == last_g71_addrs[0] ||
+			                  entry.addr == last_g71_addrs[1])) {
+				continue;
+			}
+			if (entry.g62 && entry.addr == last_g62_addr) {
+				continue;
+			}
+			bool       is_new     = false;
+			const bool registered = entry.g71
+			    ? Common::Experiments::PanelTraceRegisterG71(entry.addr, is_new)
+			    : Common::Experiments::PanelTraceRegisterG62(entry.addr, is_new);
+			if (entry.g71) {
+				last_g71_addrs[1] = last_g71_addrs[0];
+				last_g71_addrs[0] = entry.addr;
+			} else {
+				last_g62_addr = entry.addr;
+			}
+			if ((is_new || !registered) && g71g62_register_lines < 16) {
+				++g71g62_register_lines;
+				std::printf("NHL27PANELTRACE: src=draw g71g62dump310-register "
+				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
+				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
+				            "registered=%llu refused=%llu action=%s\n",
+				            static_cast<unsigned long long>(tick),
+				            entry.g71 ? "g71" : "g62",
+				            static_cast<unsigned long long>(entry.addr), entry.width,
+				            entry.height, entry.guest_fmt, entry.pix_fmt,
+				            static_cast<long long>(entry.slot),
+				            static_cast<unsigned long long>(ps_hash),
+				            static_cast<unsigned long long>(
+				                entry.g71 ? Common::Experiments::PanelTraceG71Count()
+				                          : Common::Experiments::PanelTraceG62Count()),
+				            static_cast<unsigned long long>(
+				                entry.g71
+				                    ? Common::Experiments::g_panel_g71_registry.Refused()
+				                    : Common::Experiments::g_panel_g62_registry.Refused()),
+				            registered ? "registered" : "cap_refused");
+				std::fflush(stdout);
+			}
+		}
+	}
 	// Synchronized dump trigger (#301): count board_tex composite
 	// occurrences (board panel bound, sampled into a non-panel target,
 	// once per draw); at a milestone, request the shared generation and
@@ -1077,6 +1151,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
+		            "g71g62dump310=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),

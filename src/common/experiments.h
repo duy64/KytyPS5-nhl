@@ -305,7 +305,8 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#310 g71g62dump310): #309
+// Board-composite g71/g62 registries (#311 g71g62fix311;
+// registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
 // are acquitted; boards 119 defective / 0 clean. The remaining

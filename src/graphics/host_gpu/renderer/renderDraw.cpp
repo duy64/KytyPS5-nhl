@@ -1024,7 +1024,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw g71g62dump310-register "
+				std::printf("NHL27PANELTRACE: src=draw g71g62fix311-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1151,7 +1151,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "g71g62dump310=1 "
+		            "g71g62fix311=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),

@@ -667,7 +667,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "g71g62dump310=1 "
+		            "g71g62fix311=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -715,14 +715,23 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 // recorded (composed+sampled content). bind_rt = FindRenderTarget after
 // refresh/commit (post-clear baseline before recompose).
 enum PanelContentPoint : int {
-	PanelContentBindTex  = 0,
-	PanelContentPreClear = 1,
-	PanelContentBindRt   = 2,
+	PanelContentBindTex     = 0,
+	PanelContentPreClear    = 1,
+	PanelContentBindRt      = 2,
+	// #311: storage bind in FindTexture (g71/g62 shapes only; the
+	// #310 g62 chain break was a texture-only hook). The download
+	// copy is recorded before the writing draw, so it witnesses
+	// pre-write content for that draw; the next bind sees the
+	// prior write. per_point/last_ms below are sized by
+	// PanelContentPointCount, so the new point gets its own
+	// 350 point cap and 500 ms gap; total/per-key caps unchanged.
+	PanelContentBindStorage = 3,
 	PanelContentPointCount,
 };
 
 inline const char* PanelContentPointName(int point) {
-	static const char* names[PanelContentPointCount] = {"bind_tex", "pre_clear", "bind_rt"};
+	static const char* names[PanelContentPointCount] = {"bind_tex", "pre_clear", "bind_rt",
+	                                                    "bind_storage"};
 	return point >= 0 && point < PanelContentPointCount ? names[point] : "?";
 }
 
@@ -751,7 +760,8 @@ struct PanelContentThrottle {
 	uint64_t                               total      = 0;
 	uint64_t                               suppressed = 0;
 	uint64_t                               seq        = 0;
-	int64_t                                last_ms[PanelContentPointCount] = {-kMinGapMs, -kMinGapMs, -kMinGapMs};
+	int64_t                                last_ms[PanelContentPointCount] = {
+	    -kMinGapMs, -kMinGapMs, -kMinGapMs, -kMinGapMs};
 	bool                                   enabled    = true;
 
 	// True = hash this occurrence. occ_out = occurrence count for the key.
@@ -1145,7 +1155,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g71g62dump310-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "g71g62fix311-%s-%llu-tick%llu.%s",
 	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1303,7 +1313,7 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
                                        uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g71g62dump310-%s-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "g71g62fix311-%s-e%llu-b%llu-tick%llu.%s",
 	              surface,
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
@@ -1432,7 +1442,7 @@ struct HashDumpState {
 inline std::string HashDumpFileName(const char* surface, uint64_t index,
                                     uint64_t tick, const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g71g62dump310-%s-h%llu-tick%llu.%s", surface,
+	std::snprintf(buf, sizeof(buf), "g71g62fix311-%s-h%llu-tick%llu.%s", surface,
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -1561,6 +1571,44 @@ inline std::string HashDumpFileName(const char* surface, uint64_t index,
 	           ? static_cast<uint64_t>(width) * height * 8u
 	           : 0;
 }
+
+// #311 instrument fix (pure core; #310 verdict in REPORT.md).
+// g71/g62 shapes are witnessed at bind_tex AND bind_storage
+// (g62 never texture-bound in #310; g71 s2 state=216 carries
+// the storage bit and texture-bound once vs s9's 163).
+// Companion/g177/board shapes stay bind_tex-only at their call
+// sites; this predicate gates only the g71/g62 shapes.
+[[nodiscard]] constexpr bool G71G62PointAccepted(int point) {
+	return point == PanelContentBindTex || point == PanelContentBindStorage;
+}
+// Mip0-capped effective size for eligible g71/g62: the size
+// gate, guest snapshot, download, barrier, stats and deferred
+// op all run on the linear mip0 bytes (g71 128 KiB, g62 2 KiB),
+// never the backing (g71 s2 backing is 16 MiB vs mip0 128 KiB;
+// #310 skipped it reason=size). Non-g71/g62 kinds (kind 0 =
+// ineligible or another surface) keep the backing size, so
+// normal sizes are unchanged.
+[[nodiscard]] constexpr uint64_t G71G62EffectiveSize(int kind, uint32_t width,
+                                                     uint32_t height,
+                                                     uint64_t backing_size) {
+	return kind == 4 || kind == 5 ? G71G62DumpSize(kind, width, height)
+	                               : backing_size;
+}
+// Bounded audit-line cap, one instance per surface per audit
+// class (#311: the shared cap 16 was wholly consumed by
+// pre-register g71 s9 lines in #310, leaving g62/s2 with no
+// audit visibility). Caller holds m_lock; no synchronization.
+struct PanelAuditCap {
+	static constexpr uint64_t kCap = 16;
+	uint64_t                  lines = 0;
+	bool Offer() {
+		if (lines >= kCap) {
+			return false;
+		}
+		++lines;
+		return true;
+	}
+};
 
 // Half-float -> float (IEEE 754 binary16, incl. subnormal/inf/nan).
 [[nodiscard]] constexpr float PanelHalfToFloat(uint16_t h) {
@@ -1877,21 +1925,53 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	              info.extent.width, info.extent.height);
 	const bool g177 =
 	    g177_shape && Common::Experiments::PanelTraceIsG177(info.data.address);
-	// #310 g71/g62: guest fmt 71 128x128 / fmt 62 64x4 at bind_tex
-	// whose address the draw TU registered from the census
+	// #310 g71/g62: guest fmt 71 128x128 / fmt 62 64x4 whose
+	// address the draw TU registered from the census
 	// board_composite draw. Same shape-first cost as companion.
+	// #311: bind_tex or bind_storage (G71G62PointAccepted); a
+	// storage-bind copy witnesses pre-write content for that
+	// draw, the next bind sees the prior write. Companion/g177
+	// shapes above stay bind_tex-only.
 	const bool g71_shape =
-	    point == PanelContentBindTex &&
+	    G71G62PointAccepted(point) &&
 	    G71Shape(info.guest_format == Prospero::BufferFormat::k16_16_16_16Float,
 	             info.extent.width, info.extent.height);
 	const bool g71 =
 	    g71_shape && Common::Experiments::PanelTraceIsG71(info.data.address);
 	const bool g62_shape =
-	    point == PanelContentBindTex &&
+	    G71G62PointAccepted(point) &&
 	    G62Shape(info.guest_format == Prospero::BufferFormat::k32_32UInt,
 	             info.extent.width, info.extent.height);
 	const bool g62 =
 	    g62_shape && Common::Experiments::PanelTraceIsG62(info.data.address);
+	// #311 bindtype audit (cap 16/surface): a g71/g62 shape that
+	// reaches FindTexture names its bind type and registration,
+	// so a still-zero surface next run is definite either way --
+	// audit lines present = reached FindTexture (then the
+	// skip/enqueue chain names the break); no audit lines with
+	// census presence = never reached FindTexture at all.
+	if (g71_shape || g62_shape) {
+		static PanelAuditCap g71_bindtype_audit;
+		static PanelAuditCap g62_bindtype_audit;
+		if ((g71_shape ? g71_bindtype_audit : g62_bindtype_audit).Offer()) {
+			std::printf("NHL27PANELTRACE: src=cache g71g62fix311-bindtype "
+			            "surface=%s addr=0x%llx bindtype=%s point=%s "
+			            "registered=%u extent=%ux%u guestfmt=%u pixfmt=%u "
+			            "fmtcode=%d state=%u size=%llu\n",
+			            g71_shape ? "g71" : "g62",
+			            static_cast<unsigned long long>(info.data.address),
+			            point == PanelContentBindStorage ? "storage" : "texture",
+			            PanelContentPointName(point),
+			            (g71 || g62) ? 1u : 0u, info.extent.width,
+			            info.extent.height,
+			            static_cast<uint32_t>(info.guest_format),
+			            static_cast<uint32_t>(info.pixel_format),
+			            PanelTraceFormatCode(info.pixel_format),
+			            PanelTraceStateBits(image),
+			            static_cast<unsigned long long>(info.data.size));
+			std::fflush(stdout);
+		}
+	}
 	if (!companion && !g177 && !g71 && !g62 && !PanelTraceIsFamily(info)) {
 		// Bounded skip audit: a shape match that is never registered
 		// (registry full, or board-composite co-binding changed) must
@@ -1913,10 +1993,11 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			}
 		}
 		if (g71_shape || g62_shape) {
-			static uint64_t g71g62_skip_lines = 0;
-			if (g71g62_skip_lines < 16) {
-				++g71g62_skip_lines;
-				std::printf("NHL27PANELTRACE: src=cache g71g62dump310-skip "
+			// #311: per-surface cap (shared cap starved g62 in #310).
+			static PanelAuditCap g71_skip_audit;
+			static PanelAuditCap g62_skip_audit;
+			if ((g71_shape ? g71_skip_audit : g62_skip_audit).Offer()) {
+				std::printf("NHL27PANELTRACE: src=cache g71g62fix311-skip "
 				            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "pixfmt=%u fmtcode=%d state=%u registered=%llu "
 				            "reason=unregistered\n",
@@ -2004,11 +2085,21 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	const bool g62_eligible =
 	    g62 && G177Eligible(g62_kind, info.samples, image.backing.samples,
 	                        info.resources.levels, info.resources.layers);
+	// #311: mip0-capped effective size for g71/g62 (see pure
+	// core). backing_size is logged beside it on every
+	// skip/enqueue/result line so the gate outcome is visible.
+	const bool     g71g62       = g71 || g62;
+	const uint64_t backing_size = info.data.size;
+	const uint64_t effective_size =
+	    g71g62 ? G71G62EffectiveSize(g71 ? g71_kind : g62_kind, info.extent.width,
+	                                 info.extent.height, backing_size)
+	           : backing_size;
 	if ((g71 && !g71_eligible) || (g62 && !g62_eligible)) {
-		static uint64_t g71g62_format_skip_lines = 0;
-		if (g71g62_format_skip_lines < 16) {
-			++g71g62_format_skip_lines;
-			std::printf("NHL27PANELTRACE: src=cache g71g62dump310-skip "
+		// #311: per-surface cap, as the unregistered audit above.
+		static PanelAuditCap g71_format_audit;
+		static PanelAuditCap g62_format_audit;
+		if ((g71 ? g71_format_audit : g62_format_audit).Offer()) {
+			std::printf("NHL27PANELTRACE: src=cache g71g62fix311-skip "
 			            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -2151,22 +2242,29 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		}
 	}
 	if (episode_forced &&
-	    (image.depth_id || info.data.size == 0 ||
-	     info.data.size > 8u * 1024u * 1024u || !download_safe ||
+	    (image.depth_id || effective_size == 0 ||
+	     effective_size > 8u * 1024u * 1024u || !download_safe ||
 	     !CanDownload(image))) {
-		static uint64_t episode_gate_skip_lines = 0;
-		if (episode_gate_skip_lines < 16) {
-			++episode_gate_skip_lines;
+		// #311: g71/g62 episode-gate audit caps are per-surface;
+		// companion/g177 keep their shared cap.
+		static PanelAuditCap g71_episode_gate_audit;
+		static PanelAuditCap g62_episode_gate_audit;
+		static PanelAuditCap episode_gate_audit;
+		PanelAuditCap&       audit = g71  ? g71_episode_gate_audit
+		                             : g62  ? g62_episode_gate_audit
+		                                    : episode_gate_audit;
+		if (audit.Offer()) {
 			std::printf("NHL27PANELTRACE: src=cache %s-skip "
 			            "addr=0x%llx extent=%ux%u guestfmt=%u fmtcode=%d "
-			            "state=%u size=%llu download_safe=%u "
+			            "state=%u size=%llu backing=%llu download_safe=%u "
 			            "reason=episode_gate\n",
-			            g71 || g62 ? "g71g62dump310"
+			            g71 || g62 ? "g71g62fix311"
 			            : g177 ? "g177dump308" : "companion305",
 			            static_cast<unsigned long long>(info.data.address),
 			            info.extent.width, info.extent.height, guest_fmt,
 			            format_code, PanelTraceStateBits(image),
-			            static_cast<unsigned long long>(info.data.size),
+			            static_cast<unsigned long long>(effective_size),
+			            static_cast<unsigned long long>(backing_size),
 			            download_safe ? 1u : 0u);
 			std::fflush(stdout);
 		}
@@ -2193,7 +2291,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		std::printf("NHL27PANELTRACE: src=cache contenthash-skip seq=%llu tick=%llu "
 		            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u "
 		            "companion=%u g177=%u g71=%u g62=%u guestfmt=%u fmtcode=%d reason=%s "
-		            "state=%u metakind=%u tiled=%u size=%llu\n",
+		            "state=%u metakind=%u tiled=%u size=%llu backing=%llu\n",
 		            static_cast<unsigned long long>(seq),
 		            static_cast<unsigned long long>(tick), PanelContentPointName(point),
 		            static_cast<unsigned long long>(occ),
@@ -2203,14 +2301,15 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		            format_code, reason,
 		            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
 		            info.IsTiled() ? 1u : 0u,
-		            static_cast<unsigned long long>(info.data.size));
+		            static_cast<unsigned long long>(effective_size),
+		            static_cast<unsigned long long>(backing_size));
 		std::fflush(stdout);
 	};
 	if (image.depth_id) {
 		skip("depth");
 		return;
 	}
-	if (info.data.size == 0 || info.data.size > 8u * 1024u * 1024u) {
+	if (effective_size == 0 || effective_size > 8u * 1024u * 1024u) {
 		skip("size");
 		return;
 	}
@@ -2239,17 +2338,34 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	// Guest snapshot at enqueue: the comparison baseline. For a
 	// GPU-composed panel guest bytes are expected stale (no upload /
 	// download in #299); equality would itself be a finding.
-	auto       guest    = std::make_shared<std::vector<uint8_t>>(info.data.size);
+	// #311: g71/g62 snapshot only the effective (mip0) prefix --
+	// never the 16 MiB backing. It is guest-layout bytes; the
+	// host witness below is linear mip0, so equal_bytes is not
+	// claimed for g71/g62 (deferred op), guest_hash still logs.
+	auto       guest    = std::make_shared<std::vector<uint8_t>>(effective_size);
 	const bool guest_ok = LibKernel::Memory::TryReadBacking(info.data.address, guest->data(),
-	                                                        info.data.size);
+	                                                        effective_size);
 	auto&      download = m_buffer_cache.GetUtilityBuffer(MemoryUsage::Download);
-	auto [mapped, offset] =
-	    download.Map(info.data.size, std::max<uint64_t>(info.bytes_per_block, 4));
-	if (mapped == nullptr) {
-		skip("map_fail");
-		return;
+	// #311 dump-copy-only for g71/g62: no main DownloadImage of
+	// the backing (BufferCopies(0, levels) footprint follows
+	// mip_layout/linear_slice_stride/layers, which a mip0-sized
+	// destination cannot provably contain for a 16 MiB backing;
+	// see REPORT.md). The explicit linear mip0 copy below is
+	// the only host download, and hash/stats run on it. Other
+	// surfaces keep the main download exactly as before.
+	void*    mapped = nullptr;
+	uint64_t offset = 0;
+	if (!g71g62) {
+		auto [main_mapped, main_offset] =
+		    download.Map(effective_size, std::max<uint64_t>(info.bytes_per_block, 4));
+		mapped = main_mapped;
+		offset = main_offset;
+		if (mapped == nullptr) {
+			skip("map_fail");
+			return;
+		}
+		download.Commit();
 	}
-	download.Commit();
 	// Hub dump decision keeps the #302 cadence control; board
 	// dump_due was decided by the episode burst consume above.
 	if (dump_eligible && !board && !companion && !g177 && !g71 && !g62) {
@@ -2280,6 +2396,11 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		auto [dmapped, doffset] = download.Map(dump_size, 4);
 		dump_mapped = dmapped;
 		dump_offset = doffset;
+		if (dump_mapped == nullptr && g71g62) {
+			// Dump-copy-only: no host bytes to hash without it.
+			skip("map_fail");
+			return;
+		}
 		if (dump_mapped == nullptr) {
 			std::printf("NHL27PANELTRACE: src=cache paneldump-skip tick=%llu "
 			            "board=%u index=%llu reason=map_fail\n",
@@ -2291,14 +2412,14 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "g71g62dump310";
+			                                                      : "g71g62fix311";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
 	            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u companion=%u "
 	            "g177=%u g71=%u g62=%u guestfmt=%u fmtcode=%d episode=%llu "
 	            "tiled=%u pitch=%u "
-	            "size=%llu guest_ok=%u state=%u metakind=%u levels=%u layers=%u\n",
+	            "size=%llu backing=%llu guest_ok=%u state=%u metakind=%u levels=%u layers=%u\n",
 	            static_cast<unsigned long long>(seq),
 	            static_cast<unsigned long long>(tick), PanelContentPointName(point),
 	            static_cast<unsigned long long>(occ),
@@ -2307,14 +2428,26 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	            g177 ? 1u : 0u, g71 ? 1u : 0u, g62 ? 1u : 0u, guest_fmt,
 	            format_code, static_cast<unsigned long long>(hash_episode_id),
 	            info.IsTiled() ? 1u : 0u, info.pitch,
-	            static_cast<unsigned long long>(info.data.size), guest_ok ? 1u : 0u,
+	            static_cast<unsigned long long>(effective_size),
+	            static_cast<unsigned long long>(backing_size), guest_ok ? 1u : 0u,
 	            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
 	            info.resources.levels, info.resources.layers);
 	std::fflush(stdout);
-	DownloadImage(image, download, offset, info.data.size, info.resources.levels);
+	if (!g71g62) {
+		DownloadImage(image, download, offset, effective_size, info.resources.levels);
+	}
 	if (dump_copy && dump_mapped != nullptr) {
 		// Direct linear copy of mip0/layer0 host texels (rowLength=
 		// width): the panel as sampled, no guest tiling involved.
+		// #311: for g71/g62 this is the ONLY host download. Its
+		// footprint is exact by construction: one BufferImageCopy,
+		// bufferRowLength=width, bufferImageHeight=height,
+		// subresource {eColor, mip 0, layer 0, 1 layer}, extent =
+		// the shape extent (128x128 / 64x4), destination mapped
+		// dump_size = width*height*8 = effective_size bytes.
+		// Image::Download records the copies unchanged for mip 0
+		// (its host-chain clamp only rewrites mipLevel >=
+		// backing.mip_levels). No backing-size bytes are read.
 		const std::array dump_copies {vk::BufferImageCopy {
 		    dump_offset, info.extent.width, info.extent.height,
 		    {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, {}, info.extent}};
@@ -2329,44 +2462,63 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	barrier.buffer              = download.Handle();
 	barrier.offset              = offset;
-	barrier.size                = info.data.size;
+	barrier.size                = effective_size;
 	m_scheduler.EndRendering();
 	std::array<vk::BufferMemoryBarrier, 2> barriers {barrier, barrier};
-	uint32_t                               barrier_count = 1;
+	uint32_t                               barrier_count = g71g62 ? 0 : 1;
 	if (dump_copy && dump_mapped != nullptr) {
-		barriers[1].offset = dump_offset;
-		barriers[1].size   = dump_size;
-		barrier_count      = 2;
+		barriers[barrier_count].offset = dump_offset;
+		barriers[barrier_count].size   = dump_size;
+		++barrier_count;
 	}
 	m_scheduler.Current().Handle().pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
 	                                               vk::PipelineStageFlagBits::eHost, {}, 0,
 	                                               nullptr, barrier_count, barriers.data(), 0,
 	                                               nullptr);
 	const uint64_t address = info.data.address;
-	const uint64_t size    = info.data.size;
+	const uint64_t size    = effective_size;
 	const uint32_t width   = info.extent.width;
 	const uint32_t height  = info.extent.height;
 	const uint32_t pitch   = info.pitch;
 	const bool     tiled   = info.IsTiled();
 	// Host-only completion: no guest range tracked, no guest write.
 	m_scheduler.DeferHostOperation(
-	    [&download, mapped, offset, size, guest, guest_ok, seq, tick, point, occ, address,
+	    [&download, mapped, offset, size, backing_size, guest, guest_ok, seq, tick, point, occ,
+	     address,
 	     width, height, pitch, tiled, board, dump_due, dump_mapped, dump_offset,
 	     dump_size, dump_index, dump_dir, dump_episode, dump_burst, dump_token,
 	     hash_candidate, hash_episode_id, hash_ms_since_episode, companion,
 	     companion_kind, g177, g177_kind, g71, g71_kind, g62, g62_kind, guest_fmt,
 	     format_code] {
+		    // #311: g71/g62 stats/hash run on the linear mip0 dump
+	    // copy (dump_size == size == effective_size there, row
+	    // pitch = width, not tiled), so content_hash is over the
+	    // exact linear mip0 bytes -- within-session identity is
+	    // exact; it is NOT comparable to #310's guest-layout
+	    // backing hash. Other surfaces hash the main download
+	    // exactly as before. Invalidate before reading either.
+	    const bool dump_stats = (g71 || g62) && dump_mapped != nullptr;
+	    if (dump_stats) {
+		    download.Invalidate(dump_offset, dump_size);
+	    } else {
 		    download.Invalidate(offset, size);
-		    const auto* host  = static_cast<const uint8_t*>(mapped);
-		    const auto  stats = ComputePanelContentStats(host, size, width, height, pitch,
-		                                                 tiled);
+	    }
+		    const auto* host  = static_cast<const uint8_t*>(
+		        dump_stats ? dump_mapped : mapped);
+		    const auto  stats =
+		        dump_stats ? ComputePanelContentStats(host, size, width, height, width, false)
+		                   : ComputePanelContentStats(host, size, width, height, pitch, tiled);
 		    uint64_t    equal = 0;
 		    PanelContentStats guest_stats;
 		    if (guest_ok) {
 			    guest_stats = ComputePanelContentStats(guest->data(), size, width, height,
 			                                           pitch, tiled);
-			    for (uint64_t i = 0; i < size; i++) {
-				    equal += host[i] == (*guest)[i] ? 1u : 0u;
+			    // Linear host vs guest-layout snapshot: equality is
+			    // not claimed for g71/g62 (equal_bytes stays 0).
+			    if (!g71 && !g62) {
+				    for (uint64_t i = 0; i < size; i++) {
+					    equal += host[i] == (*guest)[i] ? 1u : 0u;
+				    }
 			    }
 		    }
 		    char bands_nz[128];
@@ -2391,7 +2543,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		        "texels=%u nonzero=%u alpha_nz=%u rgb_alpha0=%u alpha_min=%u alpha_max=%u "
 		        "uniform=%u first=0x%x bands_nz=%s bands_rgb0=%s bands_hash=%s "
 		        "guest_ok=%u guest_hash=0x%llx guest_nonzero=%u guest_rgb_alpha0=%u "
-		        "equal_bytes=%llu size=%llu\n",
+		        "equal_bytes=%llu size=%llu backing=%llu\n",
 		        static_cast<unsigned long long>(seq),
 		        static_cast<unsigned long long>(tick), PanelContentPointName(point),
 		        static_cast<unsigned long long>(occ),
@@ -2405,7 +2557,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		        guest_ok ? 1u : 0u, static_cast<unsigned long long>(guest_stats.hash),
 		        guest_stats.nonzero, guest_stats.rgb_nz_alpha0,
 		        static_cast<unsigned long long>(equal),
-		        static_cast<unsigned long long>(size));
+		        static_cast<unsigned long long>(size),
+		        static_cast<unsigned long long>(backing_size));
 		    std::fflush(stdout);
 			    bool        write_due     = dump_due;
 		    uint64_t    write_index   = dump_index;
@@ -2453,7 +2606,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        "NHL27PANELTRACE: src=cache %s tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
-			        g71 || g62 ? "g71g62dump310"
+			        g71 || g62 ? "g71g62fix311"
 			        : g177 ? "g177dump308" : "companion305",
 			        static_cast<unsigned long long>(tick),
 			        action == HashDumpState::kCapRefused ? "cap_refused"
@@ -2468,7 +2621,9 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		    }
 		    }
 		    if (write_due && dump_mapped != nullptr) {
-			    download.Invalidate(dump_offset, dump_size);
+			    if (!dump_stats) {
+				    download.Invalidate(dump_offset, dump_size);
+			    }
 			    const auto* linear = static_cast<const uint8_t*>(dump_mapped);
 			    // BC3 companion: decode mip0 for stats/regions/PPM; the
 			    // raw .bc3 sidecar below is the evidence either way.
@@ -4972,6 +5127,21 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 		// Composite-sample point: after RefreshImage, before the composite
 		// draw is recorded; the download copy orders after compose, before sample.
 		PanelContentHashMaybe(id, PanelContentBindTex);
+	} else if (desc.type == BindingType::Storage &&
+	           ((image.info.guest_format == Prospero::BufferFormat::k16_16_16_16Float &&
+	             image.info.extent.width == 128u && image.info.extent.height == 128u) ||
+	            (image.info.guest_format == Prospero::BufferFormat::k32_32UInt &&
+	             image.info.extent.width == 64u && image.info.extent.height == 4u))) {
+		// #311 storage-bind point (g71/g62 shapes only; #310 g62
+		// never texture-bound, g71 s2 is storage+texture). Cheap
+		// pre-check above: non-shape storage binds pay only the
+		// extent/format compares and never enter the probe. The
+		// copy is recorded after RefreshImage and before
+		// CommitGpuWrite/the writing draw is recorded, so it
+		// witnesses PRE-WRITE content for that draw; first-16
+		// unseen + episode burst still witness the content
+		// classes, and the next bind sees the prior write.
+		PanelContentHashMaybe(id, PanelContentBindStorage);
 	}
 	switch (desc.type) {
 		case BindingType::Texture: break;

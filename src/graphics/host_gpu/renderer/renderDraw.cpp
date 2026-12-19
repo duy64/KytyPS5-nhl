@@ -1024,7 +1024,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw g62fix312-register "
+				std::printf("NHL27PANELTRACE: src=draw g62id313-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1062,18 +1062,25 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		// (milestones, then every 4096th; serve cap cache-side).
 		// The drawaudit line (cap 16) names the binding identity
 		// the cache scan must match: addr + image_id + desc_type.
+		// #313: publish the entry's image_id (release) before
+		// the request bump (acq_rel), at request-due only and
+		// outside the drawaudit cap, so the cache scan can
+		// match by slot_id even when the stored row differs
+		// from this descriptor (#312 found=0 branch 3).
 		if (Common::Experiments::PanelTraceG62DrawRequestDue(board_composite_occ)) {
 			for (size_t i = 0; i < tex_count; i++) {
 				const auto& entry = tex_entries[i];
 				if (!entry.g62 || entry.board) {
 					continue;
 				}
+				Common::Experiments::PanelTracePublishG62DrawImageId(
+				    entry.id_index, entry.id_generation);
 				const uint64_t requests =
 				    Common::Experiments::PanelTraceRequestG62Draw();
 				static uint64_t g62_drawaudit_lines = 0;
 				if (g62_drawaudit_lines < 16) {
 					++g62_drawaudit_lines;
-					std::printf("NHL27PANELTRACE: src=draw g62fix312-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw g62id313-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1188,7 +1195,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "g62fix312=1 "
+		            "g62id313=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),

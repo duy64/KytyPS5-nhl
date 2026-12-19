@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 g62id313;
+// Board-composite g71/g62 registries (#311 g62fmt314;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 g62id313):
+// Board-composite g62 draw-request witness (#312 g62fmt314):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its

@@ -667,7 +667,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "g62fix312=1 "
+		            "g62id313=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -1165,7 +1165,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g62fix312-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "g62id313-%s-%llu-tick%llu.%s",
 	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1323,7 +1323,7 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
                                        uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g62fix312-%s-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "g62id313-%s-e%llu-b%llu-tick%llu.%s",
 	              surface,
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
@@ -1452,7 +1452,7 @@ struct HashDumpState {
 inline std::string HashDumpFileName(const char* surface, uint64_t index,
                                     uint64_t tick, const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g62fix312-%s-h%llu-tick%llu.%s", surface,
+	std::snprintf(buf, sizeof(buf), "g62id313-%s-h%llu-tick%llu.%s", surface,
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -1596,6 +1596,165 @@ inline std::string HashDumpFileName(const char* surface, uint64_t index,
 // g177/board shapes stay bind_tex-only at their call sites.
 [[nodiscard]] constexpr bool G62PointAccepted(int point) {
 	return G71G62PointAccepted(point) || point == PanelContentBindDraw;
+}
+// #313 branch-3 fix pure core (design in experiments.h).
+// Census over ALL slot images per drawpoll serve: id-match
+// (slot_id equality, generation included so slot reuse after
+// delete cannot false-match; packed 0 = unpublished, never
+// matches) vs legacy match (guest fmt62 + 64x4 + registered
+// address, the #312 predicate), plus near-miss counts that
+// separate the found=0 hypotheses: n_addr (registered
+// address, any shape/fmt), n_shapefmt (fmt62 64x4, any
+// address), n_addrshape (registered address + 64x4, any
+// guest fmt). Offer returns capture flags for the first
+// id-match (1) and first legacy-match (2) row so the caller
+// snapshots those rows' stored identity; id priority over
+// legacy is G62FoundViaName. usable = registered &&
+// !depth_id && !data.Empty() for the captured row (the
+// RefreshImage guard), so a present-but-unusable row is
+// named, not silent.
+struct G62CensusRow {
+	uint32_t index           = 0;
+	uint32_t generation      = 0;
+	uint64_t addr            = 0;
+	uint32_t width           = 0;
+	uint32_t height          = 0;
+	bool     guest_fmt62     = false;
+	bool     addr_registered = false;
+	bool     usable          = false;
+};
+struct G62SlotCensus {
+	uint64_t n_slots     = 0;
+	uint64_t n_id        = 0;
+	uint64_t n_addr      = 0;
+	uint64_t n_shapefmt  = 0;
+	uint64_t n_addrshape = 0;
+	bool     id_seen     = false;
+	bool     legacy_seen = false;
+	bool     id_usable   = false;
+	bool     legacy_usable = false;
+	uint32_t Offer(const G62CensusRow& row, uint64_t want_packed) {
+		++n_slots;
+		const bool id_match =
+		    want_packed != 0 &&
+		    Common::Experiments::PanelTracePackG62DrawImageId(
+		        row.index, row.generation) == want_packed;
+		const bool shapefmt = G62Shape(row.guest_fmt62, row.width, row.height);
+		const bool addrshape =
+		    row.addr_registered && row.width == 64u && row.height == 4u;
+		const bool legacy = shapefmt && row.addr_registered;
+		n_id += id_match ? 1u : 0u;
+		n_addr += row.addr_registered ? 1u : 0u;
+		n_shapefmt += shapefmt ? 1u : 0u;
+		n_addrshape += addrshape ? 1u : 0u;
+		uint32_t flags = 0;
+		if (id_match && !id_seen) {
+			id_seen   = true;
+			id_usable = row.usable;
+			flags |= 1u;
+		}
+		if (legacy && !legacy_seen) {
+			legacy_seen   = true;
+			legacy_usable = row.usable;
+			flags |= 2u;
+		}
+		return flags;
+	}
+};
+[[nodiscard]] constexpr const char* G62FoundViaName(bool id_seen,
+                                                    bool legacy_seen) {
+	return id_seen ? "id" : legacy_seen ? "legacy" : "none";
+}
+// Drawpoll audit gate: cap-16 regular lines plus at most 2
+// transition lines beyond the cap (first found=1, first
+// n_id>=1), so a late flip after identical found=0 lines
+// spent the cap is never silent. A transition already seen
+// inside the cap never re-logs.
+struct G62DrawpollAuditGate {
+	static constexpr uint64_t kCap = 16;
+	uint64_t                  lines       = 0;
+	bool                      found_logged = false;
+	bool                      nid_logged   = false;
+	bool Offer(bool found, uint64_t n_id) {
+		const bool regular    = lines < kCap;
+		const bool transition = !regular &&
+		                        ((found && !found_logged) ||
+		                         (n_id >= 1 && !nid_logged));
+		if (!regular && !transition) {
+			return false;
+		}
+		if (regular) {
+			++lines;
+		}
+		if (found) {
+			found_logged = true;
+		}
+		if (n_id >= 1) {
+			nid_logged = true;
+		}
+		return true;
+	}
+};
+// Eligibility override: exact packed published id at
+// bind_draw only (never bind_tex/bind_storage, never the
+// 0 sentinel). Finding the image is not enough --
+// PanelContentHashMaybe re-gates on stored shape/address
+// and derives kind/size/copy extent from the stored row,
+// so a non-canonical id-match forces the canonical 64x4
+// RG32UI geometry only when the host texel is provably
+// 8 bytes (format_code 8 = eR32G32Uint), the stored extent
+// contains 64x4, and the backing holds 2048 bytes. Each
+// guard independently blocks (kind 0, bounded
+// reason=g62_idmatch_shape skip at the call site); a 2048
+// copy is never issued out of a smaller extent or a
+// different texel size. Canonical legacy rows keep the
+// #312 geometry byte-identical (forced=false).
+[[nodiscard]] constexpr bool G62IdMatch(int point, uint64_t published_packed,
+                                        uint32_t index, uint32_t generation) {
+	return point == PanelContentBindDraw && published_packed != 0 &&
+	       published_packed ==
+	           Common::Experiments::PanelTracePackG62DrawImageId(index,
+	                                                             generation);
+}
+[[nodiscard]] constexpr bool G62IdMatchForceDumpOk(int format_code,
+                                                   uint32_t stored_width,
+                                                   uint32_t stored_height,
+                                                   uint64_t data_size) {
+	return format_code == 8 && stored_width >= 64u && stored_height >= 4u &&
+	       data_size >= 2048u;
+}
+[[nodiscard]] constexpr bool G62CopyExtentWithinStored(uint32_t copy_width,
+                                                       uint32_t copy_height,
+                                                       uint32_t stored_width,
+                                                       uint32_t stored_height) {
+	return copy_width <= stored_width && copy_height <= stored_height;
+}
+struct G62DumpGeometry {
+	int      kind   = 0;
+	uint32_t width  = 0;
+	uint32_t height = 0;
+	uint64_t size   = 0;
+	bool     forced = false;
+};
+[[nodiscard]] constexpr G62DumpGeometry G62Geometry(bool legacy_g62,
+                                                    bool g62_idmatch,
+                                                    bool guest_fmt62,
+                                                    int format_code,
+                                                    uint32_t stored_width,
+                                                    uint32_t stored_height,
+                                                    uint64_t data_size) {
+	if (legacy_g62 &&
+	    G62DumpKind(guest_fmt62, format_code, stored_width, stored_height) ==
+	        5) {
+		return {5, stored_width, stored_height,
+		        G71G62DumpSize(5, stored_width, stored_height), false};
+	}
+	if (g62_idmatch &&
+	    G62IdMatchForceDumpOk(format_code, stored_width, stored_height,
+	                          data_size)) {
+		return {5, 64u, 4u, 2048u, true};
+	}
+	return {0, stored_width, stored_height, 0, false};
 }
 // Mip0-capped effective size for eligible g71/g62: the size
 // gate, guest snapshot, download, barrier, stats and deferred
@@ -1958,22 +2117,30 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	    G62PointAccepted(point) &&
 	    G62Shape(info.guest_format == Prospero::BufferFormat::k32_32UInt,
 	             info.extent.width, info.extent.height);
-	const bool g62 =
+	const bool g62_legacy =
 	    g62_shape && Common::Experiments::PanelTraceIsG62(info.data.address);
+	// #313: exact published draw image_id at bind_draw is
+	// identity even when the stored row differs from the
+	// draw descriptor (the #312 found=0 hypotheses); the
+	// geometry guards below decide whether it may dump.
+	const bool g62_idmatch = G62IdMatch(
+	    point, Common::Experiments::PanelTraceG62DrawImageId(), id.index,
+	    id.generation);
+	const bool g62 = g62_legacy || g62_idmatch;
 	// #311 bindtype audit (cap 16/surface): a g71/g62 shape that
 	// reaches FindTexture names its bind type and registration,
 	// so a still-zero surface next run is definite either way --
 	// audit lines present = reached FindTexture (then the
 	// skip/enqueue chain names the break); no audit lines with
 	// census presence = never reached FindTexture at all.
-	if (g71_shape || g62_shape) {
+	if (g71_shape || g62_shape || g62_idmatch) {
 		static PanelAuditCap g71_bindtype_audit;
 		static PanelAuditCap g62_bindtype_audit;
 		if ((g71_shape ? g71_bindtype_audit : g62_bindtype_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache g62fix312-bindtype "
+			std::printf("NHL27PANELTRACE: src=cache g62id313-bindtype "
 			            "surface=%s addr=0x%llx bindtype=%s point=%s "
 			            "registered=%u extent=%ux%u guestfmt=%u pixfmt=%u "
-			            "fmtcode=%d state=%u size=%llu\n",
+			            "fmtcode=%d state=%u size=%llu idmatch=%u\n",
 			            g71_shape ? "g71" : "g62",
 			            static_cast<unsigned long long>(info.data.address),
 			            point == PanelContentBindStorage ? "storage"
@@ -1986,7 +2153,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			            static_cast<uint32_t>(info.pixel_format),
 			            PanelTraceFormatCode(info.pixel_format),
 			            PanelTraceStateBits(image),
-			            static_cast<unsigned long long>(info.data.size));
+			            static_cast<unsigned long long>(info.data.size),
+			            g62_idmatch ? 1u : 0u);
 			std::fflush(stdout);
 		}
 	}
@@ -2010,12 +2178,12 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 				std::fflush(stdout);
 			}
 		}
-		if (g71_shape || g62_shape) {
+		if (g71_shape || g62_shape || g62_idmatch) {
 			// #311: per-surface cap (shared cap starved g62 in #310).
 			static PanelAuditCap g71_skip_audit;
 			static PanelAuditCap g62_skip_audit;
 			if ((g71_shape ? g71_skip_audit : g62_skip_audit).Offer()) {
-				std::printf("NHL27PANELTRACE: src=cache g62fix312-skip "
+				std::printf("NHL27PANELTRACE: src=cache g62id313-skip "
 				            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "pixfmt=%u fmtcode=%d state=%u registered=%llu "
 				            "reason=unregistered\n",
@@ -2094,9 +2262,19 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	const int g71_kind =
 	    g71 ? G71DumpKind(true, format_code, info.extent.width, info.extent.height)
 	        : 0;
-	const int g62_kind =
-	    g62 ? G62DumpKind(true, format_code, info.extent.width, info.extent.height)
-	        : 0;
+	// #313: g62 geometry from the pure core -- canonical
+	// legacy rows byte-identical to #312; a guarded
+	// non-canonical id-match forces 64x4/2048 (kind 5);
+	// an unguarded id-match is kind 0 and skips below with
+	// reason=g62_idmatch_shape, never a wrong-sized copy.
+	const G62DumpGeometry g62_geometry =
+	    g62 ? G62Geometry(g62_legacy, g62_idmatch,
+	                      info.guest_format ==
+	                          Prospero::BufferFormat::k32_32UInt,
+	                      format_code, info.extent.width, info.extent.height,
+	                      info.data.size)
+	        : G62DumpGeometry {};
+	const int g62_kind = g62_geometry.kind;
 	const bool g71_eligible =
 	    g71 && G177Eligible(g71_kind, info.samples, image.backing.samples,
 	                        info.resources.levels, info.resources.layers);
@@ -2106,18 +2284,43 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	// #311: mip0-capped effective size for g71/g62 (see pure
 	// core). backing_size is logged beside it on every
 	// skip/enqueue/result line so the gate outcome is visible.
+	// #313: g62 effective size is the geometry size (2048
+	// canonical or forced), never stored-extent-derived.
 	const bool     g71g62       = g71 || g62;
 	const uint64_t backing_size = info.data.size;
 	const uint64_t effective_size =
-	    g71g62 ? G71G62EffectiveSize(g71 ? g71_kind : g62_kind, info.extent.width,
-	                                 info.extent.height, backing_size)
-	           : backing_size;
+	    g71 ? G71G62EffectiveSize(g71_kind, info.extent.width,
+	                              info.extent.height, backing_size)
+	    : g62 ? (g62_kind == 5 ? g62_geometry.size : backing_size)
+	          : backing_size;
+	if (g62_idmatch && !g62_legacy && g62_kind == 0) {
+		// #313: id-match found but a force-dump guard blocks
+		// (format_code != 8, stored extent <64x4, or
+		// data.size <2048): bounded skip naming the stored
+		// row, no dump. A canonical legacy row with a wrong
+		// host format keeps reason=format below.
+		static PanelAuditCap g62_idmatch_audit;
+		if (g62_idmatch_audit.Offer()) {
+			std::printf("NHL27PANELTRACE: src=cache g62id313-skip "
+			            "surface=g62 addr=0x%llx extent=%ux%u guestfmt=%u "
+			            "pixfmt=%u fmtcode=%d state=%u size=%llu "
+			            "samples=%u reason=g62_idmatch_shape\n",
+			            static_cast<unsigned long long>(info.data.address),
+			            info.extent.width, info.extent.height, guest_fmt,
+			            static_cast<uint32_t>(info.pixel_format), format_code,
+			            PanelTraceStateBits(image),
+			            static_cast<unsigned long long>(info.data.size),
+			            info.samples);
+			std::fflush(stdout);
+		}
+		return;
+	}
 	if ((g71 && !g71_eligible) || (g62 && !g62_eligible)) {
 		// #311: per-surface cap, as the unregistered audit above.
 		static PanelAuditCap g71_format_audit;
 		static PanelAuditCap g62_format_audit;
 		if ((g71 ? g71_format_audit : g62_format_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache g62fix312-skip "
+			std::printf("NHL27PANELTRACE: src=cache g62id313-skip "
 			            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -2276,7 +2479,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			            "addr=0x%llx extent=%ux%u guestfmt=%u fmtcode=%d "
 			            "state=%u size=%llu backing=%llu download_safe=%u "
 			            "reason=episode_gate\n",
-			            g71 || g62 ? "g62fix312"
+			            g71 || g62 ? "g62id313"
 			            : g177 ? "g177dump308" : "companion305",
 			            static_cast<unsigned long long>(info.data.address),
 			            info.extent.width, info.extent.height, guest_fmt,
@@ -2405,8 +2608,15 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	                                  info.extent.height)
 	    : g177    ? G177DumpSize(g177_kind, info.extent.width, info.extent.height)
 	    : g71     ? G71G62DumpSize(g71_kind, info.extent.width, info.extent.height)
-	    : g62     ? G71G62DumpSize(g62_kind, info.extent.width, info.extent.height)
+	    : g62     ? g62_geometry.size
 	              : static_cast<uint64_t>(info.extent.width) * info.extent.height * 4u;
+	// #313: dump copy/stats geometry. For g62 this is the
+	// geometry extent (64x4 canonical or forced, always
+	// within the stored extent by the force guards); every
+	// other surface keeps its stored extent. Stored extent
+	// still logs on enqueue/skip lines above.
+	const uint32_t dump_width  = g62 ? g62_geometry.width : info.extent.width;
+	const uint32_t dump_height = g62 ? g62_geometry.height : info.extent.height;
 	void*    dump_mapped = nullptr;
 	uint64_t dump_offset = 0;
 	std::string dump_dir;
@@ -2430,14 +2640,15 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "g62fix312";
+			                                                      : "g62id313";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
 	            "point=%s occ=%llu addr=0x%llx extent=%ux%u board=%u companion=%u "
 	            "g177=%u g71=%u g62=%u guestfmt=%u fmtcode=%d episode=%llu "
 	            "tiled=%u pitch=%u "
-	            "size=%llu backing=%llu guest_ok=%u state=%u metakind=%u levels=%u layers=%u\n",
+	            "size=%llu backing=%llu guest_ok=%u state=%u metakind=%u levels=%u layers=%u "
+	            "idmatch=%u forced=%u\n",
 	            static_cast<unsigned long long>(seq),
 	            static_cast<unsigned long long>(tick), PanelContentPointName(point),
 	            static_cast<unsigned long long>(occ),
@@ -2449,7 +2660,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	            static_cast<unsigned long long>(effective_size),
 	            static_cast<unsigned long long>(backing_size), guest_ok ? 1u : 0u,
 	            PanelTraceStateBits(image), static_cast<uint32_t>(info.metadata.kind),
-	            info.resources.levels, info.resources.layers);
+	            info.resources.levels, info.resources.layers,
+	            g62_idmatch ? 1u : 0u, g62_geometry.forced ? 1u : 0u);
 	std::fflush(stdout);
 	if (!g71g62) {
 		DownloadImage(image, download, offset, effective_size, info.resources.levels);
@@ -2466,9 +2678,19 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		// Image::Download records the copies unchanged for mip 0
 		// (its host-chain clamp only rewrites mipLevel >=
 		// backing.mip_levels). No backing-size bytes are read.
+		// #313: a forced id-match copies the 64x4 sub-rectangle
+		// at offset 0,0 of the stored image (dump_width/height,
+		// depth 1); the force guards prove 64x4 is within the
+		// stored extent, so the copy never reads outside it.
+		auto dump_extent   = info.extent;
+		dump_extent.width  = dump_width;
+		dump_extent.height = dump_height;
+		if (g62_geometry.forced) {
+			dump_extent.depth = 1;
+		}
 		const std::array dump_copies {vk::BufferImageCopy {
-		    dump_offset, info.extent.width, info.extent.height,
-		    {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, {}, info.extent}};
+		    dump_offset, dump_width, dump_height,
+		    {vk::ImageAspectFlagBits::eColor, 0, 0, 1}, {}, dump_extent}};
 		image.Download(dump_copies, download.Handle(), dump_offset, dump_size);
 	}
 	// Host-read barrier, mirroring DownloadImageMemory.
@@ -2495,8 +2717,12 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	                                               nullptr);
 	const uint64_t address = info.data.address;
 	const uint64_t size    = effective_size;
-	const uint32_t width   = info.extent.width;
-	const uint32_t height  = info.extent.height;
+	// #313: deferred stats/decode/PPM run on the dump
+	// geometry (64x4 for a forced id-match), so the raw
+	// sidecar, PPM header and region stats all describe
+	// the copied bytes, never the stored extent.
+	const uint32_t width   = dump_width;
+	const uint32_t height  = dump_height;
 	const uint32_t pitch   = info.pitch;
 	const bool     tiled   = info.IsTiled();
 	// Host-only completion: no guest range tracked, no guest write.
@@ -2624,7 +2850,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        "NHL27PANELTRACE: src=cache %s tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
-			        g71 || g62 ? "g62fix312"
+			        g71 || g62 ? "g62id313"
 			        : g177 ? "g177dump308" : "companion305",
 			        static_cast<unsigned long long>(tick),
 			        action == HashDumpState::kCapRefused ? "cap_refused"
@@ -5093,64 +5319,136 @@ ImageId TextureCache::FindImageFromRange(uint64_t address, uint64_t size, bool e
 
 vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 	std::scoped_lock lock {m_lock};
-	// #312 g62 draw-request poll (see experiments.h): g62 never
-	// re-enters FindTexture on its own bind, so serve the draw
-	// TU's bounded witness requests here, where m_lock is held
-	// and entry is proven by g71/panel binds. One serve per
-	// entry, serve cap 2048/session; the scan matches the
-	// registered g62 address + shape (never shape alone), then
-	// RefreshImage + PanelContentHashMaybe at bind_draw reuse
-	// the g62 throttle/first-16/burst/mip0-copy machinery. The
-	// audit line (cap 16) names found/registered either way, so
-	// a still-zero g62 is definite: drawaudit without drawpoll
-	// = poll never served; drawpoll found=0 = no slot image
-	// carries the registered address; found=1 registered=0 =
-	// rediscovery state; found+registered with no enqueue =
-	// the skip chain inside PanelContentHashMaybe names it.
+	// #312 g62 draw-request poll, #313 id scan (see
+	// experiments.h): g62 never re-enters FindTexture on its
+	// own bind, so serve the draw TU's bounded witness
+	// requests here, where m_lock is held and entry is proven
+	// by g71/panel binds. One serve per entry, serve cap
+	// 2048/session. #312's address+shape scan served 1-16
+	// all found=0 while drawaudit named image_id 27:1, so
+	// the scan now classifies EVERY slot image (pure
+	// G62SlotCensus): id-match by slot_id equality first,
+	// legacy address+shape second, found_via named, near-
+	// miss census + id-row identity on the audit line
+	// (cap 16 + <=2 transition lines). Then RefreshImage +
+	// PanelContentHashMaybe at bind_draw reuse the g62
+	// throttle/first-16/burst/mip0-copy machinery, with the
+	// idmatch eligibility override inside. A still-zero g62
+	// is definite: n_id=0 = 27:1 does not resolve in
+	// m_slot_images at poll time; n_id=1 names the stored
+	// row that differed; found=1 registered=0 = unusable
+	// row; found+registered with no enqueue = the skip
+	// chain inside PanelContentHashMaybe names it.
 	{
-		static uint64_t g62_draw_served      = 0;
-		static uint64_t g62_draw_audit_lines = 0;
-		static bool     g62_draw_serving     = false;
-		const uint64_t  g62_requests =
+		static uint64_t            g62_draw_served  = 0;
+		static G62DrawpollAuditGate g62_draw_audit;
+		static bool                g62_draw_serving = false;
+		// Counter first (acquire), then packed id (acquire):
+		// pairs with the draw TU's release publish before its
+		// acq_rel request bump.
+		const uint64_t g62_requests =
 		    Common::Experiments::PanelTraceG62DrawRequests();
+		const uint64_t g62_want_packed =
+		    Common::Experiments::PanelTraceG62DrawImageId();
 		if (!g62_draw_serving && PanelTraceEnabled() &&
 		    Common::Experiments::PanelTraceG62DrawServeWanted(g62_requests,
 		                                                      g62_draw_served)) {
 			g62_draw_serving = true;
 			++g62_draw_served;
-			bool     found            = false;
-			bool     found_registered = false;
-			ImageId  found_id         = id;
-			uint64_t found_addr       = 0;
-			uint32_t found_state      = 0;
+			G62SlotCensus census;
+			ImageId       id_found_id {};
+			uint64_t      id_addr       = 0;
+			uint32_t      id_width      = 0;
+			uint32_t      id_height     = 0;
+			uint32_t      id_guestfmt   = 0;
+			uint32_t      id_pixfmt     = 0;
+			int           id_fmtcode    = 0;
+			uint64_t      id_size       = 0;
+			uint32_t      id_state      = 0;
+			bool          id_registered = false;
+			bool          id_depth      = false;
+			ImageId       legacy_found_id {};
+			uint64_t      legacy_addr  = 0;
+			uint32_t      legacy_state = 0;
 			m_slot_images.ForEach([&](ImageId slot_id, const Image& slot_image) {
-				if (!found &&
+				const G62CensusRow row {
+				    slot_id.index,
+				    slot_id.generation,
+				    slot_image.info.data.address,
+				    slot_image.info.extent.width,
+				    slot_image.info.extent.height,
 				    slot_image.info.guest_format ==
-				        Prospero::BufferFormat::k32_32UInt &&
-				    slot_image.info.extent.width == 64u &&
-				    slot_image.info.extent.height == 4u &&
+				        Prospero::BufferFormat::k32_32UInt,
 				    Common::Experiments::PanelTraceIsG62(
-				        slot_image.info.data.address)) {
-					found            = true;
-					found_id         = slot_id;
-					found_addr       = slot_image.info.data.address;
-					found_state      = PanelTraceStateBits(slot_image);
-					found_registered = slot_image.registered &&
-					                   !slot_image.depth_id &&
-					                   !slot_image.info.data.Empty();
+				        slot_image.info.data.address),
+				    slot_image.registered && !slot_image.depth_id &&
+				        !slot_image.info.data.Empty(),
+				};
+				const uint32_t flags = census.Offer(row, g62_want_packed);
+				if ((flags & 1u) != 0) {
+					id_found_id   = slot_id;
+					id_addr       = slot_image.info.data.address;
+					id_width      = slot_image.info.extent.width;
+					id_height     = slot_image.info.extent.height;
+					id_guestfmt   = static_cast<uint32_t>(
+					    slot_image.info.guest_format);
+					id_pixfmt = static_cast<uint32_t>(
+					    slot_image.info.pixel_format);
+					id_fmtcode =
+					    PanelTraceFormatCode(slot_image.info.pixel_format);
+					id_size       = slot_image.info.data.size;
+					id_state      = PanelTraceStateBits(slot_image);
+					id_registered = slot_image.registered;
+					id_depth      = static_cast<bool>(slot_image.depth_id);
+				}
+				if ((flags & 2u) != 0) {
+					legacy_found_id = slot_id;
+					legacy_addr     = slot_image.info.data.address;
+					legacy_state    = PanelTraceStateBits(slot_image);
 				}
 			});
-			if (g62_draw_audit_lines < 16) {
-				++g62_draw_audit_lines;
-				std::printf("NHL27PANELTRACE: src=cache g62fix312-drawpoll "
-				            "served=%llu requests=%llu found=%u addr=0x%llx "
-				            "image_id=%u:%u state=%u registered=%u\n",
-				            static_cast<unsigned long long>(g62_draw_served),
-				            static_cast<unsigned long long>(g62_requests),
-				            found ? 1u : 0u,
-				            static_cast<unsigned long long>(found_addr),
-				            found_id.index, found_id.generation, found_state,
-				            found_registered ? 1u : 0u);
+			const bool     found = census.id_seen || census.legacy_seen;
+			const ImageId  found_id =
+			    census.id_seen ? id_found_id : legacy_found_id;
+			const uint64_t found_addr =
+			    census.id_seen ? id_addr : legacy_addr;
+			const uint32_t found_state =
+			    census.id_seen ? id_state : legacy_state;
+			const bool found_registered =
+			    census.id_seen ? census.id_usable : census.legacy_usable;
+			const bool audit_regular =
+			    g62_draw_audit.lines < G62DrawpollAuditGate::kCap;
+			if (g62_draw_audit.Offer(found, census.n_id)) {
+				std::printf(
+				    "NHL27PANELTRACE: src=cache g62id313-drawpoll "
+				    "served=%llu requests=%llu found=%u found_via=%s "
+				    "addr=0x%llx image_id=%u:%u state=%u registered=%u "
+				    "want_id=%u:%u n_slots=%llu n_id=%llu n_addr=%llu "
+				    "n_shapefmt=%llu n_addrshape=%llu id_addr=0x%llx "
+				    "id_extent=%ux%u id_guestfmt=%u id_pixfmt=%u "
+				    "id_fmtcode=%d id_size=%llu id_state=%u "
+				    "id_registered=%u id_depth=%u transition=%u\n",
+				    static_cast<unsigned long long>(g62_draw_served),
+				    static_cast<unsigned long long>(g62_requests),
+				    found ? 1u : 0u,
+				    G62FoundViaName(census.id_seen, census.legacy_seen),
+				    static_cast<unsigned long long>(found_addr),
+				    found_id.index, found_id.generation, found_state,
+				    found_registered ? 1u : 0u,
+				    Common::Experiments::PanelTraceG62DrawImageIdIndex(
+				        g62_want_packed),
+				    Common::Experiments::PanelTraceG62DrawImageIdGeneration(
+				        g62_want_packed),
+				    static_cast<unsigned long long>(census.n_slots),
+				    static_cast<unsigned long long>(census.n_id),
+				    static_cast<unsigned long long>(census.n_addr),
+				    static_cast<unsigned long long>(census.n_shapefmt),
+				    static_cast<unsigned long long>(census.n_addrshape),
+				    static_cast<unsigned long long>(id_addr), id_width,
+				    id_height, id_guestfmt, id_pixfmt, id_fmtcode,
+				    static_cast<unsigned long long>(id_size), id_state,
+				    id_registered ? 1u : 0u, id_depth ? 1u : 0u,
+				    audit_regular ? 0u : 1u);
 				std::fflush(stdout);
 			}
 			if (found && found_registered) {

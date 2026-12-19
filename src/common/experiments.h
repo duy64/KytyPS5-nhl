@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 g62fix312;
+// Board-composite g71/g62 registries (#311 g62id313;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 g62fix312):
+// Board-composite g62 draw-request witness (#312 g62id313):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -452,11 +452,50 @@ inline constexpr uint64_t kPanelG62DrawServeCap = 2048;
 	return requests > served && served < kPanelG62DrawServeCap;
 }
 inline std::atomic<uint64_t> g_panel_g62_draw_requests {0};
+// #313 branch-3 fix: #312 drawpoll served 1-16 all found=0
+// while drawaudit named image_id 27:1, so the address+shape
+// slot scan is dead for an unnamed reason (stored address /
+// guest format / extent differing from the draw descriptor,
+// or the image absent from the slot table). The draw TU now
+// also publishes the g62 entry's image_id, packed
+// (generation << 32 | index; TexEntry id_index/id_generation
+// are uint32; 0 = none published), at request-due only
+// (same cadence as the counter, never per draw) and outside
+// the drawaudit cap, before the request bump. Ordering: the
+// packed store is release, the counter bump acq_rel, and
+// the cache side loads the counter then the packed id,
+// acquire -- a count+payload pair needs it or a serve can
+// run against a stale/zero id. Latest-wins if the id ever
+// changes mid-session; drawpoll logs want_id so drift vs
+// drawaudit is visible.
+[[nodiscard]] constexpr uint64_t PanelTracePackG62DrawImageId(
+    uint32_t index, uint32_t generation) noexcept {
+	return (static_cast<uint64_t>(generation) << 32u) |
+	       static_cast<uint64_t>(index);
+}
+[[nodiscard]] constexpr uint32_t PanelTraceG62DrawImageIdIndex(
+    uint64_t packed) noexcept {
+	return static_cast<uint32_t>(packed);
+}
+[[nodiscard]] constexpr uint32_t PanelTraceG62DrawImageIdGeneration(
+    uint64_t packed) noexcept {
+	return static_cast<uint32_t>(packed >> 32u);
+}
+inline std::atomic<uint64_t> g_panel_g62_draw_image_id {0};
+inline void PanelTracePublishG62DrawImageId(uint32_t index,
+                                            uint32_t generation) noexcept {
+	g_panel_g62_draw_image_id.store(
+	    PanelTracePackG62DrawImageId(index, generation),
+	    std::memory_order_release);
+}
+[[nodiscard]] inline uint64_t PanelTraceG62DrawImageId() noexcept {
+	return g_panel_g62_draw_image_id.load(std::memory_order_acquire);
+}
 inline uint64_t PanelTraceRequestG62Draw() noexcept {
-	return g_panel_g62_draw_requests.fetch_add(1, std::memory_order_relaxed) + 1;
+	return g_panel_g62_draw_requests.fetch_add(1, std::memory_order_acq_rel) + 1;
 }
 [[nodiscard]] inline uint64_t PanelTraceG62DrawRequests() noexcept {
-	return g_panel_g62_draw_requests.load(std::memory_order_relaxed);
+	return g_panel_g62_draw_requests.load(std::memory_order_acquire);
 }
 
 // Board episode publish (#307 composite census): #306 branch 6(e) --

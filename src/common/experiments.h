@@ -305,7 +305,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 g71g62fix311;
+// Board-composite g71/g62 registries (#311 g62fix312;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -409,6 +409,53 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 }
 [[nodiscard]] inline uint64_t PanelTraceG62Count() noexcept {
 	return g_panel_g62_registry.Count();
+}
+
+// Board-composite g62 draw-request witness (#312 g62fix312):
+// #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
+// Texture in the draw tex list) produced ZERO cache lines in
+// 150 min while board_composite draws sampled it, so its
+// binding is resolved upstream of TextureCache::FindTexture
+// (descriptor/view-cache memo) and never re-enters it at
+// texture or storage bind. The draw TU provably sees g62 on
+// every board_composite draw (register line + tex list); the
+// cache TU provably enters FindTexture (g71/panel binds). So
+// the draw TU bumps this counter at a bounded cadence on
+// board_composite occurrences with a g62 entry, and the cache
+// TU polls it at FindTexture entry (m_lock held), scans its
+// slot images for the registered g62 address, refreshes and
+// hashes/dumps it at the new bind_draw point through the
+// unchanged g62 throttle/first-16/burst/mip0-copy machinery.
+// Cadence: milestones 1,2,4,8,16,64,256,1024 board draws,
+// then every 4096th (#311 board_composite dedup suppressed
+// 6.14M, so ~1500 requests/session expected); serve cap 2048
+// bounds cache-side scans whatever the draw rate. Inline
+// atomics, no experiments.cpp change, push stays 3 files.
+inline constexpr uint64_t kPanelG62DrawServeCap = 2048;
+[[nodiscard]] constexpr bool PanelTraceG62DrawRequestDue(uint64_t occ) noexcept {
+	if (occ == 0) {
+		return false;
+	}
+	if (occ % 4096u == 0) {
+		return true;
+	}
+	for (const uint64_t milestone: {1ull, 2ull, 4ull, 8ull, 16ull, 64ull, 256ull, 1024ull}) {
+		if (occ == milestone) {
+			return true;
+		}
+	}
+	return false;
+}
+[[nodiscard]] constexpr bool PanelTraceG62DrawServeWanted(uint64_t requests,
+                                                          uint64_t served) noexcept {
+	return requests > served && served < kPanelG62DrawServeCap;
+}
+inline std::atomic<uint64_t> g_panel_g62_draw_requests {0};
+inline uint64_t PanelTraceRequestG62Draw() noexcept {
+	return g_panel_g62_draw_requests.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+[[nodiscard]] inline uint64_t PanelTraceG62DrawRequests() noexcept {
+	return g_panel_g62_draw_requests.load(std::memory_order_relaxed);
 }
 
 // Board episode publish (#307 composite census): #306 branch 6(e) --

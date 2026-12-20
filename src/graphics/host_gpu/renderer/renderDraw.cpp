@@ -1024,7 +1024,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw g62fmt314-register "
+				std::printf("NHL27PANELTRACE: src=draw g62ep315-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1067,24 +1067,61 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		// outside the drawaudit cap, so the cache scan can
 		// match by slot_id even when the stored row differs
 		// from this descriptor (#312 found=0 branch 3).
-		if (Common::Experiments::PanelTraceG62DrawRequestDue(board_composite_occ)) {
+		// #315: episode-forced requests bypass the milestone:
+		// while a published board episode is unsettled, the
+		// next board_composite draws carrying a g62 entry offer
+		// to the pure force state (offsets 0/600/1800 ms, cap
+		// 3/episode, 24/session) and request immediately. A
+		// milestone request inside an episode does not spend a
+		// forced slot (cache burst cap still bounds dumps).
+		// Settled episodes skip the clock and the entry scan.
+		static Common::Experiments::PanelTraceG62EpisodeForceState
+		    g62_episode_force;
+		const bool     g62_milestone_due =
+		    Common::Experiments::PanelTraceG62DrawRequestDue(board_composite_occ);
+		uint64_t       g62_published_episode = 0;
+		int64_t        g62_episode_accept_ms = -1;
+		Common::Experiments::PanelTraceEpisodeSnapshot(g62_published_episode,
+		                                               g62_episode_accept_ms);
+		if (g62_milestone_due ||
+		    !g62_episode_force.SettledFor(g62_published_episode)) {
 			for (size_t i = 0; i < tex_count; i++) {
 				const auto& entry = tex_entries[i];
 				if (!entry.g62 || entry.board) {
 					continue;
+				}
+				bool g62_episode_force_due = false;
+				if (!g62_milestone_due) {
+					const int64_t g62_now_ms =
+					    std::chrono::duration_cast<std::chrono::milliseconds>(
+					        std::chrono::steady_clock::now().time_since_epoch())
+					        .count();
+					g62_episode_force_due = g62_episode_force.Offer(
+					    g62_published_episode,
+					    g62_now_ms - g62_episode_accept_ms);
+				}
+				if (!g62_milestone_due && !g62_episode_force_due) {
+					break;
 				}
 				Common::Experiments::PanelTracePublishG62DrawImageId(
 				    entry.id_index, entry.id_generation);
 				const uint64_t requests =
 				    Common::Experiments::PanelTraceRequestG62Draw();
 				static uint64_t g62_drawaudit_lines = 0;
-				if (g62_drawaudit_lines < 16) {
-					++g62_drawaudit_lines;
-					std::printf("NHL27PANELTRACE: src=draw g62fmt314-drawaudit "
+				// #315: every episode-forced request logs (bound
+				// 24 by the force cap), outside the milestone
+				// audit cap, so a zero-dump verdict can name
+				// request-issued vs never-requested.
+				if (g62_episode_force_due || g62_drawaudit_lines < 16) {
+					if (!g62_episode_force_due) {
+						++g62_drawaudit_lines;
+					}
+					std::printf("NHL27PANELTRACE: src=draw g62ep315-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
-					            "layout=%u pshash=0x%016llx\n",
+					            "layout=%u pshash=0x%016llx episode_force=%u "
+					            "episode=%llu forced=%llu\n",
 					            static_cast<unsigned long long>(tick),
 					            static_cast<unsigned long long>(board_composite_occ),
 					            static_cast<unsigned long long>(requests),
@@ -1093,7 +1130,14 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					            entry.pix_fmt, static_cast<long long>(entry.slot),
 					            entry.id_index, entry.id_generation, entry.desc_type,
 					            entry.view_fmt, entry.layout,
-					            static_cast<unsigned long long>(ps_hash));
+					            static_cast<unsigned long long>(ps_hash),
+					            g62_episode_force_due ? 1u : 0u,
+					            static_cast<unsigned long long>(
+					                g62_episode_force_due ? g62_published_episode
+					                                      : 0),
+					            static_cast<unsigned long long>(
+					                g62_episode_force_due ? g62_episode_force.forced
+					                                      : 0));
 					std::fflush(stdout);
 				}
 				break;
@@ -1195,7 +1239,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "g62fmt314=1 "
+		            "g62ep315=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),

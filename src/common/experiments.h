@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 bufwit317;
+// Board-composite g71/g62 registries (#311 compositeps318;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 bufwit317):
+// Board-composite g62 draw-request witness (#312 compositeps318):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -538,7 +538,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 bufwit317):
+// Board-episode-forced g62 bind_draw witness (#315 compositeps318):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -610,7 +610,7 @@ struct PanelTraceG62EpisodeForceState {
 
 
 // Buffer census lane (#316, kept as control in #317
-// bufwit317; content witness core below the census):
+// compositeps318; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -639,27 +639,27 @@ struct PanelTraceG62EpisodeForceState {
 // state, fixture-extractable verbatim; the draw TU owns
 // formatting and the mutex. Log-only; PanelTraceProbe
 // bit 61 gates it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelBufWit317FirstCap      = 64;
-inline constexpr uint64_t kPanelBufWit317PerEpisodeCap = 8;
-inline constexpr uint64_t kPanelBufWit317SessionCap    = 128;
-inline constexpr uint64_t kPanelBufWit317DistinctCap   = 512;
-inline constexpr uint64_t kPanelBufWit317CountersCap   = 8;
-inline constexpr uint64_t kPanelBufWit317WorstLines =
-    kPanelBufWit317SessionCap + 1 + kPanelBufWit317CountersCap;
-[[nodiscard]] constexpr bool PanelTraceBufWit317Wanted(
+inline constexpr uint64_t kPanelCompositePs318FirstCap      = 64;
+inline constexpr uint64_t kPanelCompositePs318PerEpisodeCap = 8;
+inline constexpr uint64_t kPanelCompositePs318SessionCap    = 128;
+inline constexpr uint64_t kPanelCompositePs318DistinctCap   = 512;
+inline constexpr uint64_t kPanelCompositePs318CountersCap   = 8;
+inline constexpr uint64_t kPanelCompositePs318WorstLines =
+    kPanelCompositePs318SessionCap + 1 + kPanelCompositePs318CountersCap;
+[[nodiscard]] constexpr bool PanelTraceCompositePs318Wanted(
     bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
 	return board_tex && has_nonpanel_rt &&
 	       ps_hash == kPanelG71G62BoardPshash;
 }
 // Same FNV-style mix as the draw TU's PanelTraceHash, kept
 // pure here so the fixture tests the shipped signature hash.
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit317Hash(
+[[nodiscard]] constexpr uint64_t PanelTraceCompositePs318Hash(
     uint64_t seed, uint64_t value) noexcept {
 	uint64_t hash = seed ^ value;
 	hash *= 0x100000001b3ull;
 	return hash ^ (hash >> 29u);
 }
-struct PanelTraceBufWit317State {
+struct PanelTraceCompositePs318State {
 	enum class Reason : int { Suppress = 0, First, Episode, FirstEpisode };
 	struct Decision {
 		bool   emit          = false;
@@ -722,7 +722,7 @@ struct PanelTraceBufWit317State {
 		uint64_t slot  = key & (kDistinctSlots - 1);
 		for (uint64_t probe = 0; probe < kDistinctSlots; probe++) {
 			if (!distinct_used[slot]) {
-				if (distinct_count >= kPanelBufWit317DistinctCap) {
+				if (distinct_count >= kPanelCompositePs318DistinctCap) {
 					++distinct_overflow;
 					return;
 				}
@@ -762,20 +762,20 @@ struct PanelTraceBufWit317State {
 				ep_emitted      = 0;
 			}
 			if (episode != counters_episode &&
-			    counters_lines < kPanelBufWit317CountersCap) {
+			    counters_lines < kPanelCompositePs318CountersCap) {
 				counters_episode       = episode;
 				++counters_lines;
 				decision.counters_line = true;
 			}
 		}
-		const bool first_lane = first_emitted < kPanelBufWit317FirstCap;
+		const bool first_lane = first_emitted < kPanelCompositePs318FirstCap;
 		const bool ep_lane    = in_window && episode != 0 &&
-		                     ep_emitted < kPanelBufWit317PerEpisodeCap;
+		                     ep_emitted < kPanelCompositePs318PerEpisodeCap;
 		if (!first_lane && !ep_lane) {
 			++suppressed;
 			return decision;
 		}
-		if (emitted >= kPanelBufWit317SessionCap) {
+		if (emitted >= kPanelCompositePs318SessionCap) {
 			++suppressed;
 			if (!cap_logged) {
 				cap_logged        = true;
@@ -797,20 +797,20 @@ struct PanelTraceBufWit317State {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceBufWit317ReasonName(
-    PanelTraceBufWit317State::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceCompositePs318ReasonName(
+    PanelTraceCompositePs318State::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceBufWit317State::Reason::First: return "first";
-		case PanelTraceBufWit317State::Reason::Episode: return "episode";
-		case PanelTraceBufWit317State::Reason::FirstEpisode:
+		case PanelTraceCompositePs318State::Reason::First: return "first";
+		case PanelTraceCompositePs318State::Reason::Episode: return "episode";
+		case PanelTraceCompositePs318State::Reason::FirstEpisode:
 			return "first_episode";
-		case PanelTraceBufWit317State::Reason::Suppress: break;
+		case PanelTraceCompositePs318State::Reason::Suppress: break;
 	}
 	return "suppress";
 }
 
 
-// Descriptor-buffer content witness (#317 bufwit317):
+// Descriptor-buffer content witness (#317 compositeps318):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -838,19 +838,19 @@ struct PanelTraceBufWit317State {
 // (hex payload at most 2172 B each) on top of the census
 // lane's 137 cap. Log-only; PanelTraceProbe bit 61 gates
 // it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelBufWit317RangeCount           = 3;
-inline constexpr uint64_t kPanelBufWit317DumpCapPerEpisode    = 3;
-inline constexpr uint64_t kPanelBufWit317HashCapPerEpisode    = 512;
-inline constexpr uint64_t kPanelBufWit317EpisodeCap           = 8;
-inline constexpr uint64_t kPanelBufWit317SessionDumpCap =
-    kPanelBufWit317RangeCount * kPanelBufWit317DumpCapPerEpisode *
-    kPanelBufWit317EpisodeCap;
-inline constexpr uint64_t kPanelBufWit317MaxRangeSize         = 4096;
-inline constexpr uint64_t kPanelBufWit317CensusedMaxRangeSize = 2172;
-inline constexpr int64_t  kPanelBufWit317WindowMs             = 10000;
+inline constexpr uint64_t kPanelCompositePs318RangeCount           = 3;
+inline constexpr uint64_t kPanelCompositePs318DumpCapPerEpisode    = 3;
+inline constexpr uint64_t kPanelCompositePs318HashCapPerEpisode    = 512;
+inline constexpr uint64_t kPanelCompositePs318EpisodeCap           = 8;
+inline constexpr uint64_t kPanelCompositePs318SessionDumpCap =
+    kPanelCompositePs318RangeCount * kPanelCompositePs318DumpCapPerEpisode *
+    kPanelCompositePs318EpisodeCap;
+inline constexpr uint64_t kPanelCompositePs318MaxRangeSize         = 4096;
+inline constexpr uint64_t kPanelCompositePs318CensusedMaxRangeSize = 2172;
+inline constexpr int64_t  kPanelCompositePs318WindowMs             = 10000;
 // FNV-1a 64 over the range bytes; pure so the fixture tests
 // the shipped content hash (empty input = offset basis).
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit317ContentHash(
+[[nodiscard]] constexpr uint64_t PanelTraceCompositePs318ContentHash(
     const uint8_t* bytes, uint64_t size) noexcept {
 	uint64_t hash = 0xcbf29ce484222325ull;
 	for (uint64_t i = 0; i < size; i++) {
@@ -859,13 +859,13 @@ inline constexpr int64_t  kPanelBufWit317WindowMs             = 10000;
 	}
 	return hash;
 }
-struct PanelTraceBufWit317WitnessState {
+struct PanelTraceCompositePs318WitnessState {
 	enum class Reason : int { None = 0, VariantBurst, HashChange };
 	struct Decision {
 		bool   dump   = false;
 		Reason reason = Reason::None;
 	};
-	static constexpr uint64_t kRanges = kPanelBufWit317RangeCount;
+	static constexpr uint64_t kRanges = kPanelCompositePs318RangeCount;
 	static constexpr uint64_t kSizes  = 3; // censused variants per range
 
 	uint64_t episode         = 0;
@@ -901,12 +901,12 @@ struct PanelTraceBufWit317WitnessState {
 	// only when a hash eval was granted.
 	[[nodiscard]] bool WantHash(uint64_t ep, int64_t ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    ms_since_accept > kPanelBufWit317WindowMs ||
-		    total_dumps >= kPanelBufWit317SessionDumpCap) {
+		    ms_since_accept > kPanelCompositePs318WindowMs ||
+		    total_dumps >= kPanelCompositePs318SessionDumpCap) {
 			return false;
 		}
 		NoteEpisode(ep);
-		if (hash_evals_ep >= kPanelBufWit317HashCapPerEpisode) {
+		if (hash_evals_ep >= kPanelCompositePs318HashCapPerEpisode) {
 			return false;
 		}
 		++hash_evals_ep;
@@ -930,7 +930,7 @@ struct PanelTraceBufWit317WitnessState {
 			++read_fail;
 			return decision;
 		}
-		if (size == 0 || size > kPanelBufWit317MaxRangeSize) {
+		if (size == 0 || size > kPanelCompositePs318MaxRangeSize) {
 			++oversize;
 			return decision;
 		}
@@ -962,8 +962,8 @@ struct PanelTraceBufWit317WitnessState {
 		if (changed) {
 			++hash_changes;
 		}
-		if (dumps_ep[range] >= kPanelBufWit317DumpCapPerEpisode ||
-		    total_dumps >= kPanelBufWit317SessionDumpCap) {
+		if (dumps_ep[range] >= kPanelCompositePs318DumpCapPerEpisode ||
+		    total_dumps >= kPanelCompositePs318SessionDumpCap) {
 			return decision;
 		}
 		bool variant = true;
@@ -990,14 +990,185 @@ struct PanelTraceBufWit317WitnessState {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceBufWit317WitnessReasonName(
-    PanelTraceBufWit317WitnessState::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceCompositePs318WitnessReasonName(
+    PanelTraceCompositePs318WitnessState::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceBufWit317WitnessState::Reason::VariantBurst:
+		case PanelTraceCompositePs318WitnessState::Reason::VariantBurst:
 			return "variant_burst";
-		case PanelTraceBufWit317WitnessState::Reason::HashChange:
+		case PanelTraceCompositePs318WitnessState::Reason::HashChange:
 			return "hash_change";
-		case PanelTraceBufWit317WitnessState::Reason::None: break;
+		case PanelTraceCompositePs318WitnessState::Reason::None: break;
+	}
+	return "none";
+}
+
+
+// PS/sampler/RT state witness (#318 compositeps318):
+// #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
+// views of static vertex geometry+UV (hashes identical
+// eps1-3, zero zeroed records), so the ranges are
+// acquitted as row-content carriers and the fault is
+// downstream / in sampled content. Playing/other rows
+// are quads in the SAME draw, so global PS state can
+// only blank playing-team rows by interacting with
+// per-quad data; this lane witnesses what still varies:
+// bound image identities/views, sampler state, the
+// unwitnessed descriptor inputs (v0.3 262144 churn addr,
+// v0.4 25600000 static, p0.0 90864/100580/107296, p0.1
+// 57344, p0.2 288), RT identity and blend/write state.
+// Hash-first, episode-tied like #317: cap 512 hash
+// evals/episode; dump the full state tuple on tuple
+// change or on a not-yet-dumped index-count variant at
+// the g62 burst offsets 0/600/1800 ms; cap 3
+// dumps/episode, 72/session. The tuple hash is computed
+// in the draw TU and EXCLUDES measured churn terms
+// (v0.3 addr/key, push, shader_data, user_data hashes --
+// printed, not hashed); the last tuple is remembered
+// per index-count variant class (12/24/120/192/other)
+// so the variant cycle itself is not a change.
+// Hash-change dumps reserve the last episode slot for
+// burst coverage until 1800 ms, so a churning tuple
+// cannot starve the burst specimen. No RT readback:
+// reading the RT post-draw would perturb the pipeline
+// being measured. Pure state, fixture-extractable
+// verbatim. Volume on #317 numbers: matching 352310,
+// 4 episodes, hash cap 512 hit in eps2-3 (in-window
+// rate above 51/s), so burst offsets 0/600/1800 ms land
+// before cap exhaustion; dumps at most 3/episode (12 at
+// 4 episodes), 72/session hard cap. Log-only;
+// PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
+// kills it.
+inline constexpr uint64_t kPanelCompositePs318PsDumpCapPerEpisode = 3;
+inline constexpr uint64_t kPanelCompositePs318PsHashCapPerEpisode = 512;
+inline constexpr uint64_t kPanelCompositePs318PsSessionDumpCap    = 72;
+inline constexpr uint64_t kPanelCompositePs318PsVariantCount      = 5;
+inline constexpr int64_t  kPanelCompositePs318PsWindowMs          = 10000;
+// Index-count variant class: censused 12/120/192 plus
+// the ep4 idx24 specimen; anything else is class 4.
+[[nodiscard]] constexpr uint64_t PanelTraceCompositePs318Variant(
+    uint32_t index_count) noexcept {
+	if (index_count <= 12) {
+		return 0;
+	}
+	if (index_count <= 24) {
+		return 1;
+	}
+	if (index_count <= 120) {
+		return 2;
+	}
+	if (index_count <= 192) {
+		return 3;
+	}
+	return 4;
+}
+struct PanelTraceCompositePs318PsState {
+	enum class Reason : int { None = 0, StateBurst, StateChange };
+	struct Decision {
+		bool   dump   = false;
+		Reason reason = Reason::None;
+	};
+	static constexpr uint64_t kVariants =
+	    kPanelCompositePs318PsVariantCount;
+
+	uint64_t episode       = 0;
+	uint64_t hash_evals_ep = 0;
+	uint64_t hash_evals    = 0;
+	uint64_t dumps_ep      = 0;
+	uint64_t total_dumps   = 0;
+	uint64_t hash_changes  = 0;
+	uint64_t burst_dumps   = 0;
+	bool     dumped_variant_ep[kVariants] {};
+	uint64_t last_tuple[kVariants] {};
+	bool     tuple_seen[kVariants] {};
+
+	void NoteEpisode(uint64_t ep) noexcept {
+		if (ep != episode) {
+			episode       = ep;
+			hash_evals_ep = 0;
+			dumps_ep      = 0;
+			for (uint64_t v = 0; v < kVariants; v++) {
+				dumped_variant_ep[v] = false;
+			}
+		}
+	}
+	// One matching draw inside the episode window: true =
+	// hash the state tuple on this draw (counts one hash
+	// eval). Outside the window / past the caps the
+	// witness is silent.
+	[[nodiscard]] bool WantHash(uint64_t ep,
+	                            int64_t  ms_since_accept) noexcept {
+		if (ep == 0 || ms_since_accept < 0 ||
+		    ms_since_accept > kPanelCompositePs318PsWindowMs ||
+		    total_dumps >= kPanelCompositePs318PsSessionDumpCap) {
+			return false;
+		}
+		NoteEpisode(ep);
+		if (hash_evals_ep >=
+		    kPanelCompositePs318PsHashCapPerEpisode) {
+			return false;
+		}
+		++hash_evals_ep;
+		++hash_evals;
+		return true;
+	}
+	// One hash-granted draw. changed = tuple differs from
+	// the last tuple for this index-count variant class
+	// (first sight of a variant is not a change; it dumps
+	// via burst). Burst dumps a not-yet-dumped variant at
+	// the g62 offsets; hash-change dumps immediately but
+	// reserves the last episode slot for burst coverage
+	// until the 1800 ms offset has passed.
+	Decision Offer(uint64_t ep, int64_t ms_since_accept,
+	               uint32_t index_count, uint64_t tuple_hash) noexcept {
+		Decision decision;
+		NoteEpisode(ep);
+		const uint64_t variant =
+		    PanelTraceCompositePs318Variant(index_count);
+		const bool changed = tuple_seen[variant] &&
+		                     tuple_hash != last_tuple[variant];
+		tuple_seen[variant] = true;
+		last_tuple[variant] = tuple_hash;
+		if (changed) {
+			++hash_changes;
+		}
+		if (dumps_ep >= kPanelCompositePs318PsDumpCapPerEpisode ||
+		    total_dumps >= kPanelCompositePs318PsSessionDumpCap) {
+			return decision;
+		}
+		const uint64_t burst_index =
+		    dumps_ep < 2 ? dumps_ep : 2;
+		const bool burst_due =
+		    ms_since_accept >=
+		    kPanelG62EpisodeForceOffsetMs[burst_index];
+		if (!dumped_variant_ep[variant] && burst_due) {
+			decision.dump   = true;
+			decision.reason = Reason::StateBurst;
+			++burst_dumps;
+		} else if (changed &&
+		           (dumps_ep + 1 <
+		                kPanelCompositePs318PsDumpCapPerEpisode ||
+		            ms_since_accept >=
+		                kPanelG62EpisodeForceOffsetMs[2])) {
+			decision.dump   = true;
+			decision.reason = Reason::StateChange;
+		} else {
+			return decision;
+		}
+		dumped_variant_ep[variant] = true;
+		++dumps_ep;
+		++total_dumps;
+		return decision;
+	}
+};
+[[nodiscard]] constexpr const char*
+PanelTraceCompositePs318PsReasonName(
+    PanelTraceCompositePs318PsState::Reason reason) noexcept {
+	switch (reason) {
+		case PanelTraceCompositePs318PsState::Reason::StateBurst:
+			return "state_burst";
+		case PanelTraceCompositePs318PsState::Reason::StateChange:
+			return "state_change";
+		case PanelTraceCompositePs318PsState::Reason::None: break;
 	}
 	return "none";
 }

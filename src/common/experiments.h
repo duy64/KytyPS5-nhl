@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 bufcensus316;
+// Board-composite g71/g62 registries (#311 bufwit317;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 bufcensus316):
+// Board-composite g62 draw-request witness (#312 bufwit317):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -538,7 +538,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 bufcensus316):
+// Board-episode-forced g62 bind_draw witness (#315 bufwit317):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -609,7 +609,8 @@ struct PanelTraceG62EpisodeForceState {
 
 
 
-// Buffer/vertex census first-N lane (#316 bufcensus316):
+// Buffer census lane (#316, kept as control in #317
+// bufwit317; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -638,27 +639,27 @@ struct PanelTraceG62EpisodeForceState {
 // state, fixture-extractable verbatim; the draw TU owns
 // formatting and the mutex. Log-only; PanelTraceProbe
 // bit 61 gates it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelBufCensus316FirstCap      = 64;
-inline constexpr uint64_t kPanelBufCensus316PerEpisodeCap = 8;
-inline constexpr uint64_t kPanelBufCensus316SessionCap    = 128;
-inline constexpr uint64_t kPanelBufCensus316DistinctCap   = 512;
-inline constexpr uint64_t kPanelBufCensus316CountersCap   = 8;
-inline constexpr uint64_t kPanelBufCensus316WorstLines =
-    kPanelBufCensus316SessionCap + 1 + kPanelBufCensus316CountersCap;
-[[nodiscard]] constexpr bool PanelTraceBufCensus316Wanted(
+inline constexpr uint64_t kPanelBufWit317FirstCap      = 64;
+inline constexpr uint64_t kPanelBufWit317PerEpisodeCap = 8;
+inline constexpr uint64_t kPanelBufWit317SessionCap    = 128;
+inline constexpr uint64_t kPanelBufWit317DistinctCap   = 512;
+inline constexpr uint64_t kPanelBufWit317CountersCap   = 8;
+inline constexpr uint64_t kPanelBufWit317WorstLines =
+    kPanelBufWit317SessionCap + 1 + kPanelBufWit317CountersCap;
+[[nodiscard]] constexpr bool PanelTraceBufWit317Wanted(
     bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
 	return board_tex && has_nonpanel_rt &&
 	       ps_hash == kPanelG71G62BoardPshash;
 }
 // Same FNV-style mix as the draw TU's PanelTraceHash, kept
 // pure here so the fixture tests the shipped signature hash.
-[[nodiscard]] constexpr uint64_t PanelTraceBufCensus316Hash(
+[[nodiscard]] constexpr uint64_t PanelTraceBufWit317Hash(
     uint64_t seed, uint64_t value) noexcept {
 	uint64_t hash = seed ^ value;
 	hash *= 0x100000001b3ull;
 	return hash ^ (hash >> 29u);
 }
-struct PanelTraceBufCensus316State {
+struct PanelTraceBufWit317State {
 	enum class Reason : int { Suppress = 0, First, Episode, FirstEpisode };
 	struct Decision {
 		bool   emit          = false;
@@ -686,6 +687,31 @@ struct PanelTraceBufCensus316State {
 	bool     last_key_valid    = false;
 	uint64_t distinct_keys[kDistinctSlots] {};
 	bool     distinct_used[kDistinctSlots] {};
+	// #317: user_data/ps_user_data hashes are out of the
+	// signature key (#316: distinct on all 88 census
+	// lines, distinct_overflow 266750 while the shape is
+	// only 3 variants); churn is counted separately here
+	// so distinct measures shape again. Counts stay in
+	// the key (draw TU). Residual key churn: v0.3 addr
+	// (19 addrs in #316), push/ps_shader_data (32 each).
+	uint64_t user_data_churn    = 0;
+	uint64_t ps_user_data_churn = 0;
+	uint64_t last_user_data_hash    = 0;
+	uint64_t last_ps_user_data_hash = 0;
+	bool     user_data_seen         = false;
+	void NoteUserData(uint64_t user_hash, uint64_t ps_hash) noexcept {
+		if (user_data_seen) {
+			if (user_hash != last_user_data_hash) {
+				++user_data_churn;
+			}
+			if (ps_hash != last_ps_user_data_hash) {
+				++ps_user_data_churn;
+			}
+		}
+		user_data_seen         = true;
+		last_user_data_hash    = user_hash;
+		last_ps_user_data_hash = ps_hash;
+	}
 
 	void NoteDistinct(uint64_t key) noexcept {
 		if (last_key_valid && key == last_key) {
@@ -696,7 +722,7 @@ struct PanelTraceBufCensus316State {
 		uint64_t slot  = key & (kDistinctSlots - 1);
 		for (uint64_t probe = 0; probe < kDistinctSlots; probe++) {
 			if (!distinct_used[slot]) {
-				if (distinct_count >= kPanelBufCensus316DistinctCap) {
+				if (distinct_count >= kPanelBufWit317DistinctCap) {
 					++distinct_overflow;
 					return;
 				}
@@ -736,20 +762,20 @@ struct PanelTraceBufCensus316State {
 				ep_emitted      = 0;
 			}
 			if (episode != counters_episode &&
-			    counters_lines < kPanelBufCensus316CountersCap) {
+			    counters_lines < kPanelBufWit317CountersCap) {
 				counters_episode       = episode;
 				++counters_lines;
 				decision.counters_line = true;
 			}
 		}
-		const bool first_lane = first_emitted < kPanelBufCensus316FirstCap;
+		const bool first_lane = first_emitted < kPanelBufWit317FirstCap;
 		const bool ep_lane    = in_window && episode != 0 &&
-		                     ep_emitted < kPanelBufCensus316PerEpisodeCap;
+		                     ep_emitted < kPanelBufWit317PerEpisodeCap;
 		if (!first_lane && !ep_lane) {
 			++suppressed;
 			return decision;
 		}
-		if (emitted >= kPanelBufCensus316SessionCap) {
+		if (emitted >= kPanelBufWit317SessionCap) {
 			++suppressed;
 			if (!cap_logged) {
 				cap_logged        = true;
@@ -771,16 +797,209 @@ struct PanelTraceBufCensus316State {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceBufCensus316ReasonName(
-    PanelTraceBufCensus316State::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceBufWit317ReasonName(
+    PanelTraceBufWit317State::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceBufCensus316State::Reason::First: return "first";
-		case PanelTraceBufCensus316State::Reason::Episode: return "episode";
-		case PanelTraceBufCensus316State::Reason::FirstEpisode:
+		case PanelTraceBufWit317State::Reason::First: return "first";
+		case PanelTraceBufWit317State::Reason::Episode: return "episode";
+		case PanelTraceBufWit317State::Reason::FirstEpisode:
 			return "first_episode";
-		case PanelTraceBufCensus316State::Reason::Suppress: break;
+		case PanelTraceBufWit317State::Reason::Suppress: break;
 	}
 	return "suppress";
+}
+
+
+// Descriptor-buffer content witness (#317 bufwit317):
+// #316 branch 1 -- the board_composite draw is vertex-less
+// (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
+// counts 12/120/192 = 2/20/32 quads) and its vertex-stage
+// descriptor buffers v0.0/v0.1/v0.2 scale exactly per quad
+// (32/176/272, 252/1404/2172, 160/880/1360), so the row
+// table, if any, is in those three ranges. This lane
+// witnesses their CONTENT, episode-tied only: hash-first
+// on matching draws inside the published episode window
+// (PanelTraceEpisodeWindow, 10 s; the g62 episode-force
+// publish), dump on content-hash change per range+size or
+// on a not-yet-dumped size at the g62 burst offsets
+// 0/600/1800 ms, cap 3 dumps/episode/range and 72/session
+// (8 episodes), hash evals capped 512/episode. Range size
+// is bounded to the censused size and refused above 4096
+// (censused max 2172) -- never the whole allocation.
+// Guest bytes are read in the draw TU via
+// LibKernel::Memory::TryReadBacking (the textureCache
+// paneldump guest-snapshot path: fails closed when the
+// range is unbacked, no ObtainBuffer/FindBuffer, so no
+// binding-state perturbation); this core is pure and
+// fixture-extractable verbatim. Volume on #316 numbers:
+// matching 267262/150 min = 29.7/s, ~297 matching draws
+// per 10 s window, so the 512 hash cap covers a full
+// window with headroom; worst added lines 72 dump lines
+// (hex payload at most 2172 B each) on top of the census
+// lane's 137 cap. Log-only; PanelTraceProbe bit 61 gates
+// it, KYTY_PANELTRACE=0 kills it.
+inline constexpr uint64_t kPanelBufWit317RangeCount           = 3;
+inline constexpr uint64_t kPanelBufWit317DumpCapPerEpisode    = 3;
+inline constexpr uint64_t kPanelBufWit317HashCapPerEpisode    = 512;
+inline constexpr uint64_t kPanelBufWit317EpisodeCap           = 8;
+inline constexpr uint64_t kPanelBufWit317SessionDumpCap =
+    kPanelBufWit317RangeCount * kPanelBufWit317DumpCapPerEpisode *
+    kPanelBufWit317EpisodeCap;
+inline constexpr uint64_t kPanelBufWit317MaxRangeSize         = 4096;
+inline constexpr uint64_t kPanelBufWit317CensusedMaxRangeSize = 2172;
+inline constexpr int64_t  kPanelBufWit317WindowMs             = 10000;
+// FNV-1a 64 over the range bytes; pure so the fixture tests
+// the shipped content hash (empty input = offset basis).
+[[nodiscard]] constexpr uint64_t PanelTraceBufWit317ContentHash(
+    const uint8_t* bytes, uint64_t size) noexcept {
+	uint64_t hash = 0xcbf29ce484222325ull;
+	for (uint64_t i = 0; i < size; i++) {
+		hash ^= bytes[i];
+		hash *= 0x100000001b3ull;
+	}
+	return hash;
+}
+struct PanelTraceBufWit317WitnessState {
+	enum class Reason : int { None = 0, VariantBurst, HashChange };
+	struct Decision {
+		bool   dump   = false;
+		Reason reason = Reason::None;
+	};
+	static constexpr uint64_t kRanges = kPanelBufWit317RangeCount;
+	static constexpr uint64_t kSizes  = 3; // censused variants per range
+
+	uint64_t episode         = 0;
+	uint64_t hash_evals_ep   = 0;
+	uint64_t hash_evals      = 0;
+	uint64_t dumps_ep[kRanges] {};
+	uint64_t dumped_size_ep[kRanges][kSizes] {};
+	uint64_t total_dumps     = 0;
+	uint64_t hash_changes    = 0;
+	uint64_t read_fail       = 0;
+	uint64_t oversize        = 0;
+	uint64_t unexpected_size = 0;
+	uint64_t slot_size[kRanges][kSizes] {};
+	uint64_t slot_hash[kRanges][kSizes] {};
+	bool     slot_used[kRanges][kSizes] {};
+
+	void NoteEpisode(uint64_t ep) noexcept {
+		if (ep != episode) {
+			episode       = ep;
+			hash_evals_ep = 0;
+			for (uint64_t r = 0; r < kRanges; r++) {
+				dumps_ep[r] = 0;
+				for (uint64_t s = 0; s < kSizes; s++) {
+					dumped_size_ep[r][s] = 0;
+				}
+			}
+		}
+	}
+	// One matching draw inside the episode window: true =
+	// read+hash the three ranges on this draw (counts one
+	// hash eval). Outside the window / past the caps the
+	// witness is silent; counters keep counting via Offer
+	// only when a hash eval was granted.
+	[[nodiscard]] bool WantHash(uint64_t ep, int64_t ms_since_accept) noexcept {
+		if (ep == 0 || ms_since_accept < 0 ||
+		    ms_since_accept > kPanelBufWit317WindowMs ||
+		    total_dumps >= kPanelBufWit317SessionDumpCap) {
+			return false;
+		}
+		NoteEpisode(ep);
+		if (hash_evals_ep >= kPanelBufWit317HashCapPerEpisode) {
+			return false;
+		}
+		++hash_evals_ep;
+		++hash_evals;
+		return true;
+	}
+	// One range on one hash-granted draw. read_ok=false is a
+	// TryReadBacking refusal (counted, never dumped);
+	// size 0 or above the bound is refused+counted before
+	// any byte is trusted.
+	Decision Offer(uint64_t ep, int64_t ms_since_accept, uint64_t range,
+	               uint64_t size, uint64_t content_hash,
+	               bool read_ok) noexcept {
+		Decision decision;
+		if (range >= kRanges) {
+			++unexpected_size;
+			return decision;
+		}
+		NoteEpisode(ep);
+		if (!read_ok) {
+			++read_fail;
+			return decision;
+		}
+		if (size == 0 || size > kPanelBufWit317MaxRangeSize) {
+			++oversize;
+			return decision;
+		}
+		uint64_t slot  = kSizes;
+		uint64_t free_ = kSizes;
+		for (uint64_t s = 0; s < kSizes; s++) {
+			if (slot_used[range][s] && slot_size[range][s] == size) {
+				slot = s;
+			}
+			if (!slot_used[range][s] && free_ == kSizes) {
+				free_ = s;
+			}
+		}
+		bool changed = false;
+		if (slot != kSizes) {
+			changed            = content_hash != slot_hash[range][slot];
+			slot_hash[range][slot] = content_hash;
+		} else if (free_ != kSizes) {
+			slot_used[range][free_] = true;
+			slot_size[range][free_] = size;
+			slot_hash[range][free_] = content_hash;
+		} else {
+			// A fourth size for this range: not censused in
+			// #316. Counted; treated as changed so the dump
+			// cap can still capture one specimen.
+			++unexpected_size;
+			changed = true;
+		}
+		if (changed) {
+			++hash_changes;
+		}
+		if (dumps_ep[range] >= kPanelBufWit317DumpCapPerEpisode ||
+		    total_dumps >= kPanelBufWit317SessionDumpCap) {
+			return decision;
+		}
+		bool variant = true;
+		for (uint64_t s = 0; s < kSizes; s++) {
+			if (dumped_size_ep[range][s] == size) {
+				variant = false;
+			}
+		}
+		const bool burst_due =
+		    ms_since_accept >=
+		    kPanelG62EpisodeForceOffsetMs[dumps_ep[range]];
+		if (changed) {
+			decision.dump   = true;
+			decision.reason = Reason::HashChange;
+		} else if (variant && burst_due) {
+			decision.dump   = true;
+			decision.reason = Reason::VariantBurst;
+		} else {
+			return decision;
+		}
+		dumped_size_ep[range][dumps_ep[range]] = size;
+		++dumps_ep[range];
+		++total_dumps;
+		return decision;
+	}
+};
+[[nodiscard]] constexpr const char* PanelTraceBufWit317WitnessReasonName(
+    PanelTraceBufWit317WitnessState::Reason reason) noexcept {
+	switch (reason) {
+		case PanelTraceBufWit317WitnessState::Reason::VariantBurst:
+			return "variant_burst";
+		case PanelTraceBufWit317WitnessState::Reason::HashChange:
+			return "hash_change";
+		case PanelTraceBufWit317WitnessState::Reason::None: break;
+	}
+	return "none";
 }
 
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's

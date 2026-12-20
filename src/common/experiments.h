@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 g62fmt314;
+// Board-composite g71/g62 registries (#311 g62ep315;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 g62fmt314):
+// Board-composite g62 draw-request witness (#312 g62ep315):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -513,19 +513,99 @@ inline uint64_t PanelTraceRequestG62Draw() noexcept {
 inline std::atomic<uint64_t> g_panel_episode_id {0};
 inline std::atomic<int64_t>  g_panel_episode_accept_ms {-1};
 inline void PanelTracePublishEpisode(uint64_t episode, int64_t accept_ms) noexcept {
+	// #315: accept_ms first, episode id release -- a reader that
+	// acquire-loads the new id is guaranteed the matching
+	// accept_ms (the g62 episode force must never expire-mark a
+	// new episode read against a stale accept_ms).
 	g_panel_episode_accept_ms.store(accept_ms, std::memory_order_relaxed);
-	g_panel_episode_id.store(episode, std::memory_order_relaxed);
+	g_panel_episode_id.store(episode, std::memory_order_release);
+}
+// #315: consistent (episode, accept_ms) snapshot, acquire pair
+// with the release publish above.
+inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
+                                      int64_t&  accept_ms_out) noexcept {
+	episode_out   = g_panel_episode_id.load(std::memory_order_acquire);
+	accept_ms_out = g_panel_episode_accept_ms.load(std::memory_order_relaxed);
 }
 // True inside the published episode window; episode_out always carries
 // the last published episode (0 = none yet) so crest-tier lines outside
 // a window still name the nearest episode.
 [[nodiscard]] inline bool PanelTraceEpisodeWindow(int64_t now_ms,
                                                   uint64_t& episode_out) noexcept {
-	episode_out              = g_panel_episode_id.load(std::memory_order_relaxed);
-	const int64_t accept_ms  = g_panel_episode_accept_ms.load(std::memory_order_relaxed);
+	int64_t accept_ms        = -1;
+	PanelTraceEpisodeSnapshot(episode_out, accept_ms);
 	return episode_out != 0 && accept_ms >= 0 && now_ms >= accept_ms &&
 	       now_ms - accept_ms <= 10000;
 }
+
+// Board-episode-forced g62 bind_draw witness (#315 g62ep315):
+// #314 fmtcode 9 worked (drawpoll found=1 found_via=id
+// id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
+// idmatch=1 forced=1) but only 5 g62 enqueues landed all
+// session (occ 1,4,8,16,64), 1 pool=first dump of a static
+// index table, and ZERO board-window-tied g62 dumps across
+// episodes 1-4 (g71 burst dumps landed): the draw request
+// above is milestone-gated and the cache throttle is
+// milestone/wall-gated, and no milestone fell in an episode
+// window, so the existing g62 episode burst never fired.
+// A blank/index dump without a board-window tie is not
+// acquittal. The draw TU therefore offers every
+// board_composite draw carrying a g62 entry to this pure
+// state while a published episode is unsettled: forced
+// requests at burst offsets 0/600/1800 ms inside the 10 s
+// episode window, cap 3/episode, 24/session (cache episode
+// cap 8), bypassing the request milestone. The cache TU
+// serves each request at the next FindTexture entry and,
+// for g62 bind_draw with a burst pending, consumes the
+// burst immediately (offsets ignored), bypassing throttle
+// milestone/wall and hash-dedup suppression (pool=burst).
+// SettledFor lets the draw TU skip the clock and entry scan
+// once an episode is spent or expired; an expired offer
+// settles its episode so resumed board draws never re-clock.
+inline constexpr uint64_t kPanelG62EpisodeForceCap        = 3;
+inline constexpr uint64_t kPanelG62EpisodeForceSessionCap = 24;
+inline constexpr int64_t  kPanelG62EpisodeForceWindowMs   = 10000;
+inline constexpr int64_t  kPanelG62EpisodeForceOffsetMs[kPanelG62EpisodeForceCap] = {
+    0, 600, 1800};
+struct PanelTraceG62EpisodeForceState {
+	uint64_t episode = 0; // episode being forced (0 = none yet)
+	uint64_t forced  = 0; // forced requests issued for episode
+	uint64_t total   = 0; // forced requests issued this session
+
+	// True when no offer for this published episode can fire:
+	// none published, or this episode already spent/expired.
+	[[nodiscard]] bool SettledFor(uint64_t published_episode) const noexcept {
+		return published_episode == 0 ||
+		       (published_episode == episode &&
+		        forced >= kPanelG62EpisodeForceCap) ||
+		       total >= kPanelG62EpisodeForceSessionCap;
+	}
+	// One board_composite draw carrying a g62 entry, ms since
+	// the episode was accepted. True = issue a forced request
+	// now. A too-early offer (< next burst offset) consumes
+	// nothing; an expired offer settles the episode.
+	bool Offer(uint64_t published_episode, int64_t ms_since_accept) noexcept {
+		if (published_episode == 0 || ms_since_accept < 0 ||
+		    total >= kPanelG62EpisodeForceSessionCap) {
+			return false;
+		}
+		if (published_episode != episode) {
+			episode = published_episode;
+			forced  = 0;
+		}
+		if (ms_since_accept > kPanelG62EpisodeForceWindowMs) {
+			forced = kPanelG62EpisodeForceCap; // expired: settle
+			return false;
+		}
+		if (forced >= kPanelG62EpisodeForceCap ||
+		    ms_since_accept < kPanelG62EpisodeForceOffsetMs[forced]) {
+			return false;
+		}
+		++forced;
+		++total;
+		return true;
+	}
+};
 
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's
 // reads of clean bytes on GPU-written pages through the backing.

@@ -1024,7 +1024,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw bufcensus316-register "
+				std::printf("NHL27PANELTRACE: src=draw bufwit317-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1116,7 +1116,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw bufcensus316-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw bufwit317-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1239,7 +1239,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "bufcensus316=1 "
+		            "bufwit317=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3113,7 +3113,8 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 }
 
 
-// Buffer/vertex census first-N lane (#316 bufcensus316):
+// Buffer census lane (#316, control) + descriptor
+// content witness (#317 bufwit317):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3129,10 +3130,16 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 // LogPanelTraceDraw / LogCompositeCensus in
 // ExecutePreparedDraw, after PrepareBindings and
 // PrepareGraphicsBindings, before AcquireVertexBuffers /
-// PrepareIndexBuffer. Guest descriptors only: never
-// ObtainBuffer / FindBuffer, never guest-memory content
-// reads (acquiring would perturb the binding state being
-// measured). Descriptor buffers are enumerable via
+// PrepareIndexBuffer. Census reads guest descriptors
+// only; the #317 witness additionally reads the three
+// censused vertex-stage descriptor ranges (v0.0/v0.1/
+// v0.2, bounded to censused size, cap 4096) inside
+// episode windows via LibKernel::Memory::TryReadBacking
+// -- the textureCache paneldump guest-snapshot path,
+// which fails closed on unbacked ranges. Never
+// ObtainBuffer / FindBuffer (acquiring would perturb
+// the binding state being measured) and never a direct
+// guest-pointer deref. Descriptor buffers are enumerable via
 // PreparedBindings::buffer_sources {address, size} with
 // buffers[] host offset/range and buffer_keys[] V# words
 // (pipeline/descriptors.h); that struct carries no
@@ -3143,7 +3150,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 // Own mutex/seq, independent of the PanelTraceDrawWanted
 // predicate; PanelTraceProbe bit 61 gates it,
 // KYTY_PANELTRACE=0 kills it. Log-only.
-struct BufCensus316List {
+struct BufWit317List {
 	char   buf[4096] = {};
 	size_t off       = 0;
 	template <typename... Args>
@@ -3161,7 +3168,7 @@ struct BufCensus316List {
 		off += static_cast<size_t>(written);
 	}
 };
-static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& draw,
+static void LogBufWit317(const CommandBuffer& buffer, const DrawCallInfo& draw,
                                const DrawEmitInfo& emit,
                                const DrawIndexBufferSource& index_source,
                                bool primitive_restart_enable,
@@ -3197,7 +3204,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 			}
 		}
 	}
-	if (!Exp::PanelTraceBufCensus316Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
+	if (!Exp::PanelTraceBufWit317Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
 		return;
 	}
 	const int64_t now_ms =
@@ -3209,7 +3216,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 
 	uint64_t key = 0xcbf29ce484222325ull;
 	const auto add = [&key](uint64_t value) {
-		key = Exp::PanelTraceBufCensus316Hash(key, value);
+		key = Exp::PanelTraceBufWit317Hash(key, value);
 	};
 
 	// Texture slot summary: proves each line is the same
@@ -3270,7 +3277,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 	const auto&    vp  = svp.viewports[0];
 	uint64_t       vp_hash = 0xcbf29ce484222325ull;
 	const auto     add_vp  = [&vp_hash](uint64_t value) {
-		vp_hash = Exp::PanelTraceBufCensus316Hash(vp_hash, value);
+		vp_hash = Exp::PanelTraceBufWit317Hash(vp_hash, value);
 	};
 	uint32_t vp_bits = 0;
 	std::memcpy(&vp_bits, &vp.xscale, sizeof(vp_bits));
@@ -3476,12 +3483,12 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 			uint64_t key_hash = 0xcbf29ce484222325ull;
 			if (i < bindings.buffer_keys.size()) {
 				const auto& value = bindings.buffer_keys[i].value;
-				key_hash = Exp::PanelTraceBufCensus316Hash(
+				key_hash = Exp::PanelTraceBufWit317Hash(
 				    key_hash, value.dword_count);
 				const uint32_t dwords =
 				    std::min<uint32_t>(value.dword_count, 8u);
 				for (uint32_t d = 0; d < dwords; d++) {
-					key_hash = Exp::PanelTraceBufCensus316Hash(
+					key_hash = Exp::PanelTraceBufWit317Hash(
 					    key_hash, value.dwords[d]);
 				}
 			}
@@ -3512,7 +3519,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 		}
 		data_count = bindings.shader_data.size();
 		for (const uint32_t dword: bindings.shader_data) {
-			data_hash = Exp::PanelTraceBufCensus316Hash(data_hash, dword);
+			data_hash = Exp::PanelTraceBufWit317Hash(data_hash, dword);
 		}
 		add(data_count);
 		add(data_hash);
@@ -3537,7 +3544,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 	uint64_t push_hash = 0xcbf29ce484222325ull;
 	if (pixel != nullptr) {
 		for (const uint32_t dword: pixel->push_dwords) {
-			push_hash = Exp::PanelTraceBufCensus316Hash(push_hash, dword);
+			push_hash = Exp::PanelTraceBufWit317Hash(push_hash, dword);
 		}
 	}
 	add(pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u);
@@ -3550,7 +3557,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 		user_data_count = vs_info.stage.resources->user_data.size();
 		for (const uint32_t dword: vs_info.stage.resources->user_data) {
 			user_data_hash =
-			    Exp::PanelTraceBufCensus316Hash(user_data_hash, dword);
+			    Exp::PanelTraceBufWit317Hash(user_data_hash, dword);
 		}
 	}
 	if (state.ps_input_info.stage) {
@@ -3559,31 +3566,34 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 		for (const uint32_t dword:
 		     state.ps_input_info.stage.resources->user_data) {
 			ps_user_data_hash =
-			    Exp::PanelTraceBufCensus316Hash(ps_user_data_hash, dword);
+			    Exp::PanelTraceBufWit317Hash(ps_user_data_hash, dword);
 		}
 	}
+	// #317: user_data/ps_user_data hashes leave the
+	// signature key (#316: distinct on all 88 lines,
+	// overflow 266750, shape only 3 variants); counts
+	// stay in the key, churn is counted separately
+	// (NoteUserData below) and printed on the lines.
 	add(user_data_count);
-	add(user_data_hash);
 	add(ps_user_data_count);
-	add(ps_user_data_hash);
 	uint64_t sampler_count    = 0;
 	uint64_t sampler_raw_hash = 0xcbf29ce484222325ull;
 	if (pixel != nullptr) {
 		sampler_count = pixel->samplers.size();
 		for (const auto sampler: pixel->samplers) {
-			sampler_raw_hash = Exp::PanelTraceBufCensus316Hash(
+			sampler_raw_hash = Exp::PanelTraceBufWit317Hash(
 			    sampler_raw_hash,
 			    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
 			        static_cast<VkSampler>(sampler))));
 		}
-		sampler_raw_hash = Exp::PanelTraceBufCensus316Hash(
+		sampler_raw_hash = Exp::PanelTraceBufWit317Hash(
 		    sampler_raw_hash, pixel->last_samplers.size());
 		for (const auto& value: pixel->last_samplers) {
-			sampler_raw_hash = Exp::PanelTraceBufCensus316Hash(
+			sampler_raw_hash = Exp::PanelTraceBufWit317Hash(
 			    sampler_raw_hash, value.dword_count);
 			const uint32_t dwords = std::min<uint32_t>(value.dword_count, 8u);
 			for (uint32_t d = 0; d < dwords; d++) {
-				sampler_raw_hash = Exp::PanelTraceBufCensus316Hash(
+				sampler_raw_hash = Exp::PanelTraceBufWit317Hash(
 				    sampler_raw_hash, value.dwords[d]);
 			}
 		}
@@ -3591,52 +3601,140 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 	add(sampler_count);
 	add(sampler_raw_hash);
 
-	static std::mutex                     bufcensus_mutex;
-	static Exp::PanelTraceBufCensus316State bufcensus;
-	std::lock_guard                       lock {bufcensus_mutex};
-	const auto decision = bufcensus.Offer(
+	static std::mutex                     bufwit_mutex;
+	static Exp::PanelTraceBufWit317State bufwit;
+	static Exp::PanelTraceBufWit317WitnessState bufwit_witness;
+	std::lock_guard                       lock {bufwit_mutex};
+	const auto decision = bufwit.Offer(
 	    key, episode, in_window, static_cast<uint64_t>(vb_num),
 	    static_cast<uint64_t>(attr_num), desc_count);
+	// #317 content witness, same predicate/mutex as the
+	// census: hash v0.0/v0.1/v0.2 on matching draws inside
+	// the published episode window (cap 512 evals/episode),
+	// dump hex on hash change or variant-at-burst-offset
+	// (cap 3/episode/range, 72/session; pure state in
+	// experiments.h). Ranges come from desc_entries (the
+	// censused buffer_sources), bounded to censused size;
+	// guest bytes via TryReadBacking only -- no
+	// ObtainBuffer/FindBuffer, no direct guest deref. A
+	// refused read or oversize range is counted on the
+	// counters line, never dumped and never acquitted.
+	bufwit.NoteUserData(user_data_hash, ps_user_data_hash);
+	uint64_t wit_episode   = 0;
+	int64_t  wit_accept_ms = -1;
+	Exp::PanelTraceEpisodeSnapshot(wit_episode, wit_accept_ms);
+	const int64_t wit_ms =
+	    wit_accept_ms >= 0 ? now_ms - wit_accept_ms : -1;
+	if (in_window && wit_episode == episode &&
+	    bufwit_witness.WantHash(episode, wit_ms)) {
+		for (size_t i = 0; i < desc_shown; i++) {
+			const auto& entry = desc_entries[i];
+			if (entry.stage_kind != 'v' || entry.stage != 0 ||
+			    entry.slot >= Exp::kPanelBufWit317RangeCount) {
+				continue;
+			}
+			std::array<uint8_t, Exp::kPanelBufWit317MaxRangeSize>
+			    bytes {};
+			const bool size_ok =
+			    entry.size != 0 && entry.size <= bytes.size();
+			const bool read_ok =
+			    size_ok && entry.addr != 0 &&
+			    LibKernel::Memory::TryReadBacking(
+			        entry.addr, bytes.data(), entry.size);
+			const uint64_t content_hash =
+			    read_ok ? Exp::PanelTraceBufWit317ContentHash(
+			                  bytes.data(), entry.size)
+			            : 0;
+			const auto wit = bufwit_witness.Offer(
+			    episode, wit_ms, entry.slot, entry.size,
+			    content_hash, read_ok);
+			if (!wit.dump) {
+				continue;
+			}
+			std::string hex;
+			hex.reserve(static_cast<size_t>(entry.size) * 2);
+			static constexpr char kHex[] = "0123456789abcdef";
+			for (uint64_t b = 0; b < entry.size; b++) {
+				hex.push_back(kHex[bytes[b] >> 4u]);
+				hex.push_back(kHex[bytes[b] & 0xfu]);
+			}
+			std::printf(
+			    "NHL27PANELTRACE: src=draw bufwit317-dump "
+			    "bufwit317=1 wit_seq=%llu episode=%llu "
+			    "range=v0.%u addr=0x%llx size=%llu "
+			    "index_count=%u reason=%s hash=0x%016llx "
+			    "ms=%lld matching=%llu hex=%s\n",
+			    static_cast<unsigned long long>(
+			        bufwit_witness.total_dumps),
+			    static_cast<unsigned long long>(episode),
+			    entry.slot,
+			    static_cast<unsigned long long>(entry.addr),
+			    static_cast<unsigned long long>(entry.size),
+			    draw.index_count,
+			    Exp::PanelTraceBufWit317WitnessReasonName(
+			        wit.reason),
+			    static_cast<unsigned long long>(content_hash),
+			    static_cast<long long>(wit_ms),
+			    static_cast<unsigned long long>(bufwit.matching),
+			    hex.c_str());
+			std::fflush(stdout);
+		}
+	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw bufcensus316-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw bufwit317-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
+		    "user_data_churn=%llu ps_user_data_churn=%llu "
+		    "wit_hash_evals=%llu wit_dumps=%llu "
+		    "wit_hash_changes=%llu wit_read_fail=%llu "
+		    "wit_oversize=%llu wit_unexpected_size=%llu "
 		    "counters_lines=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(bufcensus.matching),
-		    static_cast<unsigned long long>(bufcensus.emitted),
-		    static_cast<unsigned long long>(bufcensus.first_emitted),
-		    static_cast<unsigned long long>(bufcensus.ep_emitted),
+		    static_cast<unsigned long long>(bufwit.matching),
+		    static_cast<unsigned long long>(bufwit.emitted),
+		    static_cast<unsigned long long>(bufwit.first_emitted),
+		    static_cast<unsigned long long>(bufwit.ep_emitted),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(bufcensus.distinct_count),
-		    static_cast<unsigned long long>(bufcensus.distinct_overflow),
-		    static_cast<unsigned long long>(bufcensus.suppressed),
-		    static_cast<unsigned long long>(bufcensus.max_vb),
-		    static_cast<unsigned long long>(bufcensus.max_attr),
-		    static_cast<unsigned long long>(bufcensus.max_desc),
-		    static_cast<unsigned long long>(bufcensus.counters_lines));
+		    static_cast<unsigned long long>(bufwit.distinct_count),
+		    static_cast<unsigned long long>(bufwit.distinct_overflow),
+		    static_cast<unsigned long long>(bufwit.suppressed),
+		    static_cast<unsigned long long>(bufwit.max_vb),
+		    static_cast<unsigned long long>(bufwit.max_attr),
+		    static_cast<unsigned long long>(bufwit.max_desc),
+		    static_cast<unsigned long long>(bufwit.user_data_churn),
+		    static_cast<unsigned long long>(
+		        bufwit.ps_user_data_churn),
+		    static_cast<unsigned long long>(bufwit_witness.hash_evals),
+		    static_cast<unsigned long long>(bufwit_witness.total_dumps),
+		    static_cast<unsigned long long>(
+		        bufwit_witness.hash_changes),
+		    static_cast<unsigned long long>(bufwit_witness.read_fail),
+		    static_cast<unsigned long long>(bufwit_witness.oversize),
+		    static_cast<unsigned long long>(
+		        bufwit_witness.unexpected_size),
+		    static_cast<unsigned long long>(bufwit.counters_lines));
 		std::fflush(stdout);
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw bufcensus316-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw bufwit317-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(bufcensus.matching),
-		    static_cast<unsigned long long>(bufcensus.emitted),
+		    static_cast<unsigned long long>(bufwit.matching),
+		    static_cast<unsigned long long>(bufwit.emitted),
 		    static_cast<unsigned long long>(
-		        Exp::kPanelBufCensus316SessionCap),
+		        Exp::kPanelBufWit317SessionCap),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(bufcensus.distinct_count),
-		    static_cast<unsigned long long>(bufcensus.distinct_overflow),
-		    static_cast<unsigned long long>(bufcensus.suppressed),
-		    static_cast<unsigned long long>(bufcensus.max_vb),
-		    static_cast<unsigned long long>(bufcensus.max_attr),
-		    static_cast<unsigned long long>(bufcensus.max_desc));
+		    static_cast<unsigned long long>(bufwit.distinct_count),
+		    static_cast<unsigned long long>(bufwit.distinct_overflow),
+		    static_cast<unsigned long long>(bufwit.suppressed),
+		    static_cast<unsigned long long>(bufwit.max_vb),
+		    static_cast<unsigned long long>(bufwit.max_attr),
+		    static_cast<unsigned long long>(bufwit.max_desc));
 		std::fflush(stdout);
 	}
 	if (!decision.emit) {
@@ -3644,7 +3742,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 	}
 	// Lists are formatted only on emit (bounded lines);
 	// suppressed matching draws pay the hash + Offer only.
-	BufCensus316List vb_list;
+	BufWit317List vb_list;
 	for (size_t i = 0; i < vb_shown; i++) {
 		const auto& entry = vb_entries[i];
 		vb_list.Add("%s%d:%llx:%u:%u:%u:%llu", i == 0 ? "" : ",",
@@ -3653,7 +3751,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 		            entry.stride, entry.num_records, entry.fetch_index,
 		            static_cast<unsigned long long>(entry.desc_size));
 	}
-	BufCensus316List attr_list;
+	BufWit317List attr_list;
 	for (size_t i = 0; i < attr_shown; i++) {
 		const auto& entry = attr_entries[i];
 		attr_list.Add(
@@ -3667,7 +3765,7 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 		    entry.fetch_index, entry.attr_id, entry.fields[0],
 		    entry.fields[1], entry.fields[2], entry.fields[3]);
 	}
-	BufCensus316List desc_list;
+	BufWit317List desc_list;
 	for (size_t i = 0; i < desc_shown; i++) {
 		const auto& entry = desc_entries[i];
 		desc_list.Add("%s%c%u.%u:%llx:%llu:host%llu+%llu/%u:key%016llx",
@@ -3681,8 +3779,8 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw bufcensus316 bufcensus316=1 "
-	    "bufcensus_seq=%llu reason=%s tick=%llu matching=%llu "
+	    "NHL27PANELTRACE: src=draw bufwit317 bufwit317=1 "
+	    "bufwit_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
 	    "indexed=%u indirect=%u prim=%llu draw=%u,%u,%u "
@@ -3697,11 +3795,12 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 	    "ps_shader_data=%llu:0x%016llx user_data=%llu:0x%016llx "
 	    "ps_user_data=%llu:0x%016llx samplers=%llu:0x%016llx "
 	    "sig=0x%016llx distinct=%llu distinct_overflow=%llu "
-	    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu\n",
-	    static_cast<unsigned long long>(bufcensus.emitted),
-	    Exp::PanelTraceBufCensus316ReasonName(decision.reason),
+	    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
+	    "user_data_churn=%llu ps_user_data_churn=%llu\n",
+	    static_cast<unsigned long long>(bufwit.emitted),
+	    Exp::PanelTraceBufWit317ReasonName(decision.reason),
 	    static_cast<unsigned long long>(tick),
-	    static_cast<unsigned long long>(bufcensus.matching),
+	    static_cast<unsigned long long>(bufwit.matching),
 	    static_cast<unsigned long long>(episode), in_window ? 1u : 0u,
 	    static_cast<unsigned long long>(ps_hash),
 	    static_cast<unsigned long long>(vs_hash),
@@ -3749,12 +3848,14 @@ static void LogBufferCensus316(const CommandBuffer& buffer, const DrawCallInfo& 
 	    static_cast<unsigned long long>(sampler_count),
 	    static_cast<unsigned long long>(sampler_raw_hash),
 	    static_cast<unsigned long long>(key),
-	    static_cast<unsigned long long>(bufcensus.distinct_count),
-	    static_cast<unsigned long long>(bufcensus.distinct_overflow),
-	    static_cast<unsigned long long>(bufcensus.suppressed),
-	    static_cast<unsigned long long>(bufcensus.max_vb),
-	    static_cast<unsigned long long>(bufcensus.max_attr),
-	    static_cast<unsigned long long>(bufcensus.max_desc));
+	    static_cast<unsigned long long>(bufwit.distinct_count),
+	    static_cast<unsigned long long>(bufwit.distinct_overflow),
+	    static_cast<unsigned long long>(bufwit.suppressed),
+	    static_cast<unsigned long long>(bufwit.max_vb),
+	    static_cast<unsigned long long>(bufwit.max_attr),
+	    static_cast<unsigned long long>(bufwit.max_desc),
+	    static_cast<unsigned long long>(bufwit.user_data_churn),
+	    static_cast<unsigned long long>(bufwit.ps_user_data_churn));
 	std::fflush(stdout);
 }
 
@@ -3987,12 +4088,13 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	                   state.ps_active && state.ps_input_info.stage
 	                       ? state.ps_input_info.stage.program->shader_hash
 	                       : 0);
-	// #316 buffer/vertex census first-N lane, beside the
-	// two probes above: after PrepareBindings +
-	// PrepareGraphicsBindings, before AcquireVertexBuffers
-	// / PrepareIndexBuffer. Predicate-first inside (pshash
-	// compare), bounded lines by pure cap arithmetic.
-	LogBufferCensus316(
+	// #317 buffer census (control) + v0.0/v0.1/v0.2 content
+	// witness, beside the two probes above: after
+	// PrepareBindings + PrepareGraphicsBindings, before
+	// AcquireVertexBuffers / PrepareIndexBuffer.
+	// Predicate-first inside (pshash compare), bounded
+	// lines by pure cap arithmetic.
+	LogBufWit317(
 	    buffer, draw, emit, index_source, primitive_restart_enable, state,
 	    std::span {bindings.vertex.data(), vertex_stages.size()},
 	    bindings.pixel ? &*bindings.pixel : nullptr,

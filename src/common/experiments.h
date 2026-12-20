@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 g62ep315;
+// Board-composite g71/g62 registries (#311 bufcensus316;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 g62ep315):
+// Board-composite g62 draw-request witness (#312 bufcensus316):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -538,7 +538,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 g62ep315):
+// Board-episode-forced g62 bind_draw witness (#315 bufcensus316):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -606,6 +606,182 @@ struct PanelTraceG62EpisodeForceState {
 		return true;
 	}
 };
+
+
+
+// Buffer/vertex census first-N lane (#316 bufcensus316):
+// #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
+// x3) decoded as a sequential index table only (108 entries
+// game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
+// g62 is acquitted and no sampled texture on the
+// board_composite draw (pshash 0xf6d59530ca065410) holds the
+// rows/logos: panel (#304), companion (#306), g177 (#309),
+// both g71 (#310/#311) and g62 are all acquitted. Boards
+// 138 defective / 0 clean; #247 daily. The remaining inputs
+// to that draw are its buffers (vertex/index, attributes,
+// uniform/storage descriptor buffers, push/user data), but
+// no sample measures their counts or signature churn, so a
+// full census cannot ship on a guessed rate (probe volume
+// rule). This is the bounded first step only: full census
+// lines for the first 64 matching draws plus the first 8
+// matching draws per accepted episode, hard session cap
+// 128 emitted lines, one cap line, counters lines at most
+// 8 (at most 1 per episode), then self-silence except the
+// counters the state keeps counting. Worst case
+// 128 + 1 + 8 = 137 added lines by cap arithmetic,
+// regardless of churn -- the only volume statement made.
+// Matching = board_tex + non-panel RT + census pshash (the
+// g71/g62 registration triple); pshash alone never matches.
+// Distinct signature keys are counted in a capped table
+// (512 distinct, overflow counted) with a last-key cache,
+// so the sample measures churn without lining it. Pure
+// state, fixture-extractable verbatim; the draw TU owns
+// formatting and the mutex. Log-only; PanelTraceProbe
+// bit 61 gates it, KYTY_PANELTRACE=0 kills it.
+inline constexpr uint64_t kPanelBufCensus316FirstCap      = 64;
+inline constexpr uint64_t kPanelBufCensus316PerEpisodeCap = 8;
+inline constexpr uint64_t kPanelBufCensus316SessionCap    = 128;
+inline constexpr uint64_t kPanelBufCensus316DistinctCap   = 512;
+inline constexpr uint64_t kPanelBufCensus316CountersCap   = 8;
+inline constexpr uint64_t kPanelBufCensus316WorstLines =
+    kPanelBufCensus316SessionCap + 1 + kPanelBufCensus316CountersCap;
+[[nodiscard]] constexpr bool PanelTraceBufCensus316Wanted(
+    bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
+	return board_tex && has_nonpanel_rt &&
+	       ps_hash == kPanelG71G62BoardPshash;
+}
+// Same FNV-style mix as the draw TU's PanelTraceHash, kept
+// pure here so the fixture tests the shipped signature hash.
+[[nodiscard]] constexpr uint64_t PanelTraceBufCensus316Hash(
+    uint64_t seed, uint64_t value) noexcept {
+	uint64_t hash = seed ^ value;
+	hash *= 0x100000001b3ull;
+	return hash ^ (hash >> 29u);
+}
+struct PanelTraceBufCensus316State {
+	enum class Reason : int { Suppress = 0, First, Episode, FirstEpisode };
+	struct Decision {
+		bool   emit          = false;
+		bool   cap_line      = false;
+		bool   counters_line = false;
+		Reason reason        = Reason::Suppress;
+	};
+	static constexpr uint64_t kDistinctSlots = 1024;
+
+	uint64_t matching          = 0; // matching draws seen
+	uint64_t emitted           = 0; // census lines emitted
+	uint64_t first_emitted     = 0; // emitted via the first-64 lane
+	uint64_t ep_emitted        = 0; // emitted in current_episode
+	uint64_t current_episode   = 0;
+	uint64_t counters_episode  = 0;
+	uint64_t counters_lines    = 0;
+	uint64_t suppressed        = 0; // matching draws not lined
+	uint64_t distinct_count    = 0;
+	uint64_t distinct_overflow = 0; // new keys past the distinct cap
+	uint64_t max_vb            = 0;
+	uint64_t max_attr          = 0;
+	uint64_t max_desc          = 0;
+	bool     cap_logged        = false;
+	uint64_t last_key          = 0;
+	bool     last_key_valid    = false;
+	uint64_t distinct_keys[kDistinctSlots] {};
+	bool     distinct_used[kDistinctSlots] {};
+
+	void NoteDistinct(uint64_t key) noexcept {
+		if (last_key_valid && key == last_key) {
+			return; // steady state: one compare
+		}
+		last_key       = key;
+		last_key_valid = true;
+		uint64_t slot  = key & (kDistinctSlots - 1);
+		for (uint64_t probe = 0; probe < kDistinctSlots; probe++) {
+			if (!distinct_used[slot]) {
+				if (distinct_count >= kPanelBufCensus316DistinctCap) {
+					++distinct_overflow;
+					return;
+				}
+				distinct_used[slot] = true;
+				distinct_keys[slot] = key;
+				++distinct_count;
+				return;
+			}
+			if (distinct_keys[slot] == key) {
+				return;
+			}
+			slot = (slot + 1) & (kDistinctSlots - 1);
+		}
+		++distinct_overflow; // table full (cannot happen: cap < slots)
+	}
+	// One matching draw. episode/in_window come from
+	// PanelTraceEpisodeWindow; counts are this draw's
+	// vertex-buffer / attribute / descriptor-buffer totals.
+	Decision Offer(uint64_t key, uint64_t episode, bool in_window,
+	               uint64_t vb_count, uint64_t attr_count,
+	               uint64_t desc_count) noexcept {
+		Decision decision;
+		++matching;
+		if (vb_count > max_vb) {
+			max_vb = vb_count;
+		}
+		if (attr_count > max_attr) {
+			max_attr = attr_count;
+		}
+		if (desc_count > max_desc) {
+			max_desc = desc_count;
+		}
+		NoteDistinct(key);
+		if (in_window && episode != 0) {
+			if (episode != current_episode) {
+				current_episode = episode;
+				ep_emitted      = 0;
+			}
+			if (episode != counters_episode &&
+			    counters_lines < kPanelBufCensus316CountersCap) {
+				counters_episode       = episode;
+				++counters_lines;
+				decision.counters_line = true;
+			}
+		}
+		const bool first_lane = first_emitted < kPanelBufCensus316FirstCap;
+		const bool ep_lane    = in_window && episode != 0 &&
+		                     ep_emitted < kPanelBufCensus316PerEpisodeCap;
+		if (!first_lane && !ep_lane) {
+			++suppressed;
+			return decision;
+		}
+		if (emitted >= kPanelBufCensus316SessionCap) {
+			++suppressed;
+			if (!cap_logged) {
+				cap_logged        = true;
+				decision.cap_line = true;
+			}
+			return decision;
+		}
+		decision.emit   = true;
+		decision.reason = first_lane && ep_lane ? Reason::FirstEpisode
+		                  : first_lane          ? Reason::First
+		                                        : Reason::Episode;
+		++emitted;
+		if (first_lane) {
+			++first_emitted;
+		}
+		if (ep_lane) {
+			++ep_emitted;
+		}
+		return decision;
+	}
+};
+[[nodiscard]] constexpr const char* PanelTraceBufCensus316ReasonName(
+    PanelTraceBufCensus316State::Reason reason) noexcept {
+	switch (reason) {
+		case PanelTraceBufCensus316State::Reason::First: return "first";
+		case PanelTraceBufCensus316State::Reason::Episode: return "episode";
+		case PanelTraceBufCensus316State::Reason::FirstEpisode:
+			return "first_episode";
+		case PanelTraceBufCensus316State::Reason::Suppress: break;
+	}
+	return "suppress";
+}
 
 // KYTY_FALSE_SHARE_READS=1 (env only; was experiment bit 6): the old single-GPU-thread design's
 // reads of clean bytes on GPU-written pages through the backing.

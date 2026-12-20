@@ -668,7 +668,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "g62fmt314=1 "
+		            "g62ep315=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -1166,7 +1166,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g62fmt314-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "g62ep315-%s-%llu-tick%llu.%s",
 	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1303,6 +1303,26 @@ struct EpisodeDumpState {
 		return enabled && burst_remaining > 0 &&
 		       now_ms - accept_ms >= kBurstOffsetMs[burst_index];
 	}
+	// #315: burst still pending inside the expiry window,
+	// offsets ignored. Only the g62 bind_draw witness consumes
+	// this way (its serves are episode-forced by the draw TU at
+	// the burst offsets, but a serve landing early/late inside
+	// the window must still dump, never die on offset/wall/
+	// milestone/dedup -- the #314 zero-burst break). Every
+	// other surface keeps BurstDue/ConsumeBurst unchanged.
+	bool BurstPending(int64_t now_ms) {
+		ExpireBurst(now_ms);
+		return enabled && burst_remaining > 0;
+	}
+	bool TakeBurst(uint64_t& episode_out, uint64_t& burst_out,
+	               uint64_t& index_out, uint64_t& token_out) {
+		--burst_remaining;
+		episode_out = current_episode;
+		burst_out   = ++burst_index;
+		index_out   = ++board_dumps;
+		token_out   = current_token;
+		return true;
+	}
 	// Take the due burst dump. index_out is the session board-dump
 	// index (1-based), burst_out the 1-based position in the burst.
 	bool ConsumeBurst(int64_t now_ms, uint64_t& episode_out, uint64_t& burst_out,
@@ -1311,12 +1331,18 @@ struct EpisodeDumpState {
 		if (!BurstDue(now_ms)) {
 			return false;
 		}
-		--burst_remaining;
-		episode_out = current_episode;
-		burst_out   = ++burst_index;
-		index_out   = ++board_dumps;
-		token_out   = current_token;
-		return true;
+		return TakeBurst(episode_out, burst_out, index_out, token_out);
+	}
+	// #315: take a pending burst dump immediately (g62
+	// bind_draw only, see BurstPending above).
+	bool ConsumeBurstImmediate(int64_t now_ms, uint64_t& episode_out,
+	                           uint64_t& burst_out, uint64_t& index_out,
+	                           uint64_t& token_out) {
+		episode_out = burst_out = index_out = token_out = 0;
+		if (!BurstPending(now_ms)) {
+			return false;
+		}
+		return TakeBurst(episode_out, burst_out, index_out, token_out);
 	}
 };
 
@@ -1324,7 +1350,7 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
                                        uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g62fmt314-%s-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "g62ep315-%s-e%llu-b%llu-tick%llu.%s",
 	              surface,
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
@@ -1453,7 +1479,7 @@ struct HashDumpState {
 inline std::string HashDumpFileName(const char* surface, uint64_t index,
                                     uint64_t tick, const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "g62fmt314-%s-h%llu-tick%llu.%s", surface,
+	std::snprintf(buf, sizeof(buf), "g62ep315-%s-h%llu-tick%llu.%s", surface,
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -2164,7 +2190,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_bindtype_audit;
 		static PanelAuditCap g62_bindtype_audit;
 		if ((g71_shape ? g71_bindtype_audit : g62_bindtype_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache g62fmt314-bindtype "
+			std::printf("NHL27PANELTRACE: src=cache g62ep315-bindtype "
 			            "surface=%s addr=0x%llx bindtype=%s point=%s "
 			            "registered=%u extent=%ux%u guestfmt=%u pixfmt=%u "
 			            "fmtcode=%d state=%u size=%llu idmatch=%u\n",
@@ -2210,7 +2236,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			static PanelAuditCap g71_skip_audit;
 			static PanelAuditCap g62_skip_audit;
 			if ((g71_shape ? g71_skip_audit : g62_skip_audit).Offer()) {
-				std::printf("NHL27PANELTRACE: src=cache g62fmt314-skip "
+				std::printf("NHL27PANELTRACE: src=cache g62ep315-skip "
 				            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "pixfmt=%u fmtcode=%d state=%u registered=%llu "
 				            "reason=unregistered\n",
@@ -2328,7 +2354,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		// host format keeps reason=format below.
 		static PanelAuditCap g62_idmatch_audit;
 		if (g62_idmatch_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache g62fmt314-skip "
+			std::printf("NHL27PANELTRACE: src=cache g62ep315-skip "
 			            "surface=g62 addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u size=%llu "
 			            "samples=%u reason=g62_idmatch_shape\n",
@@ -2347,7 +2373,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_format_audit;
 		static PanelAuditCap g62_format_audit;
 		if ((g71 ? g71_format_audit : g62_format_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache g62fmt314-skip "
+			std::printf("NHL27PANELTRACE: src=cache g62ep315-skip "
 			            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -2478,7 +2504,14 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		                  g_episodedump_state.BurstDue(now_ms)) ||
 		                 (g177_eligible && g_g177_episode_state.BurstDue(now_ms)) ||
 		                 (g71_eligible && g_g71_episode_state.BurstDue(now_ms)) ||
-		                 (g62_eligible && g_g62_episode_state.BurstDue(now_ms));
+		                 (g62_eligible && g_g62_episode_state.BurstDue(now_ms)) ||
+		                 // #315: a g62 bind_draw serve with an episode
+		                 // burst pending is forced at any offset inside
+		                 // the window (draw TU issued it episode-forced;
+		                 // throttle milestone/wall bypass below, hash
+		                 // dedup bypass via dump_due/pool=burst).
+		                 (g62_eligible && point == PanelContentBindDraw &&
+		                  g_g62_episode_state.BurstPending(now_ms));
 		const EpisodeDumpState& episode_state =
 		    g71  ? g_g71_episode_state
 		    : g62  ? g_g62_episode_state
@@ -2506,7 +2539,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			            "addr=0x%llx extent=%ux%u guestfmt=%u fmtcode=%d "
 			            "state=%u size=%llu backing=%llu download_safe=%u "
 			            "reason=episode_gate\n",
-			            g71 || g62 ? "g62fmt314"
+			            g71 || g62 ? "g62ep315"
 			            : g177 ? "g177dump308" : "companion305",
 			            static_cast<unsigned long long>(info.data.address),
 			            info.extent.width, info.extent.height, guest_fmt,
@@ -2576,12 +2609,20 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	bool     dump_due     = false;
 	if (episode_forced) {
 		std::lock_guard lock {g_panelcontent_mutex};
-		dump_due = (g71  ? g_g71_episode_state
-		            : g62  ? g_g62_episode_state
-		            : g177 ? g_g177_episode_state
-		                   : g_episodedump_state)
-		               .ConsumeBurst(now_ms, dump_episode, dump_burst, dump_index,
-		                             dump_token);
+		// #315: g62 bind_draw consumes its pending burst
+		// immediately; every other surface/point keeps the
+		// offset-gated consume exactly as #314.
+		if (g62 && point == PanelContentBindDraw) {
+			dump_due = g_g62_episode_state.ConsumeBurstImmediate(
+			    now_ms, dump_episode, dump_burst, dump_index, dump_token);
+		} else {
+			dump_due = (g71  ? g_g71_episode_state
+			            : g62  ? g_g62_episode_state
+			            : g177 ? g_g177_episode_state
+			                   : g_episodedump_state)
+			               .ConsumeBurst(now_ms, dump_episode, dump_burst,
+			                             dump_index, dump_token);
+		}
 	}
 	// Guest snapshot at enqueue: the comparison baseline. For a
 	// GPU-composed panel guest bytes are expected stale (no upload /
@@ -2667,7 +2708,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "g62fmt314";
+			                                                      : "g62ep315";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
@@ -2877,7 +2918,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        "NHL27PANELTRACE: src=cache %s tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
-			        g71 || g62 ? "g62fmt314"
+			        g71 || g62 ? "g62ep315"
 			        : g177 ? "g177dump308" : "companion305",
 			        static_cast<unsigned long long>(tick),
 			        action == HashDumpState::kCapRefused ? "cap_refused"
@@ -5457,7 +5498,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			    g62_draw_audit.lines < G62DrawpollAuditGate::kCap;
 			if (g62_draw_audit.Offer(found, census.n_id)) {
 				std::printf(
-				    "NHL27PANELTRACE: src=cache g62fmt314-drawpoll "
+				    "NHL27PANELTRACE: src=cache g62ep315-drawpoll "
 				    "served=%llu requests=%llu found=%u found_via=%s "
 				    "addr=0x%llx image_id=%u:%u state=%u registered=%u "
 				    "want_id=%u:%u n_slots=%llu n_id=%llu n_addr=%llu "

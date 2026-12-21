@@ -1039,7 +1039,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw atlaswit319-register "
+				std::printf("NHL27PANELTRACE: src=draw bufwit320-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1131,7 +1131,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw atlaswit319-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw bufwit320-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1166,7 +1166,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		// (release) before the request bump (acq_rel). Forced
 		// requests always log (bound 24/surface); milestone
 		// audit lines cap 16/surface.
-		if (Common::Experiments::PanelTraceAtlasWit319RegisterWanted(
+		if (Common::Experiments::PanelTraceBufWit320RegisterWanted(
 		        board_tex, has_nonpanel_rt, ps_hash)) {
 			static Common::Experiments::PanelTraceG62EpisodeForceState
 			    atlas_episode_force;
@@ -1228,7 +1228,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 							++audit_lines;
 						}
 						std::printf(
-						    "NHL27PANELTRACE: src=draw atlaswit319-drawaudit "
+						    "NHL27PANELTRACE: src=draw bufwit320-drawaudit "
 						    "tick=%llu occ=%llu requests=%llu surface=%s "
 						    "addr=0x%llx extent=%ux%u guestfmt=%u "
 						    "pixfmt=%u slot=%lld image_id=%u:%u "
@@ -1351,7 +1351,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "atlaswit319=1 "
+		            "bufwit320=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3227,7 +3227,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 
 // Buffer census lane (#316, control) + descriptor
 // content witness (#317, control in #318) + PS state
-// witness (#318 atlaswit319):
+// witness (#318 bufwit320):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3263,7 +3263,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 // Own mutex/seq, independent of the PanelTraceDrawWanted
 // predicate; PanelTraceProbe bit 61 gates it,
 // KYTY_PANELTRACE=0 kills it. Log-only.
-struct AtlasWit319List {
+struct BufWit320List {
 	char   buf[4096] = {};
 	size_t off       = 0;
 	template <typename... Args>
@@ -3281,7 +3281,7 @@ struct AtlasWit319List {
 		off += static_cast<size_t>(written);
 	}
 };
-static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw,
+static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
                                const DrawEmitInfo& emit,
                                const DrawIndexBufferSource& index_source,
                                bool primitive_restart_enable,
@@ -3317,7 +3317,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 			}
 		}
 	}
-	if (!Exp::PanelTraceAtlasWit319Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
+	if (!Exp::PanelTraceBufWit320Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
 		return;
 	}
 	const int64_t now_ms =
@@ -3329,7 +3329,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 
 	uint64_t key = 0xcbf29ce484222325ull;
 	const auto add = [&key](uint64_t value) {
-		key = Exp::PanelTraceAtlasWit319Hash(key, value);
+		key = Exp::PanelTraceBufWit320Hash(key, value);
 	};
 
 	// Texture slot summary: proves each line is the same
@@ -3390,7 +3390,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	const auto&    vp  = svp.viewports[0];
 	uint64_t       vp_hash = 0xcbf29ce484222325ull;
 	const auto     add_vp  = [&vp_hash](uint64_t value) {
-		vp_hash = Exp::PanelTraceAtlasWit319Hash(vp_hash, value);
+		vp_hash = Exp::PanelTraceBufWit320Hash(vp_hash, value);
 	};
 	uint32_t vp_bits = 0;
 	std::memcpy(&vp_bits, &vp.xscale, sizeof(vp_bits));
@@ -3596,12 +3596,12 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 			uint64_t key_hash = 0xcbf29ce484222325ull;
 			if (i < bindings.buffer_keys.size()) {
 				const auto& value = bindings.buffer_keys[i].value;
-				key_hash = Exp::PanelTraceAtlasWit319Hash(
+				key_hash = Exp::PanelTraceBufWit320Hash(
 				    key_hash, value.dword_count);
 				const uint32_t dwords =
 				    std::min<uint32_t>(value.dword_count, 8u);
 				for (uint32_t d = 0; d < dwords; d++) {
-					key_hash = Exp::PanelTraceAtlasWit319Hash(
+					key_hash = Exp::PanelTraceBufWit320Hash(
 					    key_hash, value.dwords[d]);
 				}
 			}
@@ -3632,7 +3632,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		}
 		data_count = bindings.shader_data.size();
 		for (const uint32_t dword: bindings.shader_data) {
-			data_hash = Exp::PanelTraceAtlasWit319Hash(data_hash, dword);
+			data_hash = Exp::PanelTraceBufWit320Hash(data_hash, dword);
 		}
 		add(data_count);
 		add(data_hash);
@@ -3657,7 +3657,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	uint64_t push_hash = 0xcbf29ce484222325ull;
 	if (pixel != nullptr) {
 		for (const uint32_t dword: pixel->push_dwords) {
-			push_hash = Exp::PanelTraceAtlasWit319Hash(push_hash, dword);
+			push_hash = Exp::PanelTraceBufWit320Hash(push_hash, dword);
 		}
 	}
 	add(pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u);
@@ -3670,7 +3670,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		user_data_count = vs_info.stage.resources->user_data.size();
 		for (const uint32_t dword: vs_info.stage.resources->user_data) {
 			user_data_hash =
-			    Exp::PanelTraceAtlasWit319Hash(user_data_hash, dword);
+			    Exp::PanelTraceBufWit320Hash(user_data_hash, dword);
 		}
 	}
 	if (state.ps_input_info.stage) {
@@ -3679,7 +3679,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		for (const uint32_t dword:
 		     state.ps_input_info.stage.resources->user_data) {
 			ps_user_data_hash =
-			    Exp::PanelTraceAtlasWit319Hash(ps_user_data_hash, dword);
+			    Exp::PanelTraceBufWit320Hash(ps_user_data_hash, dword);
 		}
 	}
 	// #317: user_data/ps_user_data hashes leave the
@@ -3694,19 +3694,19 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	if (pixel != nullptr) {
 		sampler_count = pixel->samplers.size();
 		for (const auto sampler: pixel->samplers) {
-			sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
+			sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
 			    sampler_raw_hash,
 			    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
 			        static_cast<VkSampler>(sampler))));
 		}
-		sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
+		sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
 		    sampler_raw_hash, pixel->last_samplers.size());
 		for (const auto& value: pixel->last_samplers) {
-			sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
+			sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
 			    sampler_raw_hash, value.dword_count);
 			const uint32_t dwords = std::min<uint32_t>(value.dword_count, 8u);
 			for (uint32_t d = 0; d < dwords; d++) {
-				sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
+				sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
 				    sampler_raw_hash, value.dwords[d]);
 			}
 		}
@@ -3759,7 +3759,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	uint64_t ps_desc_hash  = 0xcbf29ce484222325ull;
 	uint64_t ps_blend_hash = 0xcbf29ce484222325ull;
 	const auto ps_add = [](uint64_t& hash, uint64_t value) {
-		hash = Exp::PanelTraceAtlasWit319Hash(hash, value);
+		hash = Exp::PanelTraceBufWit320Hash(hash, value);
 	};
 	if (pixel != nullptr) {
 		const auto ps_consider = [&](const TextureBinding& binding,
@@ -3906,12 +3906,12 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	ps_add(ps_tuple_hash, ps_desc_hash);
 	ps_add(ps_tuple_hash, ps_blend_hash);
 
-	static std::mutex                     atlaswit_mutex;
-	static Exp::PanelTraceAtlasWit319State atlaswit;
-	static Exp::PanelTraceAtlasWit319WitnessState atlaswit_witness;
-	static Exp::PanelTraceAtlasWit319PsState atlaswit_ps;
-	std::lock_guard                       lock {atlaswit_mutex};
-	const auto decision = atlaswit.Offer(
+	static std::mutex                     bufwit_mutex;
+	static Exp::PanelTraceBufWit320State bufwit;
+	static Exp::PanelTraceBufWit320WitnessState bufwit_witness;
+	static Exp::PanelTraceBufWit320PsState bufwit_ps;
+	std::lock_guard                       lock {bufwit_mutex};
+	const auto decision = bufwit.Offer(
 	    key, episode, in_window, static_cast<uint64_t>(vb_num),
 	    static_cast<uint64_t>(attr_num), desc_count);
 	// #317 content witness, same predicate/mutex as the
@@ -3925,21 +3925,21 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	// ObtainBuffer/FindBuffer, no direct guest deref. A
 	// refused read or oversize range is counted on the
 	// counters line, never dumped and never acquitted.
-	atlaswit.NoteUserData(user_data_hash, ps_user_data_hash);
+	bufwit.NoteUserData(user_data_hash, ps_user_data_hash);
 	uint64_t wit_episode   = 0;
 	int64_t  wit_accept_ms = -1;
 	Exp::PanelTraceEpisodeSnapshot(wit_episode, wit_accept_ms);
 	const int64_t wit_ms =
 	    wit_accept_ms >= 0 ? now_ms - wit_accept_ms : -1;
 	if (in_window && wit_episode == episode &&
-	    atlaswit_witness.WantHash(episode, wit_ms)) {
+	    bufwit_witness.WantHash(episode, wit_ms)) {
 		for (size_t i = 0; i < desc_shown; i++) {
 			const auto& entry = desc_entries[i];
 			if (entry.stage_kind != 'v' || entry.stage != 0 ||
-			    entry.slot >= Exp::kPanelAtlasWit319RangeCount) {
+			    entry.slot >= Exp::kPanelBufWit320RangeCount) {
 				continue;
 			}
-			std::array<uint8_t, Exp::kPanelAtlasWit319MaxRangeSize>
+			std::array<uint8_t, Exp::kPanelBufWit320MaxRangeSize>
 			    bytes {};
 			const bool size_ok =
 			    entry.size != 0 && entry.size <= bytes.size();
@@ -3948,10 +3948,10 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 			    LibKernel::Memory::TryReadBacking(
 			        entry.addr, bytes.data(), entry.size);
 			const uint64_t content_hash =
-			    read_ok ? Exp::PanelTraceAtlasWit319ContentHash(
+			    read_ok ? Exp::PanelTraceBufWit320ContentHash(
 			                  bytes.data(), entry.size)
 			            : 0;
-			const auto wit = atlaswit_witness.Offer(
+			const auto wit = bufwit_witness.Offer(
 			    episode, wit_ms, entry.slot, entry.size,
 			    content_hash, read_ok);
 			if (!wit.dump) {
@@ -3965,23 +3965,23 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 				hex.push_back(kHex[bytes[b] & 0xfu]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw atlaswit319-dump "
-			    "atlaswit319=1 wit_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw bufwit320-dump "
+			    "bufwit320=1 wit_seq=%llu episode=%llu "
 			    "range=v0.%u addr=0x%llx size=%llu "
 			    "index_count=%u reason=%s hash=0x%016llx "
 			    "ms=%lld matching=%llu hex=%s\n",
 			    static_cast<unsigned long long>(
-			        atlaswit_witness.total_dumps),
+			        bufwit_witness.total_dumps),
 			    static_cast<unsigned long long>(episode),
 			    entry.slot,
 			    static_cast<unsigned long long>(entry.addr),
 			    static_cast<unsigned long long>(entry.size),
 			    draw.index_count,
-			    Exp::PanelTraceAtlasWit319WitnessReasonName(
+			    Exp::PanelTraceBufWit320WitnessReasonName(
 			        wit.reason),
 			    static_cast<unsigned long long>(content_hash),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(atlaswit.matching),
+			    static_cast<unsigned long long>(bufwit.matching),
 			    hex.c_str());
 			std::fflush(stdout);
 		}
@@ -3996,11 +3996,11 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	// addr/key in desc list) are printed, not hashed.
 	// No RT readback in this probe.
 	if (in_window && wit_episode == episode &&
-	    atlaswit_ps.WantHash(episode, wit_ms)) {
-		const auto ps_wit = atlaswit_ps.Offer(
+	    bufwit_ps.WantHash(episode, wit_ms)) {
+		const auto ps_wit = bufwit_ps.Offer(
 		    episode, wit_ms, draw.index_count, ps_tuple_hash);
 		if (ps_wit.dump) {
-			AtlasWit319List ps_tex_list;
+			BufWit320List ps_tex_list;
 			for (size_t i = 0; i < ps_tex_shown; i++) {
 				const auto& entry = ps_tex_entries[i];
 				ps_tex_list.Add(
@@ -4020,7 +4020,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 				    entry.base_layer, entry.layer_count,
 				    entry.view_fmt, entry.desc_type, entry.layout);
 			}
-			AtlasWit319List ps_desc_list;
+			BufWit320List ps_desc_list;
 			bool               ps_desc_first = true;
 			for (size_t i = 0; i < desc_shown; i++) {
 				const auto& entry = desc_entries[i];
@@ -4049,7 +4049,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 				        entry.key_hash));
 				ps_desc_first = false;
 			}
-			AtlasWit319List ps_blend_list;
+			BufWit320List ps_blend_list;
 			for (size_t i = 0; i < colors.size(); i++) {
 				const auto& color   = colors[i];
 				const auto& rt_info = color.desc.info;
@@ -4084,8 +4084,8 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 				        .target_output_mode[color.target_slot]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw atlaswit319-psdump "
-			    "atlaswit319=1 ps_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw bufwit320-psdump "
+			    "bufwit320=1 ps_seq=%llu episode=%llu "
 			    "index_count=%u reason=%s ms=%lld matching=%llu "
 			    "tuple=0x%016llx tex_hash=0x%016llx "
 			    "desc_hash=0x%016llx blend_hash=0x%016llx "
@@ -4099,13 +4099,13 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 			    "ps_user_data=%llu:0x%016llx tex=[%s] "
 			    "desc=[%s] blend=[%s]\n",
 			    static_cast<unsigned long long>(
-			        atlaswit_ps.total_dumps),
+			        bufwit_ps.total_dumps),
 			    static_cast<unsigned long long>(episode),
 			    draw.index_count,
-			    Exp::PanelTraceAtlasWit319PsReasonName(
+			    Exp::PanelTraceBufWit320PsReasonName(
 			        ps_wit.reason),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(atlaswit.matching),
+			    static_cast<unsigned long long>(bufwit.matching),
 			    static_cast<unsigned long long>(ps_tuple_hash),
 			    static_cast<unsigned long long>(ps_tex_hash),
 			    static_cast<unsigned long long>(ps_desc_hash),
@@ -4141,9 +4141,320 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 			std::fflush(stdout);
 		}
 	}
+
+	// #320 big descriptor-buffer witness, same predicate/
+	// mutex/window as the witnesses above (all kept as
+	// control): burst-only evals at 0/600/1800 ms inside
+	// the episode window (cap 3/episode, 24/session),
+	// 4 KiB chunk hashes over v0.3/v0.4/p0.0 read in
+	// 64 KiB blocks via TryReadBacking only -- no
+	// ObtainBuffer/FindBuffer, no direct guest deref.
+	// Summary per range per eval + bounded hex specimens
+	// (changed chunks, else nonzero; spaced, cap 16/range
+	// at eval 0, 4/range later). Oversize refused unread,
+	// missing range named; neither is ever acquitted.
+	static Exp::PanelTraceBufWit320BigState bufwit_big;
+	const int64_t big_eval =
+	    in_window && wit_episode == episode
+	        ? bufwit_big.WantEval(episode, wit_ms)
+	        : -1;
+	if (big_eval >= 0) {
+		static std::array<uint8_t, Exp::kPanelBufWit320BigBlockSize>
+		    big_block {};
+		static std::array<uint64_t, Exp::kPanelBufWit320BigMaxChunks>
+		    big_hash {};
+		static std::array<uint64_t, Exp::kPanelBufWit320BigMaxChunks>
+		    big_nonzero {};
+		static std::array<bool, Exp::kPanelBufWit320BigMaxChunks>
+		    big_readok {};
+		static std::array<bool, Exp::kPanelBufWit320BigMaxChunks>
+		    big_flagged {};
+		bool big_found[Exp::kPanelBufWit320BigRangeCount] {};
+		for (size_t i = 0; i < desc_shown; i++) {
+			const auto& entry = desc_entries[i];
+			const int64_t range_id =
+			    Exp::PanelTraceBufWit320BigRangeId(
+			        entry.stage_kind, entry.stage, entry.slot);
+			if (range_id < 0) {
+				continue;
+			}
+			const uint64_t range =
+			    static_cast<uint64_t>(range_id);
+			big_found[range] = true;
+			if (entry.size == 0 ||
+			    entry.size >
+			        Exp::PanelTraceBufWit320BigMaxSize(range) ||
+			    entry.addr == 0) {
+				++bufwit_big.oversize;
+				std::printf(
+				    "NHL27PANELTRACE: src=draw bufwit320-bigskip "
+				    "episode=%llu eval=%lld range=%s "
+				    "addr=0x%llx size=%llu reason=oversize "
+				    "ms=%lld matching=%llu\n",
+				    static_cast<unsigned long long>(episode),
+				    static_cast<long long>(big_eval),
+				    Exp::PanelTraceBufWit320BigRangeName(range),
+				    static_cast<unsigned long long>(entry.addr),
+				    static_cast<unsigned long long>(entry.size),
+				    static_cast<long long>(wit_ms),
+				    static_cast<unsigned long long>(
+				        bufwit.matching));
+				std::fflush(stdout);
+				continue;
+			}
+			if (!Exp::PanelTraceBufWit320BigSizeExpected(
+			        range, entry.size)) {
+				++bufwit_big.unexpected_size;
+			}
+			const uint64_t chunks =
+			    Exp::PanelTraceBufWit320BigChunkCount(entry.size);
+			uint64_t read_fail_chunks = 0;
+			for (uint64_t offset = 0; offset < entry.size;
+			     offset += Exp::kPanelBufWit320BigBlockSize) {
+				const uint64_t block_len = std::min<uint64_t>(
+				    Exp::kPanelBufWit320BigBlockSize,
+				    entry.size - offset);
+				const bool block_ok =
+				    LibKernel::Memory::TryReadBacking(
+				        entry.addr + offset, big_block.data(),
+				        block_len);
+				const uint64_t first_chunk =
+				    offset / Exp::kPanelBufWit320BigChunkSize;
+				const uint64_t block_chunks =
+				    Exp::PanelTraceBufWit320BigChunkCount(
+				        block_len);
+				for (uint64_t c = 0; c < block_chunks; c++) {
+					const uint64_t chunk = first_chunk + c;
+					const uint64_t chunk_off =
+					    c * Exp::kPanelBufWit320BigChunkSize;
+					const uint64_t chunk_len =
+					    std::min<uint64_t>(
+					        Exp::kPanelBufWit320BigChunkSize,
+					        block_len - chunk_off);
+					big_readok[chunk] = block_ok;
+					if (!block_ok) {
+						big_hash[chunk]    = 0;
+						big_nonzero[chunk] = 0;
+						++read_fail_chunks;
+						continue;
+					}
+					const auto stats =
+					    Exp::PanelTraceBufWit320ChunkHash(
+					        big_block.data() + chunk_off,
+					        chunk_len);
+					big_hash[chunk]    = stats.hash;
+					big_nonzero[chunk] = stats.nonzero_words;
+				}
+			}
+			uint64_t nonzero_chunks = 0;
+			uint64_t nonzero_words  = 0;
+			int64_t  first_nonzero  = -1;
+			int64_t  last_nonzero   = -1;
+			uint64_t total_hash     = 0xcbf29ce484222325ull;
+			total_hash = Exp::PanelTraceBufWit320Hash(
+			    total_hash, entry.size);
+			for (uint64_t c = 0; c < chunks; c++) {
+				total_hash = Exp::PanelTraceBufWit320Hash(
+				    total_hash, big_hash[c]);
+				if (big_readok[c] && big_nonzero[c] > 0) {
+					++nonzero_chunks;
+					nonzero_words += big_nonzero[c];
+					if (first_nonzero < 0) {
+						first_nonzero =
+						    static_cast<int64_t>(c);
+					}
+					last_nonzero = static_cast<int64_t>(c);
+				}
+			}
+			const bool have_baseline =
+			    bufwit_big.baseline_valid[range];
+			uint64_t changed_count = 0;
+			int64_t  first_changed = -1;
+			int64_t  last_changed  = -1;
+			for (uint64_t c = 0; c < chunks; c++) {
+				bool changed = false;
+				if (have_baseline && big_readok[c] &&
+				    c < bufwit_big.baseline_chunks[range] &&
+				    bufwit_big.baseline_readok[range][c]) {
+					changed =
+					    big_hash[c] !=
+					    bufwit_big.baseline_hash[range][c];
+				}
+				big_flagged[c] = changed;
+				if (changed) {
+					++changed_count;
+					if (first_changed < 0) {
+						first_changed =
+						    static_cast<int64_t>(c);
+					}
+					last_changed = static_cast<int64_t>(c);
+				}
+			}
+			const bool specimen_changed =
+			    have_baseline && changed_count > 0;
+			if (!specimen_changed) {
+				for (uint64_t c = 0; c < chunks; c++) {
+					big_flagged[c] =
+					    big_readok[c] && big_nonzero[c] > 0;
+				}
+			}
+			uint64_t specimens[Exp::kPanelBufWit320BigSpecimenCapFirst] {};
+			const uint64_t specimen_cap =
+			    big_eval == 0
+			        ? Exp::kPanelBufWit320BigSpecimenCapFirst
+			        : Exp::kPanelBufWit320BigSpecimenCapLater;
+			const uint64_t specimen_count =
+			    Exp::PanelTraceBufWit320SelectSpecimens(
+			        big_flagged.data(), chunks, specimen_cap,
+			        specimens,
+			        Exp::kPanelBufWit320BigSpecimenCapFirst);
+			bufwit_big.changed_chunks += changed_count;
+			bufwit_big.read_fail_chunks += read_fail_chunks;
+			++bufwit_big.summaries;
+			std::printf(
+			    "NHL27PANELTRACE: src=draw bufwit320-bigsum "
+			    "bufwit320=1 episode=%llu eval=%lld range=%s "
+			    "addr=0x%llx size=%llu index_count=%u ms=%lld "
+			    "matching=%llu chunks=%llu nonzero_chunks=%llu "
+			    "zero_chunks=%llu nonzero_words=%llu "
+			    "first_nonzero=%lld last_nonzero=%lld "
+			    "total_hash=0x%016llx baseline=%u "
+			    "baseline_episode=%llu addr_changed=%u "
+			    "size_changed=%u changed_chunks=%llu "
+			    "first_changed=%lld last_changed=%lld "
+			    "read_fail_chunks=%llu specimens=%llu "
+			    "specimen_kind=%s\n",
+			    static_cast<unsigned long long>(episode),
+			    static_cast<long long>(big_eval),
+			    Exp::PanelTraceBufWit320BigRangeName(range),
+			    static_cast<unsigned long long>(entry.addr),
+			    static_cast<unsigned long long>(entry.size),
+			    draw.index_count,
+			    static_cast<long long>(wit_ms),
+			    static_cast<unsigned long long>(bufwit.matching),
+			    static_cast<unsigned long long>(chunks),
+			    static_cast<unsigned long long>(nonzero_chunks),
+			    static_cast<unsigned long long>(
+			        chunks - read_fail_chunks - nonzero_chunks),
+			    static_cast<unsigned long long>(nonzero_words),
+			    static_cast<long long>(first_nonzero),
+			    static_cast<long long>(last_nonzero),
+			    static_cast<unsigned long long>(total_hash),
+			    have_baseline ? 1u : 0u,
+			    static_cast<unsigned long long>(
+			        bufwit_big.baseline_episode[range]),
+			    have_baseline &&
+			            bufwit_big.baseline_addr[range] != entry.addr
+			        ? 1u
+			        : 0u,
+			    have_baseline &&
+			            bufwit_big.baseline_size[range] != entry.size
+			        ? 1u
+			        : 0u,
+			    static_cast<unsigned long long>(changed_count),
+			    static_cast<long long>(first_changed),
+			    static_cast<long long>(last_changed),
+			    static_cast<unsigned long long>(read_fail_chunks),
+			    static_cast<unsigned long long>(specimen_count),
+			    specimen_changed ? "changed" : "nonzero");
+			std::fflush(stdout);
+			for (uint64_t s = 0; s < specimen_count; s++) {
+				const uint64_t chunk = specimens[s];
+				const uint64_t chunk_off =
+				    chunk * Exp::kPanelBufWit320BigChunkSize;
+				const uint64_t chunk_len = std::min<uint64_t>(
+				    Exp::kPanelBufWit320BigChunkSize,
+				    entry.size - chunk_off);
+				static std::array<
+				    uint8_t, Exp::kPanelBufWit320BigChunkSize>
+				    big_chunk {};
+				const bool chunk_ok =
+				    LibKernel::Memory::TryReadBacking(
+				        entry.addr + chunk_off, big_chunk.data(),
+				        chunk_len);
+				const uint64_t chunk_hash =
+				    chunk_ok
+				        ? Exp::PanelTraceBufWit320ChunkHash(
+				              big_chunk.data(), chunk_len)
+				              .hash
+				        : 0;
+				if (!chunk_ok) {
+					++bufwit_big.specimen_read_fail;
+				}
+				++bufwit_big.specimen_dumps;
+				std::string hex;
+				if (chunk_ok) {
+					hex.reserve(
+					    static_cast<size_t>(chunk_len) * 2);
+					static constexpr char kHex[] =
+					    "0123456789abcdef";
+					for (uint64_t b = 0; b < chunk_len; b++) {
+						hex.push_back(
+						    kHex[big_chunk[b] >> 4u]);
+						hex.push_back(
+						    kHex[big_chunk[b] & 0xfu]);
+					}
+				}
+				std::printf(
+				    "NHL27PANELTRACE: src=draw bufwit320-bigchunk "
+				    "bufwit320=1 episode=%llu eval=%lld "
+				    "range=%s chunk=%llu offset=%llu "
+				    "chunk_len=%llu hash=0x%016llx "
+				    "scan_hash=0x%016llx hash_match=%u "
+				    "read_ok=%u nonzero_words=%llu hex=%s\n",
+				    static_cast<unsigned long long>(episode),
+				    static_cast<long long>(big_eval),
+				    Exp::PanelTraceBufWit320BigRangeName(range),
+				    static_cast<unsigned long long>(chunk),
+				    static_cast<unsigned long long>(chunk_off),
+				    static_cast<unsigned long long>(chunk_len),
+				    static_cast<unsigned long long>(chunk_hash),
+				    static_cast<unsigned long long>(
+				        big_hash[chunk]),
+				    chunk_ok && chunk_hash == big_hash[chunk]
+				        ? 1u
+				        : 0u,
+				    chunk_ok ? 1u : 0u,
+				    static_cast<unsigned long long>(
+				        big_nonzero[chunk]),
+				    hex.c_str());
+				std::fflush(stdout);
+			}
+			if (big_eval == 0) {
+				bufwit_big.baseline_valid[range]   = true;
+				bufwit_big.baseline_episode[range] = episode;
+				bufwit_big.baseline_addr[range]    = entry.addr;
+				bufwit_big.baseline_size[range]    = entry.size;
+				bufwit_big.baseline_chunks[range]  = chunks;
+				for (uint64_t c = 0; c < chunks; c++) {
+					bufwit_big.baseline_hash[range][c] =
+					    big_hash[c];
+					bufwit_big.baseline_readok[range][c] =
+					    big_readok[c];
+				}
+			}
+		}
+		for (uint64_t range = 0;
+		     range < Exp::kPanelBufWit320BigRangeCount; range++) {
+			if (big_found[range]) {
+				continue;
+			}
+			++bufwit_big.missing;
+			std::printf(
+			    "NHL27PANELTRACE: src=draw bufwit320-bigskip "
+			    "episode=%llu eval=%lld range=%s "
+			    "reason=missing ms=%lld matching=%llu\n",
+			    static_cast<unsigned long long>(episode),
+			    static_cast<long long>(big_eval),
+			    Exp::PanelTraceBufWit320BigRangeName(range),
+			    static_cast<long long>(wit_ms),
+			    static_cast<unsigned long long>(bufwit.matching));
+			std::fflush(stdout);
+		}
+	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw atlaswit319-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw bufwit320-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
@@ -4153,55 +4464,69 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		    "wit_oversize=%llu wit_unexpected_size=%llu "
 		    "ps_hash_evals=%llu ps_dumps=%llu "
 		    "ps_hash_changes=%llu ps_burst_dumps=%llu "
+		    "big_evals=%llu big_summaries=%llu "
+		    "big_specimens=%llu big_changed_chunks=%llu "
+		    "big_read_fail_chunks=%llu big_oversize=%llu "
+		    "big_unexpected_size=%llu big_missing=%llu "
 		    "counters_lines=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(atlaswit.matching),
-		    static_cast<unsigned long long>(atlaswit.emitted),
-		    static_cast<unsigned long long>(atlaswit.first_emitted),
-		    static_cast<unsigned long long>(atlaswit.ep_emitted),
+		    static_cast<unsigned long long>(bufwit.matching),
+		    static_cast<unsigned long long>(bufwit.emitted),
+		    static_cast<unsigned long long>(bufwit.first_emitted),
+		    static_cast<unsigned long long>(bufwit.ep_emitted),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(atlaswit.distinct_count),
-		    static_cast<unsigned long long>(atlaswit.distinct_overflow),
-		    static_cast<unsigned long long>(atlaswit.suppressed),
-		    static_cast<unsigned long long>(atlaswit.max_vb),
-		    static_cast<unsigned long long>(atlaswit.max_attr),
-		    static_cast<unsigned long long>(atlaswit.max_desc),
-		    static_cast<unsigned long long>(atlaswit.user_data_churn),
+		    static_cast<unsigned long long>(bufwit.distinct_count),
+		    static_cast<unsigned long long>(bufwit.distinct_overflow),
+		    static_cast<unsigned long long>(bufwit.suppressed),
+		    static_cast<unsigned long long>(bufwit.max_vb),
+		    static_cast<unsigned long long>(bufwit.max_attr),
+		    static_cast<unsigned long long>(bufwit.max_desc),
+		    static_cast<unsigned long long>(bufwit.user_data_churn),
 		    static_cast<unsigned long long>(
-		        atlaswit.ps_user_data_churn),
-		    static_cast<unsigned long long>(atlaswit_witness.hash_evals),
-		    static_cast<unsigned long long>(atlaswit_witness.total_dumps),
+		        bufwit.ps_user_data_churn),
+		    static_cast<unsigned long long>(bufwit_witness.hash_evals),
+		    static_cast<unsigned long long>(bufwit_witness.total_dumps),
 		    static_cast<unsigned long long>(
-		        atlaswit_witness.hash_changes),
-		    static_cast<unsigned long long>(atlaswit_witness.read_fail),
-		    static_cast<unsigned long long>(atlaswit_witness.oversize),
+		        bufwit_witness.hash_changes),
+		    static_cast<unsigned long long>(bufwit_witness.read_fail),
+		    static_cast<unsigned long long>(bufwit_witness.oversize),
 		    static_cast<unsigned long long>(
-		        atlaswit_witness.unexpected_size),
-		    static_cast<unsigned long long>(atlaswit_ps.hash_evals),
-		    static_cast<unsigned long long>(atlaswit_ps.total_dumps),
-		    static_cast<unsigned long long>(atlaswit_ps.hash_changes),
-		    static_cast<unsigned long long>(atlaswit_ps.burst_dumps),
-		    static_cast<unsigned long long>(atlaswit.counters_lines));
+		        bufwit_witness.unexpected_size),
+		    static_cast<unsigned long long>(bufwit_ps.hash_evals),
+		    static_cast<unsigned long long>(bufwit_ps.total_dumps),
+		    static_cast<unsigned long long>(bufwit_ps.hash_changes),
+		    static_cast<unsigned long long>(bufwit_ps.burst_dumps),
+		    static_cast<unsigned long long>(bufwit_big.total_evals),
+		    static_cast<unsigned long long>(bufwit_big.summaries),
+		    static_cast<unsigned long long>(bufwit_big.specimen_dumps),
+		    static_cast<unsigned long long>(bufwit_big.changed_chunks),
+		    static_cast<unsigned long long>(
+		        bufwit_big.read_fail_chunks),
+		    static_cast<unsigned long long>(bufwit_big.oversize),
+		    static_cast<unsigned long long>(
+		        bufwit_big.unexpected_size),
+		    static_cast<unsigned long long>(bufwit_big.missing),
+		    static_cast<unsigned long long>(bufwit.counters_lines));
 		std::fflush(stdout);
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw atlaswit319-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw bufwit320-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(atlaswit.matching),
-		    static_cast<unsigned long long>(atlaswit.emitted),
+		    static_cast<unsigned long long>(bufwit.matching),
+		    static_cast<unsigned long long>(bufwit.emitted),
 		    static_cast<unsigned long long>(
-		        Exp::kPanelAtlasWit319SessionCap),
+		        Exp::kPanelBufWit320SessionCap),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(atlaswit.distinct_count),
-		    static_cast<unsigned long long>(atlaswit.distinct_overflow),
-		    static_cast<unsigned long long>(atlaswit.suppressed),
-		    static_cast<unsigned long long>(atlaswit.max_vb),
-		    static_cast<unsigned long long>(atlaswit.max_attr),
-		    static_cast<unsigned long long>(atlaswit.max_desc));
+		    static_cast<unsigned long long>(bufwit.distinct_count),
+		    static_cast<unsigned long long>(bufwit.distinct_overflow),
+		    static_cast<unsigned long long>(bufwit.suppressed),
+		    static_cast<unsigned long long>(bufwit.max_vb),
+		    static_cast<unsigned long long>(bufwit.max_attr),
+		    static_cast<unsigned long long>(bufwit.max_desc));
 		std::fflush(stdout);
 	}
 	if (!decision.emit) {
@@ -4209,7 +4534,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	}
 	// Lists are formatted only on emit (bounded lines);
 	// suppressed matching draws pay the hash + Offer only.
-	AtlasWit319List vb_list;
+	BufWit320List vb_list;
 	for (size_t i = 0; i < vb_shown; i++) {
 		const auto& entry = vb_entries[i];
 		vb_list.Add("%s%d:%llx:%u:%u:%u:%llu", i == 0 ? "" : ",",
@@ -4218,7 +4543,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		            entry.stride, entry.num_records, entry.fetch_index,
 		            static_cast<unsigned long long>(entry.desc_size));
 	}
-	AtlasWit319List attr_list;
+	BufWit320List attr_list;
 	for (size_t i = 0; i < attr_shown; i++) {
 		const auto& entry = attr_entries[i];
 		attr_list.Add(
@@ -4232,7 +4557,7 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		    entry.fetch_index, entry.attr_id, entry.fields[0],
 		    entry.fields[1], entry.fields[2], entry.fields[3]);
 	}
-	AtlasWit319List desc_list;
+	BufWit320List desc_list;
 	for (size_t i = 0; i < desc_shown; i++) {
 		const auto& entry = desc_entries[i];
 		desc_list.Add("%s%c%u.%u:%llx:%llu:host%llu+%llu/%u:key%016llx",
@@ -4246,8 +4571,8 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw atlaswit319 atlaswit319=1 "
-	    "atlaswit_seq=%llu reason=%s tick=%llu matching=%llu "
+	    "NHL27PANELTRACE: src=draw bufwit320 bufwit320=1 "
+	    "bufwit_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
 	    "indexed=%u indirect=%u prim=%llu draw=%u,%u,%u "
@@ -4264,10 +4589,10 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	    "sig=0x%016llx distinct=%llu distinct_overflow=%llu "
 	    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
 	    "user_data_churn=%llu ps_user_data_churn=%llu\n",
-	    static_cast<unsigned long long>(atlaswit.emitted),
-	    Exp::PanelTraceAtlasWit319ReasonName(decision.reason),
+	    static_cast<unsigned long long>(bufwit.emitted),
+	    Exp::PanelTraceBufWit320ReasonName(decision.reason),
 	    static_cast<unsigned long long>(tick),
-	    static_cast<unsigned long long>(atlaswit.matching),
+	    static_cast<unsigned long long>(bufwit.matching),
 	    static_cast<unsigned long long>(episode), in_window ? 1u : 0u,
 	    static_cast<unsigned long long>(ps_hash),
 	    static_cast<unsigned long long>(vs_hash),
@@ -4315,14 +4640,14 @@ static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw
 	    static_cast<unsigned long long>(sampler_count),
 	    static_cast<unsigned long long>(sampler_raw_hash),
 	    static_cast<unsigned long long>(key),
-	    static_cast<unsigned long long>(atlaswit.distinct_count),
-	    static_cast<unsigned long long>(atlaswit.distinct_overflow),
-	    static_cast<unsigned long long>(atlaswit.suppressed),
-	    static_cast<unsigned long long>(atlaswit.max_vb),
-	    static_cast<unsigned long long>(atlaswit.max_attr),
-	    static_cast<unsigned long long>(atlaswit.max_desc),
-	    static_cast<unsigned long long>(atlaswit.user_data_churn),
-	    static_cast<unsigned long long>(atlaswit.ps_user_data_churn));
+	    static_cast<unsigned long long>(bufwit.distinct_count),
+	    static_cast<unsigned long long>(bufwit.distinct_overflow),
+	    static_cast<unsigned long long>(bufwit.suppressed),
+	    static_cast<unsigned long long>(bufwit.max_vb),
+	    static_cast<unsigned long long>(bufwit.max_attr),
+	    static_cast<unsigned long long>(bufwit.max_desc),
+	    static_cast<unsigned long long>(bufwit.user_data_churn),
+	    static_cast<unsigned long long>(bufwit.ps_user_data_churn));
 	std::fflush(stdout);
 }
 
@@ -4561,7 +4886,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	// AcquireVertexBuffers / PrepareIndexBuffer.
 	// Predicate-first inside (pshash compare), bounded
 	// lines by pure cap arithmetic.
-	LogAtlasWit319(
+	LogBufWit320(
 	    buffer, draw, emit, index_source, primitive_restart_enable, state,
 	    std::span {bindings.vertex.data(), vertex_stages.size()},
 	    bindings.pixel ? &*bindings.pixel : nullptr,

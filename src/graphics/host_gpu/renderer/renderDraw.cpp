@@ -702,6 +702,8 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		bool     g177;
 		bool     g71;
 		bool     g62;
+		bool     atlas;
+		bool     boardtex;
 		uint32_t base_level;
 		uint32_t level_count;
 		uint32_t base_layer;
@@ -750,6 +752,15 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			const bool  g62 = Common::Experiments::PanelTraceG62Candidate(
 			    static_cast<uint32_t>(info.guest_format), info.extent.width,
 			    info.extent.height, slot);
+			// #319 atlas/boardtex candidates: s5 g174 1024x1024,
+			// s6 g56 1024x512 (census board_composite, #318 decode).
+			const bool  atlas = Common::Experiments::PanelTraceAtlasCandidate(
+			    static_cast<uint32_t>(info.guest_format), info.extent.width,
+			    info.extent.height, slot);
+			const bool  boardtex =
+			    Common::Experiments::PanelTraceBoardTexCandidate(
+			        static_cast<uint32_t>(info.guest_format), info.extent.width,
+			        info.extent.height, slot);
 			if (!bc3 && !panel && !g177 && !g71 && !g62) {
 				return;
 			}
@@ -779,6 +790,8 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			tex_hash  = PanelTraceHash(tex_hash, g177 ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, g71 ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, g62 ? 1u : 0u);
+			tex_hash  = PanelTraceHash(tex_hash, atlas ? 1u : 0u);
+			tex_hash  = PanelTraceHash(tex_hash, boardtex ? 1u : 0u);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.base_level);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.level_count);
 			tex_hash  = PanelTraceHash(tex_hash, view_info.base_layer);
@@ -805,6 +818,8 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 				    g177,
 				    g71,
 				    g62,
+				    atlas,
+				    boardtex,
 				    view_info.base_level,
 				    view_info.level_count,
 				    view_info.base_layer,
@@ -1024,7 +1039,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw compositeps318-register "
+				std::printf("NHL27PANELTRACE: src=draw atlaswit319-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1116,7 +1131,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw compositeps318-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw atlaswit319-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1141,6 +1156,103 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					std::fflush(stdout);
 				}
 				break;
+			}
+		}
+		// #319: episode-forced + milestone content requests for
+		// s5 atlas / s6 board_tex, same mechanism as g62 above
+		// (force offsets 0/600/1800 ms, cap 3/episode,
+		// 24/session per surface; milestone cadence for
+		// out-of-episode baseline specimens). Publish image_id
+		// (release) before the request bump (acq_rel). Forced
+		// requests always log (bound 24/surface); milestone
+		// audit lines cap 16/surface.
+		if (Common::Experiments::PanelTraceAtlasWit319RegisterWanted(
+		        board_tex, has_nonpanel_rt, ps_hash)) {
+			static Common::Experiments::PanelTraceG62EpisodeForceState
+			    atlas_episode_force;
+			static Common::Experiments::PanelTraceG62EpisodeForceState
+			    boardtex_episode_force;
+			static uint64_t atlas_drawaudit_lines    = 0;
+			static uint64_t boardtex_drawaudit_lines = 0;
+			const bool      atlas_milestone_due =
+			    Common::Experiments::PanelTraceG62DrawRequestDue(
+			        board_composite_occ);
+			uint64_t published_episode = 0;
+			int64_t  episode_accept_ms = -1;
+			Common::Experiments::PanelTraceEpisodeSnapshot(
+			    published_episode, episode_accept_ms);
+			if (atlas_milestone_due ||
+			    !atlas_episode_force.SettledFor(published_episode) ||
+			    !boardtex_episode_force.SettledFor(published_episode)) {
+				for (size_t i = 0; i < tex_count; i++) {
+					const auto& entry = tex_entries[i];
+					if (!entry.atlas && !entry.boardtex) {
+						continue;
+					}
+					auto& force = entry.atlas ? atlas_episode_force
+					                          : boardtex_episode_force;
+					bool force_due = false;
+					if (!atlas_milestone_due) {
+						const int64_t now_ms =
+						    std::chrono::duration_cast<
+						        std::chrono::milliseconds>(
+						        std::chrono::steady_clock::now()
+						            .time_since_epoch())
+						        .count();
+						force_due = force.Offer(
+						    published_episode,
+						    now_ms - episode_accept_ms);
+					}
+					if (!atlas_milestone_due && !force_due) {
+						continue;
+					}
+					uint64_t requests = 0;
+					if (entry.atlas) {
+						Common::Experiments::
+						    PanelTracePublishAtlasDrawImageId(
+						        entry.id_index, entry.id_generation);
+						requests = Common::Experiments::
+						    PanelTraceRequestAtlasDraw();
+					} else {
+						Common::Experiments::
+						    PanelTracePublishBoardTexDrawImageId(
+						        entry.id_index, entry.id_generation);
+						requests = Common::Experiments::
+						    PanelTraceRequestBoardTexDraw();
+					}
+					uint64_t& audit_lines = entry.atlas
+					    ? atlas_drawaudit_lines
+					    : boardtex_drawaudit_lines;
+					if (force_due || audit_lines < 16) {
+						if (!force_due) {
+							++audit_lines;
+						}
+						std::printf(
+						    "NHL27PANELTRACE: src=draw atlaswit319-drawaudit "
+						    "tick=%llu occ=%llu requests=%llu surface=%s "
+						    "addr=0x%llx extent=%ux%u guestfmt=%u "
+						    "pixfmt=%u slot=%lld image_id=%u:%u "
+						    "pshash=0x%016llx episode_force=%u "
+						    "episode=%llu forced=%llu\n",
+						    static_cast<unsigned long long>(tick),
+						    static_cast<unsigned long long>(
+						        board_composite_occ),
+						    static_cast<unsigned long long>(requests),
+						    entry.atlas ? "atlas" : "boardtex",
+						    static_cast<unsigned long long>(entry.addr),
+						    entry.width, entry.height, entry.guest_fmt,
+						    entry.pix_fmt,
+						    static_cast<long long>(entry.slot),
+						    entry.id_index, entry.id_generation,
+						    static_cast<unsigned long long>(ps_hash),
+						    force_due ? 1u : 0u,
+						    static_cast<unsigned long long>(
+						        force_due ? published_episode : 0),
+						    static_cast<unsigned long long>(
+						        force_due ? force.forced : 0));
+						std::fflush(stdout);
+					}
+				}
 			}
 		}
 		if (PanelTraceBoardCompositeMilestone(board_composite_occ)) {
@@ -1239,7 +1351,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "compositeps318=1 "
+		            "atlaswit319=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3115,7 +3227,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 
 // Buffer census lane (#316, control) + descriptor
 // content witness (#317, control in #318) + PS state
-// witness (#318 compositeps318):
+// witness (#318 atlaswit319):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3151,7 +3263,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 // Own mutex/seq, independent of the PanelTraceDrawWanted
 // predicate; PanelTraceProbe bit 61 gates it,
 // KYTY_PANELTRACE=0 kills it. Log-only.
-struct CompositePs318List {
+struct AtlasWit319List {
 	char   buf[4096] = {};
 	size_t off       = 0;
 	template <typename... Args>
@@ -3169,7 +3281,7 @@ struct CompositePs318List {
 		off += static_cast<size_t>(written);
 	}
 };
-static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& draw,
+static void LogAtlasWit319(const CommandBuffer& buffer, const DrawCallInfo& draw,
                                const DrawEmitInfo& emit,
                                const DrawIndexBufferSource& index_source,
                                bool primitive_restart_enable,
@@ -3205,7 +3317,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 			}
 		}
 	}
-	if (!Exp::PanelTraceCompositePs318Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
+	if (!Exp::PanelTraceAtlasWit319Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
 		return;
 	}
 	const int64_t now_ms =
@@ -3217,7 +3329,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 
 	uint64_t key = 0xcbf29ce484222325ull;
 	const auto add = [&key](uint64_t value) {
-		key = Exp::PanelTraceCompositePs318Hash(key, value);
+		key = Exp::PanelTraceAtlasWit319Hash(key, value);
 	};
 
 	// Texture slot summary: proves each line is the same
@@ -3278,7 +3390,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	const auto&    vp  = svp.viewports[0];
 	uint64_t       vp_hash = 0xcbf29ce484222325ull;
 	const auto     add_vp  = [&vp_hash](uint64_t value) {
-		vp_hash = Exp::PanelTraceCompositePs318Hash(vp_hash, value);
+		vp_hash = Exp::PanelTraceAtlasWit319Hash(vp_hash, value);
 	};
 	uint32_t vp_bits = 0;
 	std::memcpy(&vp_bits, &vp.xscale, sizeof(vp_bits));
@@ -3484,12 +3596,12 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 			uint64_t key_hash = 0xcbf29ce484222325ull;
 			if (i < bindings.buffer_keys.size()) {
 				const auto& value = bindings.buffer_keys[i].value;
-				key_hash = Exp::PanelTraceCompositePs318Hash(
+				key_hash = Exp::PanelTraceAtlasWit319Hash(
 				    key_hash, value.dword_count);
 				const uint32_t dwords =
 				    std::min<uint32_t>(value.dword_count, 8u);
 				for (uint32_t d = 0; d < dwords; d++) {
-					key_hash = Exp::PanelTraceCompositePs318Hash(
+					key_hash = Exp::PanelTraceAtlasWit319Hash(
 					    key_hash, value.dwords[d]);
 				}
 			}
@@ -3520,7 +3632,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		}
 		data_count = bindings.shader_data.size();
 		for (const uint32_t dword: bindings.shader_data) {
-			data_hash = Exp::PanelTraceCompositePs318Hash(data_hash, dword);
+			data_hash = Exp::PanelTraceAtlasWit319Hash(data_hash, dword);
 		}
 		add(data_count);
 		add(data_hash);
@@ -3545,7 +3657,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	uint64_t push_hash = 0xcbf29ce484222325ull;
 	if (pixel != nullptr) {
 		for (const uint32_t dword: pixel->push_dwords) {
-			push_hash = Exp::PanelTraceCompositePs318Hash(push_hash, dword);
+			push_hash = Exp::PanelTraceAtlasWit319Hash(push_hash, dword);
 		}
 	}
 	add(pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u);
@@ -3558,7 +3670,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		user_data_count = vs_info.stage.resources->user_data.size();
 		for (const uint32_t dword: vs_info.stage.resources->user_data) {
 			user_data_hash =
-			    Exp::PanelTraceCompositePs318Hash(user_data_hash, dword);
+			    Exp::PanelTraceAtlasWit319Hash(user_data_hash, dword);
 		}
 	}
 	if (state.ps_input_info.stage) {
@@ -3567,7 +3679,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		for (const uint32_t dword:
 		     state.ps_input_info.stage.resources->user_data) {
 			ps_user_data_hash =
-			    Exp::PanelTraceCompositePs318Hash(ps_user_data_hash, dword);
+			    Exp::PanelTraceAtlasWit319Hash(ps_user_data_hash, dword);
 		}
 	}
 	// #317: user_data/ps_user_data hashes leave the
@@ -3582,19 +3694,19 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	if (pixel != nullptr) {
 		sampler_count = pixel->samplers.size();
 		for (const auto sampler: pixel->samplers) {
-			sampler_raw_hash = Exp::PanelTraceCompositePs318Hash(
+			sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
 			    sampler_raw_hash,
 			    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
 			        static_cast<VkSampler>(sampler))));
 		}
-		sampler_raw_hash = Exp::PanelTraceCompositePs318Hash(
+		sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
 		    sampler_raw_hash, pixel->last_samplers.size());
 		for (const auto& value: pixel->last_samplers) {
-			sampler_raw_hash = Exp::PanelTraceCompositePs318Hash(
+			sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
 			    sampler_raw_hash, value.dword_count);
 			const uint32_t dwords = std::min<uint32_t>(value.dword_count, 8u);
 			for (uint32_t d = 0; d < dwords; d++) {
-				sampler_raw_hash = Exp::PanelTraceCompositePs318Hash(
+				sampler_raw_hash = Exp::PanelTraceAtlasWit319Hash(
 				    sampler_raw_hash, value.dwords[d]);
 			}
 		}
@@ -3647,7 +3759,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	uint64_t ps_desc_hash  = 0xcbf29ce484222325ull;
 	uint64_t ps_blend_hash = 0xcbf29ce484222325ull;
 	const auto ps_add = [](uint64_t& hash, uint64_t value) {
-		hash = Exp::PanelTraceCompositePs318Hash(hash, value);
+		hash = Exp::PanelTraceAtlasWit319Hash(hash, value);
 	};
 	if (pixel != nullptr) {
 		const auto ps_consider = [&](const TextureBinding& binding,
@@ -3794,12 +3906,12 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	ps_add(ps_tuple_hash, ps_desc_hash);
 	ps_add(ps_tuple_hash, ps_blend_hash);
 
-	static std::mutex                     compositeps_mutex;
-	static Exp::PanelTraceCompositePs318State compositeps;
-	static Exp::PanelTraceCompositePs318WitnessState compositeps_witness;
-	static Exp::PanelTraceCompositePs318PsState compositeps_ps;
-	std::lock_guard                       lock {compositeps_mutex};
-	const auto decision = compositeps.Offer(
+	static std::mutex                     atlaswit_mutex;
+	static Exp::PanelTraceAtlasWit319State atlaswit;
+	static Exp::PanelTraceAtlasWit319WitnessState atlaswit_witness;
+	static Exp::PanelTraceAtlasWit319PsState atlaswit_ps;
+	std::lock_guard                       lock {atlaswit_mutex};
+	const auto decision = atlaswit.Offer(
 	    key, episode, in_window, static_cast<uint64_t>(vb_num),
 	    static_cast<uint64_t>(attr_num), desc_count);
 	// #317 content witness, same predicate/mutex as the
@@ -3813,21 +3925,21 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	// ObtainBuffer/FindBuffer, no direct guest deref. A
 	// refused read or oversize range is counted on the
 	// counters line, never dumped and never acquitted.
-	compositeps.NoteUserData(user_data_hash, ps_user_data_hash);
+	atlaswit.NoteUserData(user_data_hash, ps_user_data_hash);
 	uint64_t wit_episode   = 0;
 	int64_t  wit_accept_ms = -1;
 	Exp::PanelTraceEpisodeSnapshot(wit_episode, wit_accept_ms);
 	const int64_t wit_ms =
 	    wit_accept_ms >= 0 ? now_ms - wit_accept_ms : -1;
 	if (in_window && wit_episode == episode &&
-	    compositeps_witness.WantHash(episode, wit_ms)) {
+	    atlaswit_witness.WantHash(episode, wit_ms)) {
 		for (size_t i = 0; i < desc_shown; i++) {
 			const auto& entry = desc_entries[i];
 			if (entry.stage_kind != 'v' || entry.stage != 0 ||
-			    entry.slot >= Exp::kPanelCompositePs318RangeCount) {
+			    entry.slot >= Exp::kPanelAtlasWit319RangeCount) {
 				continue;
 			}
-			std::array<uint8_t, Exp::kPanelCompositePs318MaxRangeSize>
+			std::array<uint8_t, Exp::kPanelAtlasWit319MaxRangeSize>
 			    bytes {};
 			const bool size_ok =
 			    entry.size != 0 && entry.size <= bytes.size();
@@ -3836,10 +3948,10 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 			    LibKernel::Memory::TryReadBacking(
 			        entry.addr, bytes.data(), entry.size);
 			const uint64_t content_hash =
-			    read_ok ? Exp::PanelTraceCompositePs318ContentHash(
+			    read_ok ? Exp::PanelTraceAtlasWit319ContentHash(
 			                  bytes.data(), entry.size)
 			            : 0;
-			const auto wit = compositeps_witness.Offer(
+			const auto wit = atlaswit_witness.Offer(
 			    episode, wit_ms, entry.slot, entry.size,
 			    content_hash, read_ok);
 			if (!wit.dump) {
@@ -3853,23 +3965,23 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 				hex.push_back(kHex[bytes[b] & 0xfu]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw compositeps318-dump "
-			    "compositeps318=1 wit_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw atlaswit319-dump "
+			    "atlaswit319=1 wit_seq=%llu episode=%llu "
 			    "range=v0.%u addr=0x%llx size=%llu "
 			    "index_count=%u reason=%s hash=0x%016llx "
 			    "ms=%lld matching=%llu hex=%s\n",
 			    static_cast<unsigned long long>(
-			        compositeps_witness.total_dumps),
+			        atlaswit_witness.total_dumps),
 			    static_cast<unsigned long long>(episode),
 			    entry.slot,
 			    static_cast<unsigned long long>(entry.addr),
 			    static_cast<unsigned long long>(entry.size),
 			    draw.index_count,
-			    Exp::PanelTraceCompositePs318WitnessReasonName(
+			    Exp::PanelTraceAtlasWit319WitnessReasonName(
 			        wit.reason),
 			    static_cast<unsigned long long>(content_hash),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(compositeps.matching),
+			    static_cast<unsigned long long>(atlaswit.matching),
 			    hex.c_str());
 			std::fflush(stdout);
 		}
@@ -3884,11 +3996,11 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	// addr/key in desc list) are printed, not hashed.
 	// No RT readback in this probe.
 	if (in_window && wit_episode == episode &&
-	    compositeps_ps.WantHash(episode, wit_ms)) {
-		const auto ps_wit = compositeps_ps.Offer(
+	    atlaswit_ps.WantHash(episode, wit_ms)) {
+		const auto ps_wit = atlaswit_ps.Offer(
 		    episode, wit_ms, draw.index_count, ps_tuple_hash);
 		if (ps_wit.dump) {
-			CompositePs318List ps_tex_list;
+			AtlasWit319List ps_tex_list;
 			for (size_t i = 0; i < ps_tex_shown; i++) {
 				const auto& entry = ps_tex_entries[i];
 				ps_tex_list.Add(
@@ -3908,7 +4020,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 				    entry.base_layer, entry.layer_count,
 				    entry.view_fmt, entry.desc_type, entry.layout);
 			}
-			CompositePs318List ps_desc_list;
+			AtlasWit319List ps_desc_list;
 			bool               ps_desc_first = true;
 			for (size_t i = 0; i < desc_shown; i++) {
 				const auto& entry = desc_entries[i];
@@ -3937,7 +4049,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 				        entry.key_hash));
 				ps_desc_first = false;
 			}
-			CompositePs318List ps_blend_list;
+			AtlasWit319List ps_blend_list;
 			for (size_t i = 0; i < colors.size(); i++) {
 				const auto& color   = colors[i];
 				const auto& rt_info = color.desc.info;
@@ -3972,8 +4084,8 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 				        .target_output_mode[color.target_slot]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw compositeps318-psdump "
-			    "compositeps318=1 ps_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw atlaswit319-psdump "
+			    "atlaswit319=1 ps_seq=%llu episode=%llu "
 			    "index_count=%u reason=%s ms=%lld matching=%llu "
 			    "tuple=0x%016llx tex_hash=0x%016llx "
 			    "desc_hash=0x%016llx blend_hash=0x%016llx "
@@ -3987,13 +4099,13 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 			    "ps_user_data=%llu:0x%016llx tex=[%s] "
 			    "desc=[%s] blend=[%s]\n",
 			    static_cast<unsigned long long>(
-			        compositeps_ps.total_dumps),
+			        atlaswit_ps.total_dumps),
 			    static_cast<unsigned long long>(episode),
 			    draw.index_count,
-			    Exp::PanelTraceCompositePs318PsReasonName(
+			    Exp::PanelTraceAtlasWit319PsReasonName(
 			        ps_wit.reason),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(compositeps.matching),
+			    static_cast<unsigned long long>(atlaswit.matching),
 			    static_cast<unsigned long long>(ps_tuple_hash),
 			    static_cast<unsigned long long>(ps_tex_hash),
 			    static_cast<unsigned long long>(ps_desc_hash),
@@ -4031,7 +4143,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw compositeps318-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw atlaswit319-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
@@ -4043,53 +4155,53 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		    "ps_hash_changes=%llu ps_burst_dumps=%llu "
 		    "counters_lines=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(compositeps.matching),
-		    static_cast<unsigned long long>(compositeps.emitted),
-		    static_cast<unsigned long long>(compositeps.first_emitted),
-		    static_cast<unsigned long long>(compositeps.ep_emitted),
+		    static_cast<unsigned long long>(atlaswit.matching),
+		    static_cast<unsigned long long>(atlaswit.emitted),
+		    static_cast<unsigned long long>(atlaswit.first_emitted),
+		    static_cast<unsigned long long>(atlaswit.ep_emitted),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(compositeps.distinct_count),
-		    static_cast<unsigned long long>(compositeps.distinct_overflow),
-		    static_cast<unsigned long long>(compositeps.suppressed),
-		    static_cast<unsigned long long>(compositeps.max_vb),
-		    static_cast<unsigned long long>(compositeps.max_attr),
-		    static_cast<unsigned long long>(compositeps.max_desc),
-		    static_cast<unsigned long long>(compositeps.user_data_churn),
+		    static_cast<unsigned long long>(atlaswit.distinct_count),
+		    static_cast<unsigned long long>(atlaswit.distinct_overflow),
+		    static_cast<unsigned long long>(atlaswit.suppressed),
+		    static_cast<unsigned long long>(atlaswit.max_vb),
+		    static_cast<unsigned long long>(atlaswit.max_attr),
+		    static_cast<unsigned long long>(atlaswit.max_desc),
+		    static_cast<unsigned long long>(atlaswit.user_data_churn),
 		    static_cast<unsigned long long>(
-		        compositeps.ps_user_data_churn),
-		    static_cast<unsigned long long>(compositeps_witness.hash_evals),
-		    static_cast<unsigned long long>(compositeps_witness.total_dumps),
+		        atlaswit.ps_user_data_churn),
+		    static_cast<unsigned long long>(atlaswit_witness.hash_evals),
+		    static_cast<unsigned long long>(atlaswit_witness.total_dumps),
 		    static_cast<unsigned long long>(
-		        compositeps_witness.hash_changes),
-		    static_cast<unsigned long long>(compositeps_witness.read_fail),
-		    static_cast<unsigned long long>(compositeps_witness.oversize),
+		        atlaswit_witness.hash_changes),
+		    static_cast<unsigned long long>(atlaswit_witness.read_fail),
+		    static_cast<unsigned long long>(atlaswit_witness.oversize),
 		    static_cast<unsigned long long>(
-		        compositeps_witness.unexpected_size),
-		    static_cast<unsigned long long>(compositeps_ps.hash_evals),
-		    static_cast<unsigned long long>(compositeps_ps.total_dumps),
-		    static_cast<unsigned long long>(compositeps_ps.hash_changes),
-		    static_cast<unsigned long long>(compositeps_ps.burst_dumps),
-		    static_cast<unsigned long long>(compositeps.counters_lines));
+		        atlaswit_witness.unexpected_size),
+		    static_cast<unsigned long long>(atlaswit_ps.hash_evals),
+		    static_cast<unsigned long long>(atlaswit_ps.total_dumps),
+		    static_cast<unsigned long long>(atlaswit_ps.hash_changes),
+		    static_cast<unsigned long long>(atlaswit_ps.burst_dumps),
+		    static_cast<unsigned long long>(atlaswit.counters_lines));
 		std::fflush(stdout);
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw compositeps318-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw atlaswit319-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(compositeps.matching),
-		    static_cast<unsigned long long>(compositeps.emitted),
+		    static_cast<unsigned long long>(atlaswit.matching),
+		    static_cast<unsigned long long>(atlaswit.emitted),
 		    static_cast<unsigned long long>(
-		        Exp::kPanelCompositePs318SessionCap),
+		        Exp::kPanelAtlasWit319SessionCap),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(compositeps.distinct_count),
-		    static_cast<unsigned long long>(compositeps.distinct_overflow),
-		    static_cast<unsigned long long>(compositeps.suppressed),
-		    static_cast<unsigned long long>(compositeps.max_vb),
-		    static_cast<unsigned long long>(compositeps.max_attr),
-		    static_cast<unsigned long long>(compositeps.max_desc));
+		    static_cast<unsigned long long>(atlaswit.distinct_count),
+		    static_cast<unsigned long long>(atlaswit.distinct_overflow),
+		    static_cast<unsigned long long>(atlaswit.suppressed),
+		    static_cast<unsigned long long>(atlaswit.max_vb),
+		    static_cast<unsigned long long>(atlaswit.max_attr),
+		    static_cast<unsigned long long>(atlaswit.max_desc));
 		std::fflush(stdout);
 	}
 	if (!decision.emit) {
@@ -4097,7 +4209,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	}
 	// Lists are formatted only on emit (bounded lines);
 	// suppressed matching draws pay the hash + Offer only.
-	CompositePs318List vb_list;
+	AtlasWit319List vb_list;
 	for (size_t i = 0; i < vb_shown; i++) {
 		const auto& entry = vb_entries[i];
 		vb_list.Add("%s%d:%llx:%u:%u:%u:%llu", i == 0 ? "" : ",",
@@ -4106,7 +4218,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		            entry.stride, entry.num_records, entry.fetch_index,
 		            static_cast<unsigned long long>(entry.desc_size));
 	}
-	CompositePs318List attr_list;
+	AtlasWit319List attr_list;
 	for (size_t i = 0; i < attr_shown; i++) {
 		const auto& entry = attr_entries[i];
 		attr_list.Add(
@@ -4120,7 +4232,7 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		    entry.fetch_index, entry.attr_id, entry.fields[0],
 		    entry.fields[1], entry.fields[2], entry.fields[3]);
 	}
-	CompositePs318List desc_list;
+	AtlasWit319List desc_list;
 	for (size_t i = 0; i < desc_shown; i++) {
 		const auto& entry = desc_entries[i];
 		desc_list.Add("%s%c%u.%u:%llx:%llu:host%llu+%llu/%u:key%016llx",
@@ -4134,8 +4246,8 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw compositeps318 compositeps318=1 "
-	    "compositeps_seq=%llu reason=%s tick=%llu matching=%llu "
+	    "NHL27PANELTRACE: src=draw atlaswit319 atlaswit319=1 "
+	    "atlaswit_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
 	    "indexed=%u indirect=%u prim=%llu draw=%u,%u,%u "
@@ -4152,10 +4264,10 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	    "sig=0x%016llx distinct=%llu distinct_overflow=%llu "
 	    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
 	    "user_data_churn=%llu ps_user_data_churn=%llu\n",
-	    static_cast<unsigned long long>(compositeps.emitted),
-	    Exp::PanelTraceCompositePs318ReasonName(decision.reason),
+	    static_cast<unsigned long long>(atlaswit.emitted),
+	    Exp::PanelTraceAtlasWit319ReasonName(decision.reason),
 	    static_cast<unsigned long long>(tick),
-	    static_cast<unsigned long long>(compositeps.matching),
+	    static_cast<unsigned long long>(atlaswit.matching),
 	    static_cast<unsigned long long>(episode), in_window ? 1u : 0u,
 	    static_cast<unsigned long long>(ps_hash),
 	    static_cast<unsigned long long>(vs_hash),
@@ -4203,14 +4315,14 @@ static void LogCompositePs318(const CommandBuffer& buffer, const DrawCallInfo& d
 	    static_cast<unsigned long long>(sampler_count),
 	    static_cast<unsigned long long>(sampler_raw_hash),
 	    static_cast<unsigned long long>(key),
-	    static_cast<unsigned long long>(compositeps.distinct_count),
-	    static_cast<unsigned long long>(compositeps.distinct_overflow),
-	    static_cast<unsigned long long>(compositeps.suppressed),
-	    static_cast<unsigned long long>(compositeps.max_vb),
-	    static_cast<unsigned long long>(compositeps.max_attr),
-	    static_cast<unsigned long long>(compositeps.max_desc),
-	    static_cast<unsigned long long>(compositeps.user_data_churn),
-	    static_cast<unsigned long long>(compositeps.ps_user_data_churn));
+	    static_cast<unsigned long long>(atlaswit.distinct_count),
+	    static_cast<unsigned long long>(atlaswit.distinct_overflow),
+	    static_cast<unsigned long long>(atlaswit.suppressed),
+	    static_cast<unsigned long long>(atlaswit.max_vb),
+	    static_cast<unsigned long long>(atlaswit.max_attr),
+	    static_cast<unsigned long long>(atlaswit.max_desc),
+	    static_cast<unsigned long long>(atlaswit.user_data_churn),
+	    static_cast<unsigned long long>(atlaswit.ps_user_data_churn));
 	std::fflush(stdout);
 }
 
@@ -4449,7 +4561,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	// AcquireVertexBuffers / PrepareIndexBuffer.
 	// Predicate-first inside (pshash compare), bounded
 	// lines by pure cap arithmetic.
-	LogCompositePs318(
+	LogAtlasWit319(
 	    buffer, draw, emit, index_source, primitive_restart_enable, state,
 	    std::span {bindings.vertex.data(), vertex_stages.size()},
 	    bindings.pixel ? &*bindings.pixel : nullptr,

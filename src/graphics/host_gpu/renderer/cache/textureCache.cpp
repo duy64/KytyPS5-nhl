@@ -62,6 +62,85 @@ bool ReadbackStillsEnabled() {
 	return value == nullptr || value[0] != '0';
 }
 
+// Cache identity is stricter than view compatibility. ImageViewOps::FormatsCompatible
+// accepts any two formats in one bit-width class (R8G8B8A8Unorm and
+// B10G11R11UfloatPack32 are both Bit32), which is the right test for creating a view
+// but the wrong test for deciding a cached image IS the requested image: host-side
+// format-governed paths (storage-image conversion, clear decoding, downloads, MSAA
+// resolve) treat texels under the creation format, so returning an image created in
+// a different layout or numeric family corrupts the guest binding's contents (the
+// post-goal neon present: HDR written into an R8G8B8A8Unorm image, then sampled as
+// B10G11R11). Identity requires the same texel layout (component count and
+// per-component bits) within one numeric family; channel order is left to the view's
+// component mapping, as today. Depth/stencil formats match only exactly; their
+// overlap handling has its own paths. KYTY_FMT_IDENTITY=0 restores the old
+// bit-width-class identity test.
+[[nodiscard]] bool FmtIdentityEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_FMT_IDENTITY");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+enum class FormatFamily { Fixed, Integer, Float, Other };
+
+[[nodiscard]] FormatFamily FormatFamilyOf(vk::Format format) {
+	const char* numeric = vk::componentNumericFormat(format, 0);
+	if (std::strcmp(numeric, "UNORM") == 0 || std::strcmp(numeric, "SNORM") == 0 ||
+	    std::strcmp(numeric, "SRGB") == 0 || std::strcmp(numeric, "USCALED") == 0 ||
+	    std::strcmp(numeric, "SSCALED") == 0) {
+		return FormatFamily::Fixed;
+	}
+	if (std::strcmp(numeric, "UINT") == 0 || std::strcmp(numeric, "SINT") == 0) {
+		return FormatFamily::Integer;
+	}
+	if (std::strcmp(numeric, "SFLOAT") == 0 || std::strcmp(numeric, "UFLOAT") == 0) {
+		return FormatFamily::Float;
+	}
+	return FormatFamily::Other;
+}
+
+[[nodiscard]] bool FormatsShareIdentity(vk::Format cached, vk::Format requested) {
+	if (cached == requested) {
+		return true;
+	}
+	if (!FmtIdentityEnabled()) {
+		return ImageViewOps::FormatsCompatible(cached, requested);
+	}
+	if (vk::hasDepthComponent(cached) || vk::hasStencilComponent(cached) ||
+	    vk::hasDepthComponent(requested) || vk::hasStencilComponent(requested)) {
+		return false;
+	}
+	if (FormatFamilyOf(cached) != FormatFamilyOf(requested)) {
+		return false;
+	}
+	if (vk::isCompressed(cached) || vk::isCompressed(requested)) {
+		return ImageViewOps::FormatsCompatible(cached, requested);
+	}
+	if (vk::componentCount(cached) != vk::componentCount(requested)) {
+		return false;
+	}
+	for (uint8_t i = 0; i < vk::componentCount(cached); ++i) {
+		if (vk::componentBits(cached, i) != vk::componentBits(requested, i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Instrument proof: one line per format-identity recreation (first 64), with the
+// running total, so a session shows the new matching engaged and how often.
+void FmtMatchRecreateLog(uint64_t address, vk::Format cached, vk::Format requested) {
+	static std::atomic<uint64_t> recreates {0};
+	const uint64_t               count = recreates.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (count <= 64) {
+		std::printf("NHL27FMTMATCH: recreate addr=0x%llx cached=%s requested=%s count=%llu\n",
+		            static_cast<unsigned long long>(address), vk::to_string(cached).c_str(),
+		            vk::to_string(requested).c_str(), static_cast<unsigned long long>(count));
+	}
+}
+
 [[nodiscard]] bool DecodeColorClear(const TextureCache::ImageDesc& desc, uint8_t code,
                                   vk::ClearColorValue& clear) {
 	const auto& metadata = desc.info.metadata;
@@ -202,7 +281,7 @@ bool TextureCache::SameBacking(const ImageInfo& cached, const ImageInfo& request
 	if (cached.GetColorTransform() != requested.GetColorTransform()) {
 		return false;
 	}
-	if (!ImageViewOps::FormatsCompatible(cached.pixel_format, requested.pixel_format) ||
+	if (!FormatsShareIdentity(cached.pixel_format, requested.pixel_format) ||
 	    cached.type != requested.type) {
 		return false;
 	}
@@ -1322,10 +1401,23 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		    requested.data.size <= cached.info.data.size) {
 			const auto result_id = merged_id ? merged_id : cached_id;
 			const auto result    = m_slot_images.try_get(result_id);
-			return {result != nullptr && ImageViewOps::FormatsCompatible(result->info.pixel_format,
-			                                                             requested.pixel_format)
-			            ? result_id
-			            : ImageId {}};
+			if (result == nullptr) {
+				return {ImageId {}};
+			}
+			if (FormatsShareIdentity(result->info.pixel_format, requested.pixel_format)) {
+				return {result_id};
+			}
+			if (ImageViewOps::FormatsCompatible(result->info.pixel_format,
+			                                     requested.pixel_format)) {
+				// Same texel size, different layout or numeric family: the cached
+				// image's creation format would govern host-side conversion for a
+				// guest format it does not match. Recreate in the requested format
+				// with contents copied, as for a color-transform change.
+				FmtMatchRecreateLog(result->info.data.address, result->info.pixel_format,
+				                    requested.pixel_format);
+				return {ExpandImage(requested, result_id)};
+			}
+			return {ImageId {}};
 		}
 		EXIT("TextureCache: unresolvable equal-address image overlap, address=0x%016" PRIx64
 		     " requested=%ux%u "

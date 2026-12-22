@@ -1039,7 +1039,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw bufwit320-register "
+				std::printf("NHL27PANELTRACE: src=draw v04gpu321-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1131,7 +1131,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw bufwit320-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw v04gpu321-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1166,7 +1166,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 		// (release) before the request bump (acq_rel). Forced
 		// requests always log (bound 24/surface); milestone
 		// audit lines cap 16/surface.
-		if (Common::Experiments::PanelTraceBufWit320RegisterWanted(
+		if (Common::Experiments::PanelTraceV04Gpu321RegisterWanted(
 		        board_tex, has_nonpanel_rt, ps_hash)) {
 			static Common::Experiments::PanelTraceG62EpisodeForceState
 			    atlas_episode_force;
@@ -1228,7 +1228,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 							++audit_lines;
 						}
 						std::printf(
-						    "NHL27PANELTRACE: src=draw bufwit320-drawaudit "
+						    "NHL27PANELTRACE: src=draw v04gpu321-drawaudit "
 						    "tick=%llu occ=%llu requests=%llu surface=%s "
 						    "addr=0x%llx extent=%ux%u guestfmt=%u "
 						    "pixfmt=%u slot=%lld image_id=%u:%u "
@@ -1351,7 +1351,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "bufwit320=1 "
+		            "v04gpu321=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3227,7 +3227,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 
 // Buffer census lane (#316, control) + descriptor
 // content witness (#317, control in #318) + PS state
-// witness (#318 bufwit320):
+// witness (#318 v04gpu321):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3263,7 +3263,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 // Own mutex/seq, independent of the PanelTraceDrawWanted
 // predicate; PanelTraceProbe bit 61 gates it,
 // KYTY_PANELTRACE=0 kills it. Log-only.
-struct BufWit320List {
+struct V04Gpu321List {
 	char   buf[4096] = {};
 	size_t off       = 0;
 	template <typename... Args>
@@ -3281,7 +3281,7 @@ struct BufWit320List {
 		off += static_cast<size_t>(written);
 	}
 };
-static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
+static void LogV04Gpu321(const CommandBuffer& buffer, const DrawCallInfo& draw,
                                const DrawEmitInfo& emit,
                                const DrawIndexBufferSource& index_source,
                                bool primitive_restart_enable,
@@ -3317,7 +3317,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			}
 		}
 	}
-	if (!Exp::PanelTraceBufWit320Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
+	if (!Exp::PanelTraceV04Gpu321Wanted(board_tex, has_nonpanel_rt, ps_hash)) {
 		return;
 	}
 	const int64_t now_ms =
@@ -3329,7 +3329,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 
 	uint64_t key = 0xcbf29ce484222325ull;
 	const auto add = [&key](uint64_t value) {
-		key = Exp::PanelTraceBufWit320Hash(key, value);
+		key = Exp::PanelTraceV04Gpu321Hash(key, value);
 	};
 
 	// Texture slot summary: proves each line is the same
@@ -3390,7 +3390,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	const auto&    vp  = svp.viewports[0];
 	uint64_t       vp_hash = 0xcbf29ce484222325ull;
 	const auto     add_vp  = [&vp_hash](uint64_t value) {
-		vp_hash = Exp::PanelTraceBufWit320Hash(vp_hash, value);
+		vp_hash = Exp::PanelTraceV04Gpu321Hash(vp_hash, value);
 	};
 	uint32_t vp_bits = 0;
 	std::memcpy(&vp_bits, &vp.xscale, sizeof(vp_bits));
@@ -3558,15 +3558,16 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	// offset/range/present, buffer_keys[] V# word hash.
 	// Print at most 16 across stages; hash covers all.
 	struct DescEntry {
-		char     stage_kind;
-		uint32_t stage;
-		uint32_t slot;
-		uint64_t addr;
-		uint64_t size;
-		uint64_t host_offset;
-		uint64_t host_range;
-		bool     host_present;
-		uint64_t key_hash;
+		char       stage_kind;
+		uint32_t   stage;
+		uint32_t   slot;
+		uint64_t   addr;
+		uint64_t   size;
+		uint64_t   host_offset;
+		uint64_t   host_range;
+		bool       host_present;
+		uint64_t   key_hash;
+		vk::Buffer host_buffer {};
 	};
 	std::array<DescEntry, 16> desc_entries {};
 	size_t                    desc_shown = 0;
@@ -3588,20 +3589,22 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			uint64_t    host_offset  = 0;
 			uint64_t    host_range   = 0;
 			bool        host_present = false;
+			vk::Buffer  host_buffer {};
 			if (i < bindings.buffers.size()) {
 				host_offset  = bindings.buffers[i].offset;
 				host_range   = bindings.buffers[i].range;
 				host_present = bindings.buffers[i].buffer != nullptr;
+				host_buffer  = bindings.buffers[i].buffer;
 			}
 			uint64_t key_hash = 0xcbf29ce484222325ull;
 			if (i < bindings.buffer_keys.size()) {
 				const auto& value = bindings.buffer_keys[i].value;
-				key_hash = Exp::PanelTraceBufWit320Hash(
+				key_hash = Exp::PanelTraceV04Gpu321Hash(
 				    key_hash, value.dword_count);
 				const uint32_t dwords =
 				    std::min<uint32_t>(value.dword_count, 8u);
 				for (uint32_t d = 0; d < dwords; d++) {
-					key_hash = Exp::PanelTraceBufWit320Hash(
+					key_hash = Exp::PanelTraceV04Gpu321Hash(
 					    key_hash, value.dwords[d]);
 				}
 			}
@@ -3616,7 +3619,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				desc_entries[desc_shown++] = {
 				    stage_kind, stage, static_cast<uint32_t>(i),
 				    source.address, source.size, host_offset, host_range,
-				    host_present, key_hash};
+				    host_present, key_hash, host_buffer};
 			}
 		}
 		// Host-only descriptor infos (no guest address):
@@ -3632,7 +3635,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		}
 		data_count = bindings.shader_data.size();
 		for (const uint32_t dword: bindings.shader_data) {
-			data_hash = Exp::PanelTraceBufWit320Hash(data_hash, dword);
+			data_hash = Exp::PanelTraceV04Gpu321Hash(data_hash, dword);
 		}
 		add(data_count);
 		add(data_hash);
@@ -3657,7 +3660,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	uint64_t push_hash = 0xcbf29ce484222325ull;
 	if (pixel != nullptr) {
 		for (const uint32_t dword: pixel->push_dwords) {
-			push_hash = Exp::PanelTraceBufWit320Hash(push_hash, dword);
+			push_hash = Exp::PanelTraceV04Gpu321Hash(push_hash, dword);
 		}
 	}
 	add(pixel != nullptr && pixel->push_dwords_valid ? 1u : 0u);
@@ -3670,7 +3673,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		user_data_count = vs_info.stage.resources->user_data.size();
 		for (const uint32_t dword: vs_info.stage.resources->user_data) {
 			user_data_hash =
-			    Exp::PanelTraceBufWit320Hash(user_data_hash, dword);
+			    Exp::PanelTraceV04Gpu321Hash(user_data_hash, dword);
 		}
 	}
 	if (state.ps_input_info.stage) {
@@ -3679,7 +3682,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		for (const uint32_t dword:
 		     state.ps_input_info.stage.resources->user_data) {
 			ps_user_data_hash =
-			    Exp::PanelTraceBufWit320Hash(ps_user_data_hash, dword);
+			    Exp::PanelTraceV04Gpu321Hash(ps_user_data_hash, dword);
 		}
 	}
 	// #317: user_data/ps_user_data hashes leave the
@@ -3694,19 +3697,19 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	if (pixel != nullptr) {
 		sampler_count = pixel->samplers.size();
 		for (const auto sampler: pixel->samplers) {
-			sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
+			sampler_raw_hash = Exp::PanelTraceV04Gpu321Hash(
 			    sampler_raw_hash,
 			    static_cast<uint64_t>(reinterpret_cast<uintptr_t>(
 			        static_cast<VkSampler>(sampler))));
 		}
-		sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
+		sampler_raw_hash = Exp::PanelTraceV04Gpu321Hash(
 		    sampler_raw_hash, pixel->last_samplers.size());
 		for (const auto& value: pixel->last_samplers) {
-			sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
+			sampler_raw_hash = Exp::PanelTraceV04Gpu321Hash(
 			    sampler_raw_hash, value.dword_count);
 			const uint32_t dwords = std::min<uint32_t>(value.dword_count, 8u);
 			for (uint32_t d = 0; d < dwords; d++) {
-				sampler_raw_hash = Exp::PanelTraceBufWit320Hash(
+				sampler_raw_hash = Exp::PanelTraceV04Gpu321Hash(
 				    sampler_raw_hash, value.dwords[d]);
 			}
 		}
@@ -3759,7 +3762,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	uint64_t ps_desc_hash  = 0xcbf29ce484222325ull;
 	uint64_t ps_blend_hash = 0xcbf29ce484222325ull;
 	const auto ps_add = [](uint64_t& hash, uint64_t value) {
-		hash = Exp::PanelTraceBufWit320Hash(hash, value);
+		hash = Exp::PanelTraceV04Gpu321Hash(hash, value);
 	};
 	if (pixel != nullptr) {
 		const auto ps_consider = [&](const TextureBinding& binding,
@@ -3906,12 +3909,12 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	ps_add(ps_tuple_hash, ps_desc_hash);
 	ps_add(ps_tuple_hash, ps_blend_hash);
 
-	static std::mutex                     bufwit_mutex;
-	static Exp::PanelTraceBufWit320State bufwit;
-	static Exp::PanelTraceBufWit320WitnessState bufwit_witness;
-	static Exp::PanelTraceBufWit320PsState bufwit_ps;
-	std::lock_guard                       lock {bufwit_mutex};
-	const auto decision = bufwit.Offer(
+	static std::mutex                     v04gpu_mutex;
+	static Exp::PanelTraceV04Gpu321State v04gpu;
+	static Exp::PanelTraceV04Gpu321WitnessState v04gpu_witness;
+	static Exp::PanelTraceV04Gpu321PsState v04gpu_ps;
+	std::lock_guard                       lock {v04gpu_mutex};
+	const auto decision = v04gpu.Offer(
 	    key, episode, in_window, static_cast<uint64_t>(vb_num),
 	    static_cast<uint64_t>(attr_num), desc_count);
 	// #317 content witness, same predicate/mutex as the
@@ -3925,21 +3928,21 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	// ObtainBuffer/FindBuffer, no direct guest deref. A
 	// refused read or oversize range is counted on the
 	// counters line, never dumped and never acquitted.
-	bufwit.NoteUserData(user_data_hash, ps_user_data_hash);
+	v04gpu.NoteUserData(user_data_hash, ps_user_data_hash);
 	uint64_t wit_episode   = 0;
 	int64_t  wit_accept_ms = -1;
 	Exp::PanelTraceEpisodeSnapshot(wit_episode, wit_accept_ms);
 	const int64_t wit_ms =
 	    wit_accept_ms >= 0 ? now_ms - wit_accept_ms : -1;
 	if (in_window && wit_episode == episode &&
-	    bufwit_witness.WantHash(episode, wit_ms)) {
+	    v04gpu_witness.WantHash(episode, wit_ms)) {
 		for (size_t i = 0; i < desc_shown; i++) {
 			const auto& entry = desc_entries[i];
 			if (entry.stage_kind != 'v' || entry.stage != 0 ||
-			    entry.slot >= Exp::kPanelBufWit320RangeCount) {
+			    entry.slot >= Exp::kPanelV04Gpu321RangeCount) {
 				continue;
 			}
-			std::array<uint8_t, Exp::kPanelBufWit320MaxRangeSize>
+			std::array<uint8_t, Exp::kPanelV04Gpu321MaxRangeSize>
 			    bytes {};
 			const bool size_ok =
 			    entry.size != 0 && entry.size <= bytes.size();
@@ -3948,10 +3951,10 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    LibKernel::Memory::TryReadBacking(
 			        entry.addr, bytes.data(), entry.size);
 			const uint64_t content_hash =
-			    read_ok ? Exp::PanelTraceBufWit320ContentHash(
+			    read_ok ? Exp::PanelTraceV04Gpu321ContentHash(
 			                  bytes.data(), entry.size)
 			            : 0;
-			const auto wit = bufwit_witness.Offer(
+			const auto wit = v04gpu_witness.Offer(
 			    episode, wit_ms, entry.slot, entry.size,
 			    content_hash, read_ok);
 			if (!wit.dump) {
@@ -3965,23 +3968,23 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				hex.push_back(kHex[bytes[b] & 0xfu]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw bufwit320-dump "
-			    "bufwit320=1 wit_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw v04gpu321-dump "
+			    "v04gpu321=1 wit_seq=%llu episode=%llu "
 			    "range=v0.%u addr=0x%llx size=%llu "
 			    "index_count=%u reason=%s hash=0x%016llx "
 			    "ms=%lld matching=%llu hex=%s\n",
 			    static_cast<unsigned long long>(
-			        bufwit_witness.total_dumps),
+			        v04gpu_witness.total_dumps),
 			    static_cast<unsigned long long>(episode),
 			    entry.slot,
 			    static_cast<unsigned long long>(entry.addr),
 			    static_cast<unsigned long long>(entry.size),
 			    draw.index_count,
-			    Exp::PanelTraceBufWit320WitnessReasonName(
+			    Exp::PanelTraceV04Gpu321WitnessReasonName(
 			        wit.reason),
 			    static_cast<unsigned long long>(content_hash),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(bufwit.matching),
+			    static_cast<unsigned long long>(v04gpu.matching),
 			    hex.c_str());
 			std::fflush(stdout);
 		}
@@ -3996,11 +3999,11 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	// addr/key in desc list) are printed, not hashed.
 	// No RT readback in this probe.
 	if (in_window && wit_episode == episode &&
-	    bufwit_ps.WantHash(episode, wit_ms)) {
-		const auto ps_wit = bufwit_ps.Offer(
+	    v04gpu_ps.WantHash(episode, wit_ms)) {
+		const auto ps_wit = v04gpu_ps.Offer(
 		    episode, wit_ms, draw.index_count, ps_tuple_hash);
 		if (ps_wit.dump) {
-			BufWit320List ps_tex_list;
+			V04Gpu321List ps_tex_list;
 			for (size_t i = 0; i < ps_tex_shown; i++) {
 				const auto& entry = ps_tex_entries[i];
 				ps_tex_list.Add(
@@ -4020,7 +4023,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				    entry.base_layer, entry.layer_count,
 				    entry.view_fmt, entry.desc_type, entry.layout);
 			}
-			BufWit320List ps_desc_list;
+			V04Gpu321List ps_desc_list;
 			bool               ps_desc_first = true;
 			for (size_t i = 0; i < desc_shown; i++) {
 				const auto& entry = desc_entries[i];
@@ -4049,7 +4052,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				        entry.key_hash));
 				ps_desc_first = false;
 			}
-			BufWit320List ps_blend_list;
+			V04Gpu321List ps_blend_list;
 			for (size_t i = 0; i < colors.size(); i++) {
 				const auto& color   = colors[i];
 				const auto& rt_info = color.desc.info;
@@ -4084,8 +4087,8 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				        .target_output_mode[color.target_slot]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw bufwit320-psdump "
-			    "bufwit320=1 ps_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw v04gpu321-psdump "
+			    "v04gpu321=1 ps_seq=%llu episode=%llu "
 			    "index_count=%u reason=%s ms=%lld matching=%llu "
 			    "tuple=0x%016llx tex_hash=0x%016llx "
 			    "desc_hash=0x%016llx blend_hash=0x%016llx "
@@ -4099,13 +4102,13 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    "ps_user_data=%llu:0x%016llx tex=[%s] "
 			    "desc=[%s] blend=[%s]\n",
 			    static_cast<unsigned long long>(
-			        bufwit_ps.total_dumps),
+			        v04gpu_ps.total_dumps),
 			    static_cast<unsigned long long>(episode),
 			    draw.index_count,
-			    Exp::PanelTraceBufWit320PsReasonName(
+			    Exp::PanelTraceV04Gpu321PsReasonName(
 			        ps_wit.reason),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(bufwit.matching),
+			    static_cast<unsigned long long>(v04gpu.matching),
 			    static_cast<unsigned long long>(ps_tuple_hash),
 			    static_cast<unsigned long long>(ps_tex_hash),
 			    static_cast<unsigned long long>(ps_desc_hash),
@@ -4142,6 +4145,20 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		}
 	}
 
+	// #321: same-eval CPU-backing v0.4 chunk stash, filled
+	// by the big lane below (range 1) so the GPU lane can
+	// compare GPU vs CPU chunk-by-chunk with no second
+	// 25.6 MB CPU read. Static arrays, census mutex.
+	static std::array<uint64_t, Exp::kPanelV04Gpu321Chunks>
+	    cpu_v04_hash {};
+	static std::array<uint64_t, Exp::kPanelV04Gpu321Chunks>
+	    cpu_v04_nonzero {};
+	static std::array<bool, Exp::kPanelV04Gpu321Chunks>
+	    cpu_v04_readok {};
+	bool     cpu_v04_valid          = false;
+	uint64_t cpu_v04_total_hash     = 0;
+	uint64_t cpu_v04_nonzero_chunks = 0;
+	uint64_t cpu_v04_read_fail      = 0;
 	// #320 big descriptor-buffer witness, same predicate/
 	// mutex/window as the witnesses above (all kept as
 	// control): burst-only evals at 0/600/1800 ms inside
@@ -4153,27 +4170,27 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	// (changed chunks, else nonzero; spaced, cap 16/range
 	// at eval 0, 4/range later). Oversize refused unread,
 	// missing range named; neither is ever acquitted.
-	static Exp::PanelTraceBufWit320BigState bufwit_big;
+	static Exp::PanelTraceV04Gpu321BigState v04gpu_big;
 	const int64_t big_eval =
 	    in_window && wit_episode == episode
-	        ? bufwit_big.WantEval(episode, wit_ms)
+	        ? v04gpu_big.WantEval(episode, wit_ms)
 	        : -1;
 	if (big_eval >= 0) {
-		static std::array<uint8_t, Exp::kPanelBufWit320BigBlockSize>
+		static std::array<uint8_t, Exp::kPanelV04Gpu321BigBlockSize>
 		    big_block {};
-		static std::array<uint64_t, Exp::kPanelBufWit320BigMaxChunks>
+		static std::array<uint64_t, Exp::kPanelV04Gpu321BigMaxChunks>
 		    big_hash {};
-		static std::array<uint64_t, Exp::kPanelBufWit320BigMaxChunks>
+		static std::array<uint64_t, Exp::kPanelV04Gpu321BigMaxChunks>
 		    big_nonzero {};
-		static std::array<bool, Exp::kPanelBufWit320BigMaxChunks>
+		static std::array<bool, Exp::kPanelV04Gpu321BigMaxChunks>
 		    big_readok {};
-		static std::array<bool, Exp::kPanelBufWit320BigMaxChunks>
+		static std::array<bool, Exp::kPanelV04Gpu321BigMaxChunks>
 		    big_flagged {};
-		bool big_found[Exp::kPanelBufWit320BigRangeCount] {};
+		bool big_found[Exp::kPanelV04Gpu321BigRangeCount] {};
 		for (size_t i = 0; i < desc_shown; i++) {
 			const auto& entry = desc_entries[i];
 			const int64_t range_id =
-			    Exp::PanelTraceBufWit320BigRangeId(
+			    Exp::PanelTraceV04Gpu321BigRangeId(
 			        entry.stage_kind, entry.stage, entry.slot);
 			if (range_id < 0) {
 				continue;
@@ -4183,53 +4200,53 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			big_found[range] = true;
 			if (entry.size == 0 ||
 			    entry.size >
-			        Exp::PanelTraceBufWit320BigMaxSize(range) ||
+			        Exp::PanelTraceV04Gpu321BigMaxSize(range) ||
 			    entry.addr == 0) {
-				++bufwit_big.oversize;
+				++v04gpu_big.oversize;
 				std::printf(
-				    "NHL27PANELTRACE: src=draw bufwit320-bigskip "
+				    "NHL27PANELTRACE: src=draw v04gpu321-bigskip "
 				    "episode=%llu eval=%lld range=%s "
 				    "addr=0x%llx size=%llu reason=oversize "
 				    "ms=%lld matching=%llu\n",
 				    static_cast<unsigned long long>(episode),
 				    static_cast<long long>(big_eval),
-				    Exp::PanelTraceBufWit320BigRangeName(range),
+				    Exp::PanelTraceV04Gpu321BigRangeName(range),
 				    static_cast<unsigned long long>(entry.addr),
 				    static_cast<unsigned long long>(entry.size),
 				    static_cast<long long>(wit_ms),
 				    static_cast<unsigned long long>(
-				        bufwit.matching));
+				        v04gpu.matching));
 				std::fflush(stdout);
 				continue;
 			}
-			if (!Exp::PanelTraceBufWit320BigSizeExpected(
+			if (!Exp::PanelTraceV04Gpu321BigSizeExpected(
 			        range, entry.size)) {
-				++bufwit_big.unexpected_size;
+				++v04gpu_big.unexpected_size;
 			}
 			const uint64_t chunks =
-			    Exp::PanelTraceBufWit320BigChunkCount(entry.size);
+			    Exp::PanelTraceV04Gpu321BigChunkCount(entry.size);
 			uint64_t read_fail_chunks = 0;
 			for (uint64_t offset = 0; offset < entry.size;
-			     offset += Exp::kPanelBufWit320BigBlockSize) {
+			     offset += Exp::kPanelV04Gpu321BigBlockSize) {
 				const uint64_t block_len = std::min<uint64_t>(
-				    Exp::kPanelBufWit320BigBlockSize,
+				    Exp::kPanelV04Gpu321BigBlockSize,
 				    entry.size - offset);
 				const bool block_ok =
 				    LibKernel::Memory::TryReadBacking(
 				        entry.addr + offset, big_block.data(),
 				        block_len);
 				const uint64_t first_chunk =
-				    offset / Exp::kPanelBufWit320BigChunkSize;
+				    offset / Exp::kPanelV04Gpu321BigChunkSize;
 				const uint64_t block_chunks =
-				    Exp::PanelTraceBufWit320BigChunkCount(
+				    Exp::PanelTraceV04Gpu321BigChunkCount(
 				        block_len);
 				for (uint64_t c = 0; c < block_chunks; c++) {
 					const uint64_t chunk = first_chunk + c;
 					const uint64_t chunk_off =
-					    c * Exp::kPanelBufWit320BigChunkSize;
+					    c * Exp::kPanelV04Gpu321BigChunkSize;
 					const uint64_t chunk_len =
 					    std::min<uint64_t>(
-					        Exp::kPanelBufWit320BigChunkSize,
+					        Exp::kPanelV04Gpu321BigChunkSize,
 					        block_len - chunk_off);
 					big_readok[chunk] = block_ok;
 					if (!block_ok) {
@@ -4239,7 +4256,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 						continue;
 					}
 					const auto stats =
-					    Exp::PanelTraceBufWit320ChunkHash(
+					    Exp::PanelTraceV04Gpu321ChunkHash(
 					        big_block.data() + chunk_off,
 					        chunk_len);
 					big_hash[chunk]    = stats.hash;
@@ -4251,10 +4268,10 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			int64_t  first_nonzero  = -1;
 			int64_t  last_nonzero   = -1;
 			uint64_t total_hash     = 0xcbf29ce484222325ull;
-			total_hash = Exp::PanelTraceBufWit320Hash(
+			total_hash = Exp::PanelTraceV04Gpu321Hash(
 			    total_hash, entry.size);
 			for (uint64_t c = 0; c < chunks; c++) {
-				total_hash = Exp::PanelTraceBufWit320Hash(
+				total_hash = Exp::PanelTraceV04Gpu321Hash(
 				    total_hash, big_hash[c]);
 				if (big_readok[c] && big_nonzero[c] > 0) {
 					++nonzero_chunks;
@@ -4267,18 +4284,18 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				}
 			}
 			const bool have_baseline =
-			    bufwit_big.baseline_valid[range];
+			    v04gpu_big.baseline_valid[range];
 			uint64_t changed_count = 0;
 			int64_t  first_changed = -1;
 			int64_t  last_changed  = -1;
 			for (uint64_t c = 0; c < chunks; c++) {
 				bool changed = false;
 				if (have_baseline && big_readok[c] &&
-				    c < bufwit_big.baseline_chunks[range] &&
-				    bufwit_big.baseline_readok[range][c]) {
+				    c < v04gpu_big.baseline_chunks[range] &&
+				    v04gpu_big.baseline_readok[range][c]) {
 					changed =
 					    big_hash[c] !=
-					    bufwit_big.baseline_hash[range][c];
+					    v04gpu_big.baseline_hash[range][c];
 				}
 				big_flagged[c] = changed;
 				if (changed) {
@@ -4298,22 +4315,34 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					    big_readok[c] && big_nonzero[c] > 0;
 				}
 			}
-			uint64_t specimens[Exp::kPanelBufWit320BigSpecimenCapFirst] {};
+			uint64_t specimens[Exp::kPanelV04Gpu321BigSpecimenCapFirst] {};
 			const uint64_t specimen_cap =
 			    big_eval == 0
-			        ? Exp::kPanelBufWit320BigSpecimenCapFirst
-			        : Exp::kPanelBufWit320BigSpecimenCapLater;
+			        ? Exp::kPanelV04Gpu321BigSpecimenCapFirst
+			        : Exp::kPanelV04Gpu321BigSpecimenCapLater;
 			const uint64_t specimen_count =
-			    Exp::PanelTraceBufWit320SelectSpecimens(
+			    Exp::PanelTraceV04Gpu321SelectSpecimens(
 			        big_flagged.data(), chunks, specimen_cap,
 			        specimens,
-			        Exp::kPanelBufWit320BigSpecimenCapFirst);
-			bufwit_big.changed_chunks += changed_count;
-			bufwit_big.read_fail_chunks += read_fail_chunks;
-			++bufwit_big.summaries;
+			        Exp::kPanelV04Gpu321BigSpecimenCapFirst);
+			if (range == 1 &&
+			    chunks == Exp::kPanelV04Gpu321Chunks) {
+				cpu_v04_valid          = true;
+				cpu_v04_total_hash     = total_hash;
+				cpu_v04_nonzero_chunks = nonzero_chunks;
+				cpu_v04_read_fail      = read_fail_chunks;
+				for (uint64_t c = 0; c < chunks; c++) {
+					cpu_v04_hash[c]    = big_hash[c];
+					cpu_v04_nonzero[c] = big_nonzero[c];
+					cpu_v04_readok[c]  = big_readok[c];
+				}
+			}
+			v04gpu_big.changed_chunks += changed_count;
+			v04gpu_big.read_fail_chunks += read_fail_chunks;
+			++v04gpu_big.summaries;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw bufwit320-bigsum "
-			    "bufwit320=1 episode=%llu eval=%lld range=%s "
+			    "NHL27PANELTRACE: src=draw v04gpu321-bigsum "
+			    "v04gpu321=1 episode=%llu eval=%lld range=%s "
 			    "addr=0x%llx size=%llu index_count=%u ms=%lld "
 			    "matching=%llu chunks=%llu nonzero_chunks=%llu "
 			    "zero_chunks=%llu nonzero_words=%llu "
@@ -4326,12 +4355,12 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    "specimen_kind=%s\n",
 			    static_cast<unsigned long long>(episode),
 			    static_cast<long long>(big_eval),
-			    Exp::PanelTraceBufWit320BigRangeName(range),
+			    Exp::PanelTraceV04Gpu321BigRangeName(range),
 			    static_cast<unsigned long long>(entry.addr),
 			    static_cast<unsigned long long>(entry.size),
 			    draw.index_count,
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(bufwit.matching),
+			    static_cast<unsigned long long>(v04gpu.matching),
 			    static_cast<unsigned long long>(chunks),
 			    static_cast<unsigned long long>(nonzero_chunks),
 			    static_cast<unsigned long long>(
@@ -4342,13 +4371,13 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    static_cast<unsigned long long>(total_hash),
 			    have_baseline ? 1u : 0u,
 			    static_cast<unsigned long long>(
-			        bufwit_big.baseline_episode[range]),
+			        v04gpu_big.baseline_episode[range]),
 			    have_baseline &&
-			            bufwit_big.baseline_addr[range] != entry.addr
+			            v04gpu_big.baseline_addr[range] != entry.addr
 			        ? 1u
 			        : 0u,
 			    have_baseline &&
-			            bufwit_big.baseline_size[range] != entry.size
+			            v04gpu_big.baseline_size[range] != entry.size
 			        ? 1u
 			        : 0u,
 			    static_cast<unsigned long long>(changed_count),
@@ -4361,12 +4390,12 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			for (uint64_t s = 0; s < specimen_count; s++) {
 				const uint64_t chunk = specimens[s];
 				const uint64_t chunk_off =
-				    chunk * Exp::kPanelBufWit320BigChunkSize;
+				    chunk * Exp::kPanelV04Gpu321BigChunkSize;
 				const uint64_t chunk_len = std::min<uint64_t>(
-				    Exp::kPanelBufWit320BigChunkSize,
+				    Exp::kPanelV04Gpu321BigChunkSize,
 				    entry.size - chunk_off);
 				static std::array<
-				    uint8_t, Exp::kPanelBufWit320BigChunkSize>
+				    uint8_t, Exp::kPanelV04Gpu321BigChunkSize>
 				    big_chunk {};
 				const bool chunk_ok =
 				    LibKernel::Memory::TryReadBacking(
@@ -4374,14 +4403,14 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				        chunk_len);
 				const uint64_t chunk_hash =
 				    chunk_ok
-				        ? Exp::PanelTraceBufWit320ChunkHash(
+				        ? Exp::PanelTraceV04Gpu321ChunkHash(
 				              big_chunk.data(), chunk_len)
 				              .hash
 				        : 0;
 				if (!chunk_ok) {
-					++bufwit_big.specimen_read_fail;
+					++v04gpu_big.specimen_read_fail;
 				}
-				++bufwit_big.specimen_dumps;
+				++v04gpu_big.specimen_dumps;
 				std::string hex;
 				if (chunk_ok) {
 					hex.reserve(
@@ -4396,15 +4425,15 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					}
 				}
 				std::printf(
-				    "NHL27PANELTRACE: src=draw bufwit320-bigchunk "
-				    "bufwit320=1 episode=%llu eval=%lld "
+				    "NHL27PANELTRACE: src=draw v04gpu321-bigchunk "
+				    "v04gpu321=1 episode=%llu eval=%lld "
 				    "range=%s chunk=%llu offset=%llu "
 				    "chunk_len=%llu hash=0x%016llx "
 				    "scan_hash=0x%016llx hash_match=%u "
 				    "read_ok=%u nonzero_words=%llu hex=%s\n",
 				    static_cast<unsigned long long>(episode),
 				    static_cast<long long>(big_eval),
-				    Exp::PanelTraceBufWit320BigRangeName(range),
+				    Exp::PanelTraceV04Gpu321BigRangeName(range),
 				    static_cast<unsigned long long>(chunk),
 				    static_cast<unsigned long long>(chunk_off),
 				    static_cast<unsigned long long>(chunk_len),
@@ -4421,40 +4450,529 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				std::fflush(stdout);
 			}
 			if (big_eval == 0) {
-				bufwit_big.baseline_valid[range]   = true;
-				bufwit_big.baseline_episode[range] = episode;
-				bufwit_big.baseline_addr[range]    = entry.addr;
-				bufwit_big.baseline_size[range]    = entry.size;
-				bufwit_big.baseline_chunks[range]  = chunks;
+				v04gpu_big.baseline_valid[range]   = true;
+				v04gpu_big.baseline_episode[range] = episode;
+				v04gpu_big.baseline_addr[range]    = entry.addr;
+				v04gpu_big.baseline_size[range]    = entry.size;
+				v04gpu_big.baseline_chunks[range]  = chunks;
 				for (uint64_t c = 0; c < chunks; c++) {
-					bufwit_big.baseline_hash[range][c] =
+					v04gpu_big.baseline_hash[range][c] =
 					    big_hash[c];
-					bufwit_big.baseline_readok[range][c] =
+					v04gpu_big.baseline_readok[range][c] =
 					    big_readok[c];
 				}
 			}
 		}
 		for (uint64_t range = 0;
-		     range < Exp::kPanelBufWit320BigRangeCount; range++) {
+		     range < Exp::kPanelV04Gpu321BigRangeCount; range++) {
 			if (big_found[range]) {
 				continue;
 			}
-			++bufwit_big.missing;
+			++v04gpu_big.missing;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw bufwit320-bigskip "
+			    "NHL27PANELTRACE: src=draw v04gpu321-bigskip "
 			    "episode=%llu eval=%lld range=%s "
 			    "reason=missing ms=%lld matching=%llu\n",
 			    static_cast<unsigned long long>(episode),
 			    static_cast<long long>(big_eval),
-			    Exp::PanelTraceBufWit320BigRangeName(range),
+			    Exp::PanelTraceV04Gpu321BigRangeName(range),
 			    static_cast<long long>(wit_ms),
-			    static_cast<unsigned long long>(bufwit.matching));
+			    static_cast<unsigned long long>(v04gpu.matching));
 			std::fflush(stdout);
+		}
+	}
+
+	// #321 GPU-side v0.4 witness, same predicate/mutex/
+	// window as the lanes above (all kept as control):
+	// burst-only evals at 0/600/1800 ms (cap 3/episode,
+	// 24/session, single-flight). The bound host buffer
+	// range is copied pre-draw (this hook runs after
+	// PrepareBindings/PrepareGraphicsBindings, before
+	// CommitBindings) into a dedicated Download buffer;
+	// barriers + copy mirror DownloadBufferMemory, the
+	// hash/compare/specimens run in a DeferHostOperation
+	// (paneldump pattern) -- no synchronous wait, no
+	// ObtainBuffer/FindBuffer. A skip (missing/drift/
+	// busy/dst_small) is named and counted, never
+	// acquitted. gpurecord proves bind+record at record
+	// time; gpusum/gpuchunk land when the tick completes.
+	static Exp::PanelTraceV04Gpu321GpuState v04gpu_gpu;
+	static std::atomic<bool>             v04gpu_gpu_busy {false};
+	static std::shared_ptr<Buffer>       v04gpu_gpu_dst;
+	const int64_t gpu_eval =
+	    in_window && wit_episode == episode
+	        ? v04gpu_gpu.WantEval(episode, wit_ms)
+	        : -1;
+	if (gpu_eval >= 0) {
+		const DescEntry* gpu_entry = nullptr;
+		for (size_t i = 0; i < desc_shown; i++) {
+			if (desc_entries[i].stage_kind == 'v' &&
+			    desc_entries[i].stage == 0 &&
+			    desc_entries[i].slot == 4) {
+				gpu_entry = &desc_entries[i];
+				break;
+			}
+		}
+		if (v04gpu_gpu_dst == nullptr) {
+			v04gpu_gpu_dst = std::make_shared<Buffer>(
+			    buffer.GetContext().GetGraphics(),
+			    buffer.GetContext().GetCommandScheduler(),
+			    MemoryUsage::Download, 0, AllFlags,
+			    Exp::kPanelV04Gpu321Size);
+		}
+		const uint64_t gpu_dst_size =
+		    v04gpu_gpu_dst != nullptr
+		        ? static_cast<uint64_t>(
+		              v04gpu_gpu_dst->Mapped().size())
+		        : 0;
+		const bool gpu_busy =
+		    v04gpu_gpu_busy.load(std::memory_order_acquire);
+		const auto gpu_plan = Exp::PanelTraceV04Gpu321Plan(
+		    gpu_entry != nullptr,
+		    gpu_entry != nullptr ? gpu_entry->stage_kind : '?',
+		    gpu_entry != nullptr ? gpu_entry->stage : 0,
+		    gpu_entry != nullptr ? gpu_entry->slot : 0,
+		    gpu_entry != nullptr ? gpu_entry->size : 0,
+		    gpu_entry != nullptr && gpu_entry->host_present,
+		    gpu_entry != nullptr ? gpu_entry->host_offset : 0,
+		    gpu_entry != nullptr ? gpu_entry->host_range : 0,
+		    gpu_dst_size, gpu_busy);
+		if (!gpu_plan.ok) {
+			v04gpu_gpu.skips.fetch_add(
+			    1, std::memory_order_relaxed);
+			if (gpu_plan.reason ==
+			    Exp::kPanelV04Gpu321PlanBusy) {
+				v04gpu_gpu.busy_skips.fetch_add(
+				    1, std::memory_order_relaxed);
+			}
+			std::printf(
+			    "NHL27PANELTRACE: src=draw v04gpu321-gpuskip "
+			    "v04gpu321=1 episode=%llu eval=%lld "
+			    "reason=%s addr=0x%llx size=%llu "
+			    "host_offset=%llu host_range=%llu "
+			    "host_present=%u dst_size=%llu ms=%lld "
+			    "matching=%llu index_count=%u\n",
+			    static_cast<unsigned long long>(episode),
+			    static_cast<long long>(gpu_eval),
+			    Exp::PanelTraceV04Gpu321PlanName(gpu_plan.reason),
+			    static_cast<unsigned long long>(
+			        gpu_entry != nullptr ? gpu_entry->addr : 0),
+			    static_cast<unsigned long long>(
+			        gpu_entry != nullptr ? gpu_entry->size : 0),
+			    static_cast<unsigned long long>(
+			        gpu_entry != nullptr
+			            ? gpu_entry->host_offset
+			            : 0),
+			    static_cast<unsigned long long>(
+			        gpu_entry != nullptr ? gpu_entry->host_range
+			                             : 0),
+			    gpu_entry != nullptr && gpu_entry->host_present
+			        ? 1u
+			        : 0u,
+			    static_cast<unsigned long long>(gpu_dst_size),
+			    static_cast<long long>(wit_ms),
+			    static_cast<unsigned long long>(
+			        v04gpu.matching),
+			    draw.index_count);
+			std::fflush(stdout);
+		} else {
+			v04gpu_gpu_busy.store(true,
+			                      std::memory_order_release);
+			auto& scheduler =
+			    buffer.GetContext().GetCommandScheduler();
+			buffer.EndRendering();
+			const auto command = buffer.Handle();
+			vk::BufferMemoryBarrier before {};
+			before.srcAccessMask = vk::AccessFlagBits::eMemoryRead |
+			                       vk::AccessFlagBits::eMemoryWrite;
+			before.dstAccessMask = vk::AccessFlagBits::eTransferRead;
+			before.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			before.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			before.buffer = gpu_entry->host_buffer;
+			before.offset = gpu_plan.src_offset;
+			before.size   = gpu_plan.bytes;
+			command.pipelineBarrier(
+			    vk::PipelineStageFlagBits::eAllCommands,
+			    vk::PipelineStageFlagBits::eTransfer, {}, 0,
+			    nullptr, 1, &before, 0, nullptr);
+			const vk::BufferCopy copy {gpu_plan.src_offset,
+			                           gpu_plan.dst_offset,
+			                           gpu_plan.bytes};
+			command.copyBuffer(gpu_entry->host_buffer,
+			                   v04gpu_gpu_dst->Handle(), 1, &copy);
+			auto after          = before;
+			after.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+			after.dstAccessMask = vk::AccessFlagBits::eHostRead;
+			after.buffer        = v04gpu_gpu_dst->Handle();
+			after.offset        = gpu_plan.dst_offset;
+			after.size          = gpu_plan.bytes;
+			command.pipelineBarrier(
+			    vk::PipelineStageFlagBits::eTransfer,
+			    vk::PipelineStageFlagBits::eAllCommands |
+			        vk::PipelineStageFlagBits::eHost,
+			    {}, 0, nullptr, 1, &after, 0, nullptr);
+			v04gpu_gpu.records.fetch_add(
+			    1, std::memory_order_relaxed);
+			const bool cpu_match =
+			    cpu_v04_valid && big_eval == gpu_eval;
+			std::printf(
+			    "NHL27PANELTRACE: src=draw v04gpu321-gpurecord "
+			    "v04gpu321=1 episode=%llu eval=%lld "
+			    "addr=0x%llx size=%llu host_handle=0x%llx "
+			    "host_offset=%llu host_range=%llu "
+			    "key_hash=0x%016llx index_count=%u ms=%lld "
+			    "matching=%llu tick=%llu cpu_match=%u "
+			    "cpu_nonzero_chunks=%llu "
+			    "cpu_total_hash=0x%016llx "
+			    "cpu_read_fail=%llu dst_handle=0x%llx "
+			    "bytes=%llu\n",
+			    static_cast<unsigned long long>(episode),
+			    static_cast<long long>(gpu_eval),
+			    static_cast<unsigned long long>(gpu_entry->addr),
+			    static_cast<unsigned long long>(gpu_entry->size),
+			    static_cast<unsigned long long>(
+			        reinterpret_cast<uintptr_t>(
+			            static_cast<VkBuffer>(
+			                gpu_entry->host_buffer))),
+			    static_cast<unsigned long long>(
+			        gpu_entry->host_offset),
+			    static_cast<unsigned long long>(
+			        gpu_entry->host_range),
+			    static_cast<unsigned long long>(
+			        gpu_entry->key_hash),
+			    draw.index_count,
+			    static_cast<long long>(wit_ms),
+			    static_cast<unsigned long long>(
+			        v04gpu.matching),
+			    static_cast<unsigned long long>(tick),
+			    cpu_match ? 1u : 0u,
+			    static_cast<unsigned long long>(
+			        cpu_match ? cpu_v04_nonzero_chunks : 0),
+			    static_cast<unsigned long long>(
+			        cpu_match ? cpu_v04_total_hash : 0),
+			    static_cast<unsigned long long>(
+			        cpu_match ? cpu_v04_read_fail : 0),
+			    static_cast<unsigned long long>(
+			        reinterpret_cast<uintptr_t>(
+			            static_cast<VkBuffer>(
+			                v04gpu_gpu_dst->Handle()))),
+			    static_cast<unsigned long long>(gpu_plan.bytes));
+			std::fflush(stdout);
+			auto cpu_hash = std::make_shared<
+			    std::array<uint64_t, Exp::kPanelV04Gpu321Chunks>>(
+			    cpu_v04_hash);
+			auto cpu_nonzero = std::make_shared<
+			    std::array<uint64_t, Exp::kPanelV04Gpu321Chunks>>(
+			    cpu_v04_nonzero);
+			auto cpu_readok = std::make_shared<
+			    std::array<bool, Exp::kPanelV04Gpu321Chunks>>(
+			    cpu_v04_readok);
+			const uint64_t gpu_episode    = episode;
+			const int64_t  gpu_eval_copy  = gpu_eval;
+			const uint64_t gpu_addr       = gpu_entry->addr;
+			const uint64_t gpu_key_hash   = gpu_entry->key_hash;
+			const uint32_t gpu_index      = draw.index_count;
+			const uint64_t gpu_matching   = v04gpu.matching;
+			const uint64_t gpu_cpu_total  = cpu_v04_total_hash;
+			const bool     gpu_cpu_match  = cpu_match;
+			auto           gpu_dst        = v04gpu_gpu_dst;
+			auto*          gpu_state      = &v04gpu_gpu;
+			auto*          gpu_busy_flag  = &v04gpu_gpu_busy;
+			scheduler.DeferHostOperation(
+			    [gpu_dst, cpu_hash, cpu_nonzero, cpu_readok,
+			     gpu_episode, gpu_eval_copy, gpu_addr,
+			     gpu_key_hash, gpu_index, gpu_matching,
+			     gpu_cpu_total, gpu_cpu_match, gpu_state,
+			     gpu_busy_flag] {
+				    namespace Exp = Common::Experiments;
+				    gpu_dst->Invalidate(
+				        0, Exp::kPanelV04Gpu321Size);
+				    const auto mapped = gpu_dst->Mapped();
+				    if (mapped.size() <
+				        Exp::kPanelV04Gpu321Size) {
+					    gpu_state->read_fail_chunks
+					        .fetch_add(
+					            Exp::kPanelV04Gpu321Chunks,
+					            std::memory_order_relaxed);
+					    gpu_state->summaries.fetch_add(
+					        1, std::memory_order_relaxed);
+					    std::printf(
+					        "NHL27PANELTRACE: src=draw "
+					        "v04gpu321-gpusum v04gpu321=1 "
+					        "episode=%llu eval=%lld "
+					        "addr=0x%llx read_ok=0 "
+					        "read_fail_chunks=%llu\n",
+					        static_cast<unsigned long long>(
+					            gpu_episode),
+					        static_cast<long long>(
+					            gpu_eval_copy),
+					        static_cast<unsigned long long>(
+					            gpu_addr),
+					        static_cast<unsigned long long>(
+					            Exp::kPanelV04Gpu321Chunks));
+					    std::fflush(stdout);
+					    gpu_busy_flag->store(
+					        false,
+					        std::memory_order_release);
+					    return;
+				    }
+				    const auto* bytes =
+				        static_cast<const uint8_t*>(
+				            mapped.data());
+				    static std::array<
+				        uint64_t, Exp::kPanelV04Gpu321Chunks>
+				        gpu_hash {};
+				    static std::array<
+				        uint64_t, Exp::kPanelV04Gpu321Chunks>
+				        gpu_nonzero {};
+				    static std::array<
+				        bool, Exp::kPanelV04Gpu321Chunks>
+				        gpu_flagged {};
+				    for (uint64_t c = 0;
+				         c < Exp::kPanelV04Gpu321Chunks; c++) {
+					    const auto stats = Exp::
+					        PanelTraceV04Gpu321ChunkHash(
+					            bytes +
+					                c * Exp::
+					                    kPanelV04Gpu321BigChunkSize,
+					            Exp::
+					                kPanelV04Gpu321BigChunkSize);
+					    gpu_hash[c]    = stats.hash;
+					    gpu_nonzero[c] = stats.nonzero_words;
+				    }
+				    const auto cmp = Exp::
+				        PanelTraceV04Gpu321CompareChunks(
+				            gpu_hash.data(), gpu_nonzero.data(),
+				            cpu_hash->data(),
+				            cpu_nonzero->data(),
+				            cpu_readok->data(),
+				            Exp::kPanelV04Gpu321Chunks);
+				    const bool have_baseline =
+				        gpu_state->baseline_valid;
+				    uint64_t changed_count = 0;
+				    int64_t  first_changed = -1;
+				    int64_t  last_changed  = -1;
+				    for (uint64_t c = 0;
+				         c < Exp::kPanelV04Gpu321Chunks; c++) {
+					    const bool changed =
+					        have_baseline &&
+					        gpu_hash[c] !=
+					            gpu_state->baseline_hash[c];
+					    gpu_flagged[c] = changed;
+					    if (changed) {
+						    ++changed_count;
+						    if (first_changed < 0) {
+							    first_changed =
+							        static_cast<int64_t>(c);
+						    }
+						    last_changed =
+						        static_cast<int64_t>(c);
+					    }
+				    }
+				    const bool specimen_changed =
+				        have_baseline && changed_count > 0;
+				    if (!specimen_changed) {
+					    for (uint64_t c = 0;
+					         c < Exp::kPanelV04Gpu321Chunks;
+					         c++) {
+						    gpu_flagged[c] =
+						        gpu_nonzero[c] > 0;
+					    }
+				    }
+				    uint64_t specimens[Exp::
+				        kPanelV04Gpu321SpecimenCapFirst] {};
+				    const uint64_t specimen_cap =
+				        gpu_eval_copy == 0
+				            ? Exp::
+				                  kPanelV04Gpu321SpecimenCapFirst
+				            : Exp::
+				                  kPanelV04Gpu321SpecimenCapLater;
+				    const uint64_t specimen_count = Exp::
+				        PanelTraceV04Gpu321SelectSpecimens(
+				            gpu_flagged.data(),
+				            Exp::kPanelV04Gpu321Chunks,
+				            specimen_cap, specimens,
+				            Exp::kPanelV04Gpu321SpecimenCapFirst);
+				    gpu_state->changed_chunks.fetch_add(
+				        changed_count,
+				        std::memory_order_relaxed);
+				    gpu_state->summaries.fetch_add(
+				        1, std::memory_order_relaxed);
+				    const bool completes =
+				        gpu_state->NoteSummary(gpu_episode);
+				    const uint64_t complete_eps =
+				        gpu_state->complete_episodes.load(
+				            std::memory_order_relaxed);
+				    const bool gate = Exp::
+				        PanelTraceV04Gpu321CoverageGate(
+				            complete_eps,
+				            gpu_state->read_fail_chunks.load(
+				                std::memory_order_relaxed),
+				            gpu_state->summaries.load(
+				                std::memory_order_relaxed));
+				    std::printf(
+				        "NHL27PANELTRACE: src=draw "
+				        "v04gpu321-gpusum v04gpu321=1 "
+				        "episode=%llu eval=%lld addr=0x%llx "
+				        "size=%llu key_hash=0x%016llx "
+				        "index_count=%u matching=%llu "
+				        "read_ok=1 chunks=%llu "
+				        "gpu_nonzero_chunks=%llu "
+				        "gpu_zero_chunks=%llu "
+				        "gpu_nonzero_words=%llu "
+				        "gpu_first_nonzero=%lld "
+				        "gpu_last_nonzero=%lld "
+				        "gpu_total_hash=0x%016llx "
+				        "cpu_match=%u cpu_nonzero_chunks=%llu "
+				        "cpu_total_hash=0x%016llx "
+				        "gpu_only_nonzero=%llu "
+				        "cpu_only_nonzero=%llu "
+				        "hash_diff_chunks=%llu "
+				        "first_diff=%lld last_diff=%lld "
+				        "cpu_read_fail=%llu baseline=%u "
+				        "baseline_episode=%llu "
+				        "changed_chunks=%llu "
+				        "first_changed=%lld "
+				        "last_changed=%lld "
+				        "read_fail_chunks=0 specimens=%llu "
+				        "specimen_kind=%s "
+				        "complete_episodes=%llu "
+				        "episode_complete=%u gate=%u\n",
+				        static_cast<unsigned long long>(
+				            gpu_episode),
+				        static_cast<long long>(gpu_eval_copy),
+				        static_cast<unsigned long long>(
+				            gpu_addr),
+				        static_cast<unsigned long long>(
+				            Exp::kPanelV04Gpu321Size),
+				        static_cast<unsigned long long>(
+				            gpu_key_hash),
+				        gpu_index,
+				        static_cast<unsigned long long>(
+				            gpu_matching),
+				        static_cast<unsigned long long>(
+				            Exp::kPanelV04Gpu321Chunks),
+				        static_cast<unsigned long long>(
+				            cmp.gpu_nonzero_chunks),
+				        static_cast<unsigned long long>(
+				            Exp::kPanelV04Gpu321Chunks -
+				            cmp.gpu_nonzero_chunks),
+				        static_cast<unsigned long long>(
+				            cmp.gpu_nonzero_words),
+				        static_cast<long long>(
+				            cmp.gpu_first_nonzero),
+				        static_cast<long long>(
+				            cmp.gpu_last_nonzero),
+				        static_cast<unsigned long long>(
+				            cmp.gpu_total_hash),
+				        gpu_cpu_match ? 1u : 0u,
+				        static_cast<unsigned long long>(
+				            cmp.cpu_nonzero_chunks),
+				        static_cast<unsigned long long>(
+				            gpu_cpu_total),
+				        static_cast<unsigned long long>(
+				            cmp.gpu_only_nonzero),
+				        static_cast<unsigned long long>(
+				            cmp.cpu_only_nonzero),
+				        static_cast<unsigned long long>(
+				            cmp.hash_diff_chunks),
+				        static_cast<long long>(cmp.first_diff),
+				        static_cast<long long>(cmp.last_diff),
+				        static_cast<unsigned long long>(
+				            cmp.cpu_read_fail),
+				        have_baseline ? 1u : 0u,
+				        static_cast<unsigned long long>(
+				            gpu_state->baseline_episode),
+				        static_cast<unsigned long long>(
+				            changed_count),
+				        static_cast<long long>(first_changed),
+				        static_cast<long long>(last_changed),
+				        static_cast<unsigned long long>(
+				            specimen_count),
+				        specimen_changed ? "changed" : "nonzero",
+				        static_cast<unsigned long long>(
+				            complete_eps),
+				        completes ? 1u : 0u, gate ? 1u : 0u);
+				    std::fflush(stdout);
+				    for (uint64_t s = 0; s < specimen_count;
+				         s++) {
+					    const uint64_t chunk = specimens[s];
+					    const uint64_t chunk_off =
+					        chunk *
+					        Exp::kPanelV04Gpu321BigChunkSize;
+					    std::string hex;
+					    hex.reserve(
+					        static_cast<size_t>(
+					            Exp::
+					                kPanelV04Gpu321BigChunkSize) *
+					        2);
+					    static constexpr char kHex[] =
+					        "0123456789abcdef";
+					    for (uint64_t b = 0;
+					         b <
+					         Exp::kPanelV04Gpu321BigChunkSize;
+					         b++) {
+						    const uint8_t byte =
+						        bytes[chunk_off + b];
+						    hex.push_back(kHex[byte >> 4u]);
+						    hex.push_back(
+						        kHex[byte & 0xfu]);
+					    }
+					    gpu_state->specimen_dumps.fetch_add(
+					        1, std::memory_order_relaxed);
+					    std::printf(
+					        "NHL27PANELTRACE: src=draw "
+					        "v04gpu321-gpuchunk v04gpu321=1 "
+					        "episode=%llu eval=%lld "
+					        "chunk=%llu offset=%llu "
+					        "chunk_len=%llu "
+					        "hash=0x%016llx "
+					        "cpu_hash=0x%016llx "
+					        "hash_match_cpu=%u "
+					        "nonzero_words=%llu hex=%s\n",
+					        static_cast<unsigned long long>(
+					            gpu_episode),
+					        static_cast<long long>(
+					            gpu_eval_copy),
+					        static_cast<unsigned long long>(
+					            chunk),
+					        static_cast<unsigned long long>(
+					            chunk_off),
+					        static_cast<unsigned long long>(
+					            Exp::
+					                kPanelV04Gpu321BigChunkSize),
+					        static_cast<unsigned long long>(
+					            gpu_hash[chunk]),
+					        static_cast<unsigned long long>(
+					            (*cpu_hash)[chunk]),
+					        gpu_hash[chunk] ==
+					                (*cpu_hash)[chunk]
+					            ? 1u
+					            : 0u,
+					        static_cast<unsigned long long>(
+					            gpu_nonzero[chunk]),
+					        hex.c_str());
+					    std::fflush(stdout);
+				    }
+				    if (gpu_eval_copy == 0) {
+					    gpu_state->baseline_valid   = true;
+					    gpu_state->baseline_episode =
+					        gpu_episode;
+					    for (uint64_t c = 0;
+					         c < Exp::kPanelV04Gpu321Chunks;
+					         c++) {
+						    gpu_state->baseline_hash[c] =
+						        gpu_hash[c];
+					    }
+				    }
+				    gpu_busy_flag->store(
+				        false, std::memory_order_release);
+			    });
 		}
 	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw bufwit320-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw v04gpu321-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
@@ -4468,65 +4986,91 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		    "big_specimens=%llu big_changed_chunks=%llu "
 		    "big_read_fail_chunks=%llu big_oversize=%llu "
 		    "big_unexpected_size=%llu big_missing=%llu "
+		    "gpu_evals=%llu gpu_records=%llu "
+		    "gpu_summaries=%llu gpu_specimens=%llu "
+		    "gpu_skips=%llu gpu_busy=%llu "
+		    "gpu_read_fail_chunks=%llu "
+		    "gpu_complete_episodes=%llu "
 		    "counters_lines=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(bufwit.matching),
-		    static_cast<unsigned long long>(bufwit.emitted),
-		    static_cast<unsigned long long>(bufwit.first_emitted),
-		    static_cast<unsigned long long>(bufwit.ep_emitted),
+		    static_cast<unsigned long long>(v04gpu.matching),
+		    static_cast<unsigned long long>(v04gpu.emitted),
+		    static_cast<unsigned long long>(v04gpu.first_emitted),
+		    static_cast<unsigned long long>(v04gpu.ep_emitted),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(bufwit.distinct_count),
-		    static_cast<unsigned long long>(bufwit.distinct_overflow),
-		    static_cast<unsigned long long>(bufwit.suppressed),
-		    static_cast<unsigned long long>(bufwit.max_vb),
-		    static_cast<unsigned long long>(bufwit.max_attr),
-		    static_cast<unsigned long long>(bufwit.max_desc),
-		    static_cast<unsigned long long>(bufwit.user_data_churn),
+		    static_cast<unsigned long long>(v04gpu.distinct_count),
+		    static_cast<unsigned long long>(v04gpu.distinct_overflow),
+		    static_cast<unsigned long long>(v04gpu.suppressed),
+		    static_cast<unsigned long long>(v04gpu.max_vb),
+		    static_cast<unsigned long long>(v04gpu.max_attr),
+		    static_cast<unsigned long long>(v04gpu.max_desc),
+		    static_cast<unsigned long long>(v04gpu.user_data_churn),
 		    static_cast<unsigned long long>(
-		        bufwit.ps_user_data_churn),
-		    static_cast<unsigned long long>(bufwit_witness.hash_evals),
-		    static_cast<unsigned long long>(bufwit_witness.total_dumps),
+		        v04gpu.ps_user_data_churn),
+		    static_cast<unsigned long long>(v04gpu_witness.hash_evals),
+		    static_cast<unsigned long long>(v04gpu_witness.total_dumps),
 		    static_cast<unsigned long long>(
-		        bufwit_witness.hash_changes),
-		    static_cast<unsigned long long>(bufwit_witness.read_fail),
-		    static_cast<unsigned long long>(bufwit_witness.oversize),
+		        v04gpu_witness.hash_changes),
+		    static_cast<unsigned long long>(v04gpu_witness.read_fail),
+		    static_cast<unsigned long long>(v04gpu_witness.oversize),
 		    static_cast<unsigned long long>(
-		        bufwit_witness.unexpected_size),
-		    static_cast<unsigned long long>(bufwit_ps.hash_evals),
-		    static_cast<unsigned long long>(bufwit_ps.total_dumps),
-		    static_cast<unsigned long long>(bufwit_ps.hash_changes),
-		    static_cast<unsigned long long>(bufwit_ps.burst_dumps),
-		    static_cast<unsigned long long>(bufwit_big.total_evals),
-		    static_cast<unsigned long long>(bufwit_big.summaries),
-		    static_cast<unsigned long long>(bufwit_big.specimen_dumps),
-		    static_cast<unsigned long long>(bufwit_big.changed_chunks),
+		        v04gpu_witness.unexpected_size),
+		    static_cast<unsigned long long>(v04gpu_ps.hash_evals),
+		    static_cast<unsigned long long>(v04gpu_ps.total_dumps),
+		    static_cast<unsigned long long>(v04gpu_ps.hash_changes),
+		    static_cast<unsigned long long>(v04gpu_ps.burst_dumps),
+		    static_cast<unsigned long long>(v04gpu_big.total_evals),
+		    static_cast<unsigned long long>(v04gpu_big.summaries),
+		    static_cast<unsigned long long>(v04gpu_big.specimen_dumps),
+		    static_cast<unsigned long long>(v04gpu_big.changed_chunks),
 		    static_cast<unsigned long long>(
-		        bufwit_big.read_fail_chunks),
-		    static_cast<unsigned long long>(bufwit_big.oversize),
+		        v04gpu_big.read_fail_chunks),
+		    static_cast<unsigned long long>(v04gpu_big.oversize),
 		    static_cast<unsigned long long>(
-		        bufwit_big.unexpected_size),
-		    static_cast<unsigned long long>(bufwit_big.missing),
-		    static_cast<unsigned long long>(bufwit.counters_lines));
+		        v04gpu_big.unexpected_size),
+		    static_cast<unsigned long long>(v04gpu_big.missing),
+		    static_cast<unsigned long long>(v04gpu_gpu.total_evals),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.records.load(
+		            std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.summaries.load(
+		            std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.specimen_dumps.load(
+		            std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.skips.load(std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.busy_skips.load(
+		            std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.read_fail_chunks.load(
+		            std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(
+		        v04gpu_gpu.complete_episodes.load(
+		            std::memory_order_relaxed)),
+		    static_cast<unsigned long long>(v04gpu.counters_lines));
 		std::fflush(stdout);
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw bufwit320-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw v04gpu321-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
 		    static_cast<unsigned long long>(tick),
-		    static_cast<unsigned long long>(bufwit.matching),
-		    static_cast<unsigned long long>(bufwit.emitted),
+		    static_cast<unsigned long long>(v04gpu.matching),
+		    static_cast<unsigned long long>(v04gpu.emitted),
 		    static_cast<unsigned long long>(
-		        Exp::kPanelBufWit320SessionCap),
+		        Exp::kPanelV04Gpu321SessionCap),
 		    static_cast<unsigned long long>(episode),
-		    static_cast<unsigned long long>(bufwit.distinct_count),
-		    static_cast<unsigned long long>(bufwit.distinct_overflow),
-		    static_cast<unsigned long long>(bufwit.suppressed),
-		    static_cast<unsigned long long>(bufwit.max_vb),
-		    static_cast<unsigned long long>(bufwit.max_attr),
-		    static_cast<unsigned long long>(bufwit.max_desc));
+		    static_cast<unsigned long long>(v04gpu.distinct_count),
+		    static_cast<unsigned long long>(v04gpu.distinct_overflow),
+		    static_cast<unsigned long long>(v04gpu.suppressed),
+		    static_cast<unsigned long long>(v04gpu.max_vb),
+		    static_cast<unsigned long long>(v04gpu.max_attr),
+		    static_cast<unsigned long long>(v04gpu.max_desc));
 		std::fflush(stdout);
 	}
 	if (!decision.emit) {
@@ -4534,7 +5078,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	// Lists are formatted only on emit (bounded lines);
 	// suppressed matching draws pay the hash + Offer only.
-	BufWit320List vb_list;
+	V04Gpu321List vb_list;
 	for (size_t i = 0; i < vb_shown; i++) {
 		const auto& entry = vb_entries[i];
 		vb_list.Add("%s%d:%llx:%u:%u:%u:%llu", i == 0 ? "" : ",",
@@ -4543,7 +5087,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		            entry.stride, entry.num_records, entry.fetch_index,
 		            static_cast<unsigned long long>(entry.desc_size));
 	}
-	BufWit320List attr_list;
+	V04Gpu321List attr_list;
 	for (size_t i = 0; i < attr_shown; i++) {
 		const auto& entry = attr_entries[i];
 		attr_list.Add(
@@ -4557,7 +5101,7 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		    entry.fetch_index, entry.attr_id, entry.fields[0],
 		    entry.fields[1], entry.fields[2], entry.fields[3]);
 	}
-	BufWit320List desc_list;
+	V04Gpu321List desc_list;
 	for (size_t i = 0; i < desc_shown; i++) {
 		const auto& entry = desc_entries[i];
 		desc_list.Add("%s%c%u.%u:%llx:%llu:host%llu+%llu/%u:key%016llx",
@@ -4571,8 +5115,8 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw bufwit320 bufwit320=1 "
-	    "bufwit_seq=%llu reason=%s tick=%llu matching=%llu "
+	    "NHL27PANELTRACE: src=draw v04gpu321 v04gpu321=1 "
+	    "v04gpu_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
 	    "indexed=%u indirect=%u prim=%llu draw=%u,%u,%u "
@@ -4589,10 +5133,10 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	    "sig=0x%016llx distinct=%llu distinct_overflow=%llu "
 	    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
 	    "user_data_churn=%llu ps_user_data_churn=%llu\n",
-	    static_cast<unsigned long long>(bufwit.emitted),
-	    Exp::PanelTraceBufWit320ReasonName(decision.reason),
+	    static_cast<unsigned long long>(v04gpu.emitted),
+	    Exp::PanelTraceV04Gpu321ReasonName(decision.reason),
 	    static_cast<unsigned long long>(tick),
-	    static_cast<unsigned long long>(bufwit.matching),
+	    static_cast<unsigned long long>(v04gpu.matching),
 	    static_cast<unsigned long long>(episode), in_window ? 1u : 0u,
 	    static_cast<unsigned long long>(ps_hash),
 	    static_cast<unsigned long long>(vs_hash),
@@ -4640,14 +5184,14 @@ static void LogBufWit320(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	    static_cast<unsigned long long>(sampler_count),
 	    static_cast<unsigned long long>(sampler_raw_hash),
 	    static_cast<unsigned long long>(key),
-	    static_cast<unsigned long long>(bufwit.distinct_count),
-	    static_cast<unsigned long long>(bufwit.distinct_overflow),
-	    static_cast<unsigned long long>(bufwit.suppressed),
-	    static_cast<unsigned long long>(bufwit.max_vb),
-	    static_cast<unsigned long long>(bufwit.max_attr),
-	    static_cast<unsigned long long>(bufwit.max_desc),
-	    static_cast<unsigned long long>(bufwit.user_data_churn),
-	    static_cast<unsigned long long>(bufwit.ps_user_data_churn));
+	    static_cast<unsigned long long>(v04gpu.distinct_count),
+	    static_cast<unsigned long long>(v04gpu.distinct_overflow),
+	    static_cast<unsigned long long>(v04gpu.suppressed),
+	    static_cast<unsigned long long>(v04gpu.max_vb),
+	    static_cast<unsigned long long>(v04gpu.max_attr),
+	    static_cast<unsigned long long>(v04gpu.max_desc),
+	    static_cast<unsigned long long>(v04gpu.user_data_churn),
+	    static_cast<unsigned long long>(v04gpu.ps_user_data_churn));
 	std::fflush(stdout);
 }
 
@@ -4886,7 +5430,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	// AcquireVertexBuffers / PrepareIndexBuffer.
 	// Predicate-first inside (pshash compare), bounded
 	// lines by pure cap arithmetic.
-	LogBufWit320(
+	LogV04Gpu321(
 	    buffer, draw, emit, index_source, primitive_restart_enable, state,
 	    std::span {bindings.vertex.data(), vertex_stages.size()},
 	    bindings.pixel ? &*bindings.pixel : nullptr,

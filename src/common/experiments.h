@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 bufwit320;
+// Board-composite g71/g62 registries (#311 v04gpu321;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 bufwit320):
+// Board-composite g62 draw-request witness (#312 v04gpu321):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -538,7 +538,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 bufwit320):
+// Board-episode-forced g62 bind_draw witness (#315 v04gpu321):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -608,7 +608,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 bufwit320): #318 branch 2
+// Atlas/board-tex content witness (#319 v04gpu321): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -647,11 +647,11 @@ struct PanelTraceG62EpisodeForceState {
                                                          int64_t  slot) noexcept {
 	return guest_fmt == 56u && width == 1024u && height == 512u && slot == 6;
 }
-[[nodiscard]] constexpr bool PanelTraceBufWit320RegisterWanted(
+[[nodiscard]] constexpr bool PanelTraceV04Gpu321RegisterWanted(
     bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
 	return board_tex && has_nonpanel_rt && ps_hash == kPanelG71G62BoardPshash;
 }
-inline constexpr uint64_t kPanelBufWit320DrawServeCap = 2048;
+inline constexpr uint64_t kPanelV04Gpu321DrawServeCap = 2048;
 inline std::atomic<uint64_t> g_panel_atlas_draw_requests {0};
 inline std::atomic<uint64_t> g_panel_atlas_draw_image_id {0};
 inline std::atomic<uint64_t> g_panel_boardtex_draw_requests {0};
@@ -689,7 +689,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// bufwit320; content witness core below the census):
+// v04gpu321; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -718,27 +718,27 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 // state, fixture-extractable verbatim; the draw TU owns
 // formatting and the mutex. Log-only; PanelTraceProbe
 // bit 61 gates it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelBufWit320FirstCap      = 64;
-inline constexpr uint64_t kPanelBufWit320PerEpisodeCap = 8;
-inline constexpr uint64_t kPanelBufWit320SessionCap    = 128;
-inline constexpr uint64_t kPanelBufWit320DistinctCap   = 512;
-inline constexpr uint64_t kPanelBufWit320CountersCap   = 8;
-inline constexpr uint64_t kPanelBufWit320WorstLines =
-    kPanelBufWit320SessionCap + 1 + kPanelBufWit320CountersCap;
-[[nodiscard]] constexpr bool PanelTraceBufWit320Wanted(
+inline constexpr uint64_t kPanelV04Gpu321FirstCap      = 64;
+inline constexpr uint64_t kPanelV04Gpu321PerEpisodeCap = 8;
+inline constexpr uint64_t kPanelV04Gpu321SessionCap    = 128;
+inline constexpr uint64_t kPanelV04Gpu321DistinctCap   = 512;
+inline constexpr uint64_t kPanelV04Gpu321CountersCap   = 8;
+inline constexpr uint64_t kPanelV04Gpu321WorstLines =
+    kPanelV04Gpu321SessionCap + 1 + kPanelV04Gpu321CountersCap;
+[[nodiscard]] constexpr bool PanelTraceV04Gpu321Wanted(
     bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
 	return board_tex && has_nonpanel_rt &&
 	       ps_hash == kPanelG71G62BoardPshash;
 }
 // Same FNV-style mix as the draw TU's PanelTraceHash, kept
 // pure here so the fixture tests the shipped signature hash.
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit320Hash(
+[[nodiscard]] constexpr uint64_t PanelTraceV04Gpu321Hash(
     uint64_t seed, uint64_t value) noexcept {
 	uint64_t hash = seed ^ value;
 	hash *= 0x100000001b3ull;
 	return hash ^ (hash >> 29u);
 }
-struct PanelTraceBufWit320State {
+struct PanelTraceV04Gpu321State {
 	enum class Reason : int { Suppress = 0, First, Episode, FirstEpisode };
 	struct Decision {
 		bool   emit          = false;
@@ -801,7 +801,7 @@ struct PanelTraceBufWit320State {
 		uint64_t slot  = key & (kDistinctSlots - 1);
 		for (uint64_t probe = 0; probe < kDistinctSlots; probe++) {
 			if (!distinct_used[slot]) {
-				if (distinct_count >= kPanelBufWit320DistinctCap) {
+				if (distinct_count >= kPanelV04Gpu321DistinctCap) {
 					++distinct_overflow;
 					return;
 				}
@@ -841,20 +841,20 @@ struct PanelTraceBufWit320State {
 				ep_emitted      = 0;
 			}
 			if (episode != counters_episode &&
-			    counters_lines < kPanelBufWit320CountersCap) {
+			    counters_lines < kPanelV04Gpu321CountersCap) {
 				counters_episode       = episode;
 				++counters_lines;
 				decision.counters_line = true;
 			}
 		}
-		const bool first_lane = first_emitted < kPanelBufWit320FirstCap;
+		const bool first_lane = first_emitted < kPanelV04Gpu321FirstCap;
 		const bool ep_lane    = in_window && episode != 0 &&
-		                     ep_emitted < kPanelBufWit320PerEpisodeCap;
+		                     ep_emitted < kPanelV04Gpu321PerEpisodeCap;
 		if (!first_lane && !ep_lane) {
 			++suppressed;
 			return decision;
 		}
-		if (emitted >= kPanelBufWit320SessionCap) {
+		if (emitted >= kPanelV04Gpu321SessionCap) {
 			++suppressed;
 			if (!cap_logged) {
 				cap_logged        = true;
@@ -876,20 +876,20 @@ struct PanelTraceBufWit320State {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceBufWit320ReasonName(
-    PanelTraceBufWit320State::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceV04Gpu321ReasonName(
+    PanelTraceV04Gpu321State::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceBufWit320State::Reason::First: return "first";
-		case PanelTraceBufWit320State::Reason::Episode: return "episode";
-		case PanelTraceBufWit320State::Reason::FirstEpisode:
+		case PanelTraceV04Gpu321State::Reason::First: return "first";
+		case PanelTraceV04Gpu321State::Reason::Episode: return "episode";
+		case PanelTraceV04Gpu321State::Reason::FirstEpisode:
 			return "first_episode";
-		case PanelTraceBufWit320State::Reason::Suppress: break;
+		case PanelTraceV04Gpu321State::Reason::Suppress: break;
 	}
 	return "suppress";
 }
 
 
-// Descriptor-buffer content witness (#317 bufwit320):
+// Descriptor-buffer content witness (#317 v04gpu321):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -917,19 +917,19 @@ struct PanelTraceBufWit320State {
 // (hex payload at most 2172 B each) on top of the census
 // lane's 137 cap. Log-only; PanelTraceProbe bit 61 gates
 // it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelBufWit320RangeCount           = 3;
-inline constexpr uint64_t kPanelBufWit320DumpCapPerEpisode    = 3;
-inline constexpr uint64_t kPanelBufWit320HashCapPerEpisode    = 512;
-inline constexpr uint64_t kPanelBufWit320EpisodeCap           = 8;
-inline constexpr uint64_t kPanelBufWit320SessionDumpCap =
-    kPanelBufWit320RangeCount * kPanelBufWit320DumpCapPerEpisode *
-    kPanelBufWit320EpisodeCap;
-inline constexpr uint64_t kPanelBufWit320MaxRangeSize         = 4096;
-inline constexpr uint64_t kPanelBufWit320CensusedMaxRangeSize = 2172;
-inline constexpr int64_t  kPanelBufWit320WindowMs             = 10000;
+inline constexpr uint64_t kPanelV04Gpu321RangeCount           = 3;
+inline constexpr uint64_t kPanelV04Gpu321DumpCapPerEpisode    = 3;
+inline constexpr uint64_t kPanelV04Gpu321HashCapPerEpisode    = 512;
+inline constexpr uint64_t kPanelV04Gpu321EpisodeCap           = 8;
+inline constexpr uint64_t kPanelV04Gpu321SessionDumpCap =
+    kPanelV04Gpu321RangeCount * kPanelV04Gpu321DumpCapPerEpisode *
+    kPanelV04Gpu321EpisodeCap;
+inline constexpr uint64_t kPanelV04Gpu321MaxRangeSize         = 4096;
+inline constexpr uint64_t kPanelV04Gpu321CensusedMaxRangeSize = 2172;
+inline constexpr int64_t  kPanelV04Gpu321WindowMs             = 10000;
 // FNV-1a 64 over the range bytes; pure so the fixture tests
 // the shipped content hash (empty input = offset basis).
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit320ContentHash(
+[[nodiscard]] constexpr uint64_t PanelTraceV04Gpu321ContentHash(
     const uint8_t* bytes, uint64_t size) noexcept {
 	uint64_t hash = 0xcbf29ce484222325ull;
 	for (uint64_t i = 0; i < size; i++) {
@@ -938,13 +938,13 @@ inline constexpr int64_t  kPanelBufWit320WindowMs             = 10000;
 	}
 	return hash;
 }
-struct PanelTraceBufWit320WitnessState {
+struct PanelTraceV04Gpu321WitnessState {
 	enum class Reason : int { None = 0, VariantBurst, HashChange };
 	struct Decision {
 		bool   dump   = false;
 		Reason reason = Reason::None;
 	};
-	static constexpr uint64_t kRanges = kPanelBufWit320RangeCount;
+	static constexpr uint64_t kRanges = kPanelV04Gpu321RangeCount;
 	static constexpr uint64_t kSizes  = 3; // censused variants per range
 
 	uint64_t episode         = 0;
@@ -980,12 +980,12 @@ struct PanelTraceBufWit320WitnessState {
 	// only when a hash eval was granted.
 	[[nodiscard]] bool WantHash(uint64_t ep, int64_t ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    ms_since_accept > kPanelBufWit320WindowMs ||
-		    total_dumps >= kPanelBufWit320SessionDumpCap) {
+		    ms_since_accept > kPanelV04Gpu321WindowMs ||
+		    total_dumps >= kPanelV04Gpu321SessionDumpCap) {
 			return false;
 		}
 		NoteEpisode(ep);
-		if (hash_evals_ep >= kPanelBufWit320HashCapPerEpisode) {
+		if (hash_evals_ep >= kPanelV04Gpu321HashCapPerEpisode) {
 			return false;
 		}
 		++hash_evals_ep;
@@ -1009,7 +1009,7 @@ struct PanelTraceBufWit320WitnessState {
 			++read_fail;
 			return decision;
 		}
-		if (size == 0 || size > kPanelBufWit320MaxRangeSize) {
+		if (size == 0 || size > kPanelV04Gpu321MaxRangeSize) {
 			++oversize;
 			return decision;
 		}
@@ -1041,8 +1041,8 @@ struct PanelTraceBufWit320WitnessState {
 		if (changed) {
 			++hash_changes;
 		}
-		if (dumps_ep[range] >= kPanelBufWit320DumpCapPerEpisode ||
-		    total_dumps >= kPanelBufWit320SessionDumpCap) {
+		if (dumps_ep[range] >= kPanelV04Gpu321DumpCapPerEpisode ||
+		    total_dumps >= kPanelV04Gpu321SessionDumpCap) {
 			return decision;
 		}
 		bool variant = true;
@@ -1069,20 +1069,20 @@ struct PanelTraceBufWit320WitnessState {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceBufWit320WitnessReasonName(
-    PanelTraceBufWit320WitnessState::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceV04Gpu321WitnessReasonName(
+    PanelTraceV04Gpu321WitnessState::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceBufWit320WitnessState::Reason::VariantBurst:
+		case PanelTraceV04Gpu321WitnessState::Reason::VariantBurst:
 			return "variant_burst";
-		case PanelTraceBufWit320WitnessState::Reason::HashChange:
+		case PanelTraceV04Gpu321WitnessState::Reason::HashChange:
 			return "hash_change";
-		case PanelTraceBufWit320WitnessState::Reason::None: break;
+		case PanelTraceV04Gpu321WitnessState::Reason::None: break;
 	}
 	return "none";
 }
 
 
-// PS/sampler/RT state witness (#318 bufwit320):
+// PS/sampler/RT state witness (#318 v04gpu321):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -1117,14 +1117,14 @@ struct PanelTraceBufWit320WitnessState {
 // 4 episodes), 72/session hard cap. Log-only;
 // PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
 // kills it.
-inline constexpr uint64_t kPanelBufWit320PsDumpCapPerEpisode = 3;
-inline constexpr uint64_t kPanelBufWit320PsHashCapPerEpisode = 512;
-inline constexpr uint64_t kPanelBufWit320PsSessionDumpCap    = 72;
-inline constexpr uint64_t kPanelBufWit320PsVariantCount      = 5;
-inline constexpr int64_t  kPanelBufWit320PsWindowMs          = 10000;
+inline constexpr uint64_t kPanelV04Gpu321PsDumpCapPerEpisode = 3;
+inline constexpr uint64_t kPanelV04Gpu321PsHashCapPerEpisode = 512;
+inline constexpr uint64_t kPanelV04Gpu321PsSessionDumpCap    = 72;
+inline constexpr uint64_t kPanelV04Gpu321PsVariantCount      = 5;
+inline constexpr int64_t  kPanelV04Gpu321PsWindowMs          = 10000;
 // Index-count variant class: censused 12/120/192 plus
 // the ep4 idx24 specimen; anything else is class 4.
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit320Variant(
+[[nodiscard]] constexpr uint64_t PanelTraceV04Gpu321Variant(
     uint32_t index_count) noexcept {
 	if (index_count <= 12) {
 		return 0;
@@ -1140,14 +1140,14 @@ inline constexpr int64_t  kPanelBufWit320PsWindowMs          = 10000;
 	}
 	return 4;
 }
-struct PanelTraceBufWit320PsState {
+struct PanelTraceV04Gpu321PsState {
 	enum class Reason : int { None = 0, StateBurst, StateChange };
 	struct Decision {
 		bool   dump   = false;
 		Reason reason = Reason::None;
 	};
 	static constexpr uint64_t kVariants =
-	    kPanelBufWit320PsVariantCount;
+	    kPanelV04Gpu321PsVariantCount;
 
 	uint64_t episode       = 0;
 	uint64_t hash_evals_ep = 0;
@@ -1177,13 +1177,13 @@ struct PanelTraceBufWit320PsState {
 	[[nodiscard]] bool WantHash(uint64_t ep,
 	                            int64_t  ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    ms_since_accept > kPanelBufWit320PsWindowMs ||
-		    total_dumps >= kPanelBufWit320PsSessionDumpCap) {
+		    ms_since_accept > kPanelV04Gpu321PsWindowMs ||
+		    total_dumps >= kPanelV04Gpu321PsSessionDumpCap) {
 			return false;
 		}
 		NoteEpisode(ep);
 		if (hash_evals_ep >=
-		    kPanelBufWit320PsHashCapPerEpisode) {
+		    kPanelV04Gpu321PsHashCapPerEpisode) {
 			return false;
 		}
 		++hash_evals_ep;
@@ -1202,7 +1202,7 @@ struct PanelTraceBufWit320PsState {
 		Decision decision;
 		NoteEpisode(ep);
 		const uint64_t variant =
-		    PanelTraceBufWit320Variant(index_count);
+		    PanelTraceV04Gpu321Variant(index_count);
 		const bool changed = tuple_seen[variant] &&
 		                     tuple_hash != last_tuple[variant];
 		tuple_seen[variant] = true;
@@ -1210,8 +1210,8 @@ struct PanelTraceBufWit320PsState {
 		if (changed) {
 			++hash_changes;
 		}
-		if (dumps_ep >= kPanelBufWit320PsDumpCapPerEpisode ||
-		    total_dumps >= kPanelBufWit320PsSessionDumpCap) {
+		if (dumps_ep >= kPanelV04Gpu321PsDumpCapPerEpisode ||
+		    total_dumps >= kPanelV04Gpu321PsSessionDumpCap) {
 			return decision;
 		}
 		const uint64_t burst_index =
@@ -1225,7 +1225,7 @@ struct PanelTraceBufWit320PsState {
 			++burst_dumps;
 		} else if (changed &&
 		           (dumps_ep + 1 <
-		                kPanelBufWit320PsDumpCapPerEpisode ||
+		                kPanelV04Gpu321PsDumpCapPerEpisode ||
 		            ms_since_accept >=
 		                kPanelG62EpisodeForceOffsetMs[2])) {
 			decision.dump   = true;
@@ -1240,19 +1240,19 @@ struct PanelTraceBufWit320PsState {
 	}
 };
 [[nodiscard]] constexpr const char*
-PanelTraceBufWit320PsReasonName(
-    PanelTraceBufWit320PsState::Reason reason) noexcept {
+PanelTraceV04Gpu321PsReasonName(
+    PanelTraceV04Gpu321PsState::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceBufWit320PsState::Reason::StateBurst:
+		case PanelTraceV04Gpu321PsState::Reason::StateBurst:
 			return "state_burst";
-		case PanelTraceBufWit320PsState::Reason::StateChange:
+		case PanelTraceV04Gpu321PsState::Reason::StateChange:
 			return "state_change";
-		case PanelTraceBufWit320PsState::Reason::None: break;
+		case PanelTraceV04Gpu321PsState::Reason::None: break;
 	}
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 bufwit320):
+// Big descriptor-buffer content witness (#320 v04gpu321):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -1290,21 +1290,21 @@ PanelTraceBufWit320PsReasonName(
 // fixture-extractable verbatim. Log-only;
 // PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
 // kills it.
-inline constexpr uint64_t kPanelBufWit320BigRangeCount        = 3;
-inline constexpr uint64_t kPanelBufWit320BigChunkSize         = 4096;
-inline constexpr uint64_t kPanelBufWit320BigBlockSize         = 65536;
-inline constexpr uint64_t kPanelBufWit320BigMaxChunks         = 6250;
-inline constexpr uint64_t kPanelBufWit320BigEvalCapPerEpisode = 3;
-inline constexpr uint64_t kPanelBufWit320BigEpisodeCap        = 8;
-inline constexpr uint64_t kPanelBufWit320BigSessionEvalCap =
-    kPanelBufWit320BigEvalCapPerEpisode *
-    kPanelBufWit320BigEpisodeCap;
-inline constexpr uint64_t kPanelBufWit320BigSpecimenCapFirst  = 16;
-inline constexpr uint64_t kPanelBufWit320BigSpecimenCapLater  = 4;
-inline constexpr int64_t  kPanelBufWit320BigWindowMs          = 10000;
+inline constexpr uint64_t kPanelV04Gpu321BigRangeCount        = 3;
+inline constexpr uint64_t kPanelV04Gpu321BigChunkSize         = 4096;
+inline constexpr uint64_t kPanelV04Gpu321BigBlockSize         = 65536;
+inline constexpr uint64_t kPanelV04Gpu321BigMaxChunks         = 6250;
+inline constexpr uint64_t kPanelV04Gpu321BigEvalCapPerEpisode = 3;
+inline constexpr uint64_t kPanelV04Gpu321BigEpisodeCap        = 8;
+inline constexpr uint64_t kPanelV04Gpu321BigSessionEvalCap =
+    kPanelV04Gpu321BigEvalCapPerEpisode *
+    kPanelV04Gpu321BigEpisodeCap;
+inline constexpr uint64_t kPanelV04Gpu321BigSpecimenCapFirst  = 16;
+inline constexpr uint64_t kPanelV04Gpu321BigSpecimenCapLater  = 4;
+inline constexpr int64_t  kPanelV04Gpu321BigWindowMs          = 10000;
 // Range identity is stage+slot on the census triple,
 // never address or size alone: 0=v0.3, 1=v0.4, 2=p0.0.
-[[nodiscard]] constexpr int64_t PanelTraceBufWit320BigRangeId(
+[[nodiscard]] constexpr int64_t PanelTraceV04Gpu321BigRangeId(
     char stage_kind, uint32_t stage, uint32_t slot) noexcept {
 	if (stage == 0 && stage_kind == 'v' && slot == 3) {
 		return 0;
@@ -1317,7 +1317,7 @@ inline constexpr int64_t  kPanelBufWit320BigWindowMs          = 10000;
 	}
 	return -1;
 }
-[[nodiscard]] constexpr const char* PanelTraceBufWit320BigRangeName(
+[[nodiscard]] constexpr const char* PanelTraceV04Gpu321BigRangeName(
     uint64_t range) noexcept {
 	switch (range) {
 		case 0: return "v0.3";
@@ -1329,7 +1329,7 @@ inline constexpr int64_t  kPanelBufWit320BigWindowMs          = 10000;
 }
 // Hard read bound per range; anything above is refused
 // unread (oversize), never partially trusted.
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit320BigMaxSize(
+[[nodiscard]] constexpr uint64_t PanelTraceV04Gpu321BigMaxSize(
     uint64_t range) noexcept {
 	switch (range) {
 		case 0: return 262144;
@@ -1342,7 +1342,7 @@ inline constexpr int64_t  kPanelBufWit320BigWindowMs          = 10000;
 // Censused sizes (#316/#318): v0.3/v0.4 fixed, p0.0 three
 // variants. An unexpected size inside the bound is
 // counted and still witnessed.
-[[nodiscard]] constexpr bool PanelTraceBufWit320BigSizeExpected(
+[[nodiscard]] constexpr bool PanelTraceV04Gpu321BigSizeExpected(
     uint64_t range, uint64_t size) noexcept {
 	switch (range) {
 		case 0: return size == 262144;
@@ -1354,22 +1354,22 @@ inline constexpr int64_t  kPanelBufWit320BigWindowMs          = 10000;
 	}
 	return false;
 }
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit320BigChunkCount(
+[[nodiscard]] constexpr uint64_t PanelTraceV04Gpu321BigChunkCount(
     uint64_t size) noexcept {
-	return (size + kPanelBufWit320BigChunkSize - 1) /
-	       kPanelBufWit320BigChunkSize;
+	return (size + kPanelV04Gpu321BigChunkSize - 1) /
+	       kPanelV04Gpu321BigChunkSize;
 }
 // Word-wise FNV-1a over one chunk (u64 words assembled
 // little-endian, tail bytes folded in); pure so the
 // fixture tests the shipped hash. Empty input = basis.
-struct PanelTraceBufWit320ChunkStats {
+struct PanelTraceV04Gpu321ChunkStats {
 	uint64_t hash          = 0xcbf29ce484222325ull;
 	uint64_t nonzero_words = 0;
 };
-[[nodiscard]] constexpr PanelTraceBufWit320ChunkStats
-PanelTraceBufWit320ChunkHash(const uint8_t* bytes,
+[[nodiscard]] constexpr PanelTraceV04Gpu321ChunkStats
+PanelTraceV04Gpu321ChunkHash(const uint8_t* bytes,
                              uint64_t       size) noexcept {
-	PanelTraceBufWit320ChunkStats stats;
+	PanelTraceV04Gpu321ChunkStats stats;
 	uint64_t                      i = 0;
 	for (; i + 8 <= size; i += 8) {
 		uint64_t word = 0;
@@ -1400,7 +1400,7 @@ PanelTraceBufWit320ChunkHash(const uint8_t* bytes,
 // across the flagged set including first and last, so a
 // specimen set covers the whole range instead of only
 // its head. Returns the selected count (<= cap).
-[[nodiscard]] constexpr uint64_t PanelTraceBufWit320SelectSpecimens(
+[[nodiscard]] constexpr uint64_t PanelTraceV04Gpu321SelectSpecimens(
     const bool* flagged, uint64_t count, uint64_t cap,
     uint64_t* out, uint64_t out_cap) noexcept {
 	if (cap > out_cap) {
@@ -1442,7 +1442,7 @@ PanelTraceBufWit320ChunkHash(const uint8_t* bytes,
 	}
 	return n;
 }
-struct PanelTraceBufWit320BigState {
+struct PanelTraceV04Gpu321BigState {
 	uint64_t episode            = 0;
 	uint64_t evals_ep           = 0;
 	uint64_t total_evals        = 0;
@@ -1454,15 +1454,15 @@ struct PanelTraceBufWit320BigState {
 	uint64_t oversize           = 0;
 	uint64_t unexpected_size    = 0;
 	uint64_t missing            = 0;
-	bool     baseline_valid[kPanelBufWit320BigRangeCount] {};
-	uint64_t baseline_episode[kPanelBufWit320BigRangeCount] {};
-	uint64_t baseline_addr[kPanelBufWit320BigRangeCount] {};
-	uint64_t baseline_size[kPanelBufWit320BigRangeCount] {};
-	uint64_t baseline_chunks[kPanelBufWit320BigRangeCount] {};
-	uint64_t baseline_hash[kPanelBufWit320BigRangeCount]
-	                      [kPanelBufWit320BigMaxChunks] {};
-	bool     baseline_readok[kPanelBufWit320BigRangeCount]
-	                        [kPanelBufWit320BigMaxChunks] {};
+	bool     baseline_valid[kPanelV04Gpu321BigRangeCount] {};
+	uint64_t baseline_episode[kPanelV04Gpu321BigRangeCount] {};
+	uint64_t baseline_addr[kPanelV04Gpu321BigRangeCount] {};
+	uint64_t baseline_size[kPanelV04Gpu321BigRangeCount] {};
+	uint64_t baseline_chunks[kPanelV04Gpu321BigRangeCount] {};
+	uint64_t baseline_hash[kPanelV04Gpu321BigRangeCount]
+	                      [kPanelV04Gpu321BigMaxChunks] {};
+	bool     baseline_readok[kPanelV04Gpu321BigRangeCount]
+	                        [kPanelV04Gpu321BigMaxChunks] {};
 
 	// One matching draw inside the episode window: eval
 	// index 0/1/2 when a burst offset is due, else -1.
@@ -1471,18 +1471,18 @@ struct PanelTraceBufWit320BigState {
 	[[nodiscard]] int64_t WantEval(uint64_t ep,
 	                               int64_t  ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    total_evals >= kPanelBufWit320BigSessionEvalCap) {
+		    total_evals >= kPanelV04Gpu321BigSessionEvalCap) {
 			return -1;
 		}
 		if (ep != episode) {
 			episode  = ep;
 			evals_ep = 0;
 		}
-		if (ms_since_accept > kPanelBufWit320BigWindowMs) {
-			evals_ep = kPanelBufWit320BigEvalCapPerEpisode;
+		if (ms_since_accept > kPanelV04Gpu321BigWindowMs) {
+			evals_ep = kPanelV04Gpu321BigEvalCapPerEpisode;
 			return -1;
 		}
-		if (evals_ep >= kPanelBufWit320BigEvalCapPerEpisode ||
+		if (evals_ep >= kPanelV04Gpu321BigEvalCapPerEpisode ||
 		    ms_since_accept <
 		        kPanelG62EpisodeForceOffsetMs[evals_ep]) {
 			return -1;
@@ -1491,6 +1491,266 @@ struct PanelTraceBufWit320BigState {
 		++evals_ep;
 		++total_evals;
 		return eval_index;
+	}
+};
+
+// GPU-side v0.4 witness (#321 v04gpu321): #320 verdict
+// boards 157 defective / 0 clean -- v0.4 (25600000 B,
+// vertex-stage descriptor slot 4) all-zero in guest CPU
+// backing at all 15 evals (5 episodes x 3), v0.3 a live
+// id table, p0.0 static. Zero backing is a coverage
+// caveat, not acquittal: genuinely zero/unused, or
+// GPU-written bytes that never land in CPU backing.
+// #321 reads v0.4 AS THE SHADER CONSUMES IT: the bound
+// host Vulkan buffer range PreparedBindings::buffers[4]
+// {buffer, offset, range} is copied (vkCmdCopyBuffer,
+// recorded pre-draw in the current command buffer after
+// PrepareGraphicsBindings, barriers AllCommands->Transfer
+// ->Host, the DownloadBufferMemory pattern) into a
+// dedicated single-flight MemoryUsage::Download buffer,
+// then hashed in a scheduler DeferHostOperation (the
+// textureCache paneldump host-completion pattern) -- no
+// synchronous wait, no fence handling of our own, no
+// ObtainBuffer/FindBuffer, no guest deref. Episode-forced
+// like #320: evals on the first matching draw at/after
+// 0/600/1800 ms in the 10 s episode window, cap
+// 3/episode, 24/session, single-flight (a still-pending
+// copy skips the eval, counted, never queued). Hash-first
+// 4 KiB chunks (6250, full coverage, same chunk hash as
+// #320); specimens bounded 16 at eval 0, 4 later
+// (changed vs baseline, else GPU-nonzero, spaced
+// first+last). The same-eval CPU-backing chunk hashes are
+// stashed from the #320 big lane (no second CPU read) and
+// compared chunk-by-chunk in the deferred op: GPU vs CPU
+// nonzero/diff counts are the discriminator. Decode:
+// GPU-nonzero + blank boards = content reaches the draw,
+// fault is shader execution/downstream; GPU-zero with
+// complete coverage = v0.4 acquitted/unused as bound.
+// Coverage gate (Dec 21 probe-length rule): >=2 episodes
+// with complete dumps (3 summaries each), read_fail=0;
+// 150 min is a ceiling only. Pure state here,
+// fixture-extractable verbatim. Log-only;
+// PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
+// kills it.
+inline constexpr uint64_t kPanelV04Gpu321Size            = 25600000;
+inline constexpr uint64_t kPanelV04Gpu321Chunks          = 6250;
+inline constexpr uint64_t kPanelV04Gpu321EvalCapPerEpisode = 3;
+inline constexpr uint64_t kPanelV04Gpu321GpuEpisodeCap      = 8;
+inline constexpr uint64_t kPanelV04Gpu321SessionEvalCap  =
+    kPanelV04Gpu321EvalCapPerEpisode *
+    kPanelV04Gpu321GpuEpisodeCap;
+inline constexpr uint64_t kPanelV04Gpu321SpecimenCapFirst = 16;
+inline constexpr uint64_t kPanelV04Gpu321SpecimenCapLater = 4;
+inline constexpr int64_t  kPanelV04Gpu321GpuWindowMs        = 10000;
+// Target identity is stage+slot+size on the census triple,
+// never address alone: vertex stage 0 slot 4 at the
+// censused size, host buffer present, host range covering
+// the whole guest range (VK_WHOLE_SIZE passes >=).
+[[nodiscard]] constexpr bool PanelTraceV04Gpu321Wanted(
+    char stage_kind, uint32_t stage, uint32_t slot,
+    uint64_t guest_size, bool host_present,
+    uint64_t host_range) noexcept {
+	return stage == 0 && stage_kind == 'v' && slot == 4 &&
+	       guest_size == kPanelV04Gpu321Size && host_present &&
+	       host_range >= kPanelV04Gpu321Size;
+}
+enum PanelTraceV04Gpu321PlanReason : uint64_t {
+	kPanelV04Gpu321PlanOk       = 0,
+	kPanelV04Gpu321PlanMissing  = 1,
+	kPanelV04Gpu321PlanDrift    = 2,
+	kPanelV04Gpu321PlanBusy     = 3,
+	kPanelV04Gpu321PlanDstSmall = 4,
+};
+[[nodiscard]] constexpr const char* PanelTraceV04Gpu321PlanName(
+    uint64_t reason) noexcept {
+	switch (reason) {
+		case kPanelV04Gpu321PlanOk: return "ok";
+		case kPanelV04Gpu321PlanMissing: return "missing";
+		case kPanelV04Gpu321PlanDrift: return "drift";
+		case kPanelV04Gpu321PlanBusy: return "busy";
+		case kPanelV04Gpu321PlanDstSmall: return "dst_small";
+		default: break;
+	}
+	return "unknown";
+}
+struct PanelTraceV04Gpu321CopyPlan {
+	bool     ok         = false;
+	uint64_t reason     = kPanelV04Gpu321PlanMissing;
+	uint64_t src_offset = 0;
+	uint64_t dst_offset = 0;
+	uint64_t bytes      = 0;
+};
+// One copy plan per eval: exactly the bound range, never
+// more (host_range may exceed the guest size; the shader
+// descriptor range is the bound, the guest size is what
+// #320 witnessed -- copy the guest size from host_offset).
+[[nodiscard]] constexpr PanelTraceV04Gpu321CopyPlan
+PanelTraceV04Gpu321Plan(bool found, char stage_kind,
+                        uint32_t stage, uint32_t slot,
+                        uint64_t guest_size, bool host_present,
+                        uint64_t host_offset, uint64_t host_range,
+                        uint64_t dst_size, bool busy) noexcept {
+	PanelTraceV04Gpu321CopyPlan plan;
+	if (!found) {
+		plan.reason = kPanelV04Gpu321PlanMissing;
+		return plan;
+	}
+	if (!PanelTraceV04Gpu321Wanted(stage_kind, stage, slot,
+	                               guest_size, host_present,
+	                               host_range)) {
+		plan.reason = kPanelV04Gpu321PlanDrift;
+		return plan;
+	}
+	if (busy) {
+		plan.reason = kPanelV04Gpu321PlanBusy;
+		return plan;
+	}
+	if (dst_size < kPanelV04Gpu321Size) {
+		plan.reason = kPanelV04Gpu321PlanDstSmall;
+		return plan;
+	}
+	plan.ok         = true;
+	plan.reason     = kPanelV04Gpu321PlanOk;
+	plan.src_offset = host_offset;
+	plan.dst_offset = 0;
+	plan.bytes      = kPanelV04Gpu321Size;
+	return plan;
+}
+// Chunk-by-chunk GPU vs CPU comparison (deferred op).
+// cpu_readok false chunks are excluded from diff counts
+// and counted separately -- never silently equal.
+struct PanelTraceV04Gpu321Compare {
+	uint64_t gpu_nonzero_chunks = 0;
+	uint64_t gpu_nonzero_words  = 0;
+	int64_t  gpu_first_nonzero  = -1;
+	int64_t  gpu_last_nonzero   = -1;
+	uint64_t cpu_nonzero_chunks = 0;
+	uint64_t gpu_only_nonzero   = 0;
+	uint64_t cpu_only_nonzero   = 0;
+	uint64_t hash_diff_chunks   = 0;
+	int64_t  first_diff         = -1;
+	int64_t  last_diff          = -1;
+	uint64_t cpu_read_fail      = 0;
+	uint64_t gpu_total_hash     = 0xcbf29ce484222325ull;
+};
+[[nodiscard]] constexpr PanelTraceV04Gpu321Compare
+PanelTraceV04Gpu321CompareChunks(const uint64_t* gpu_hash,
+                                 const uint64_t* gpu_nonzero,
+                                 const uint64_t* cpu_hash,
+                                 const uint64_t* cpu_nonzero,
+                                 const bool*     cpu_readok,
+                                 uint64_t        count) noexcept {
+	PanelTraceV04Gpu321Compare out;
+	out.gpu_total_hash =
+	    PanelTraceV04Gpu321Hash(out.gpu_total_hash,
+	                            kPanelV04Gpu321Size);
+	for (uint64_t c = 0; c < count; c++) {
+		out.gpu_total_hash =
+		    PanelTraceV04Gpu321Hash(out.gpu_total_hash,
+		                            gpu_hash[c]);
+		const bool gpu_nz = gpu_nonzero[c] > 0;
+		if (gpu_nz) {
+			++out.gpu_nonzero_chunks;
+			out.gpu_nonzero_words += gpu_nonzero[c];
+			if (out.gpu_first_nonzero < 0) {
+				out.gpu_first_nonzero =
+				    static_cast<int64_t>(c);
+			}
+			out.gpu_last_nonzero = static_cast<int64_t>(c);
+		}
+		if (!cpu_readok[c]) {
+			++out.cpu_read_fail;
+			continue;
+		}
+		const bool cpu_nz = cpu_nonzero[c] > 0;
+		if (cpu_nz) {
+			++out.cpu_nonzero_chunks;
+		}
+		if (gpu_nz && !cpu_nz) {
+			++out.gpu_only_nonzero;
+		}
+		if (cpu_nz && !gpu_nz) {
+			++out.cpu_only_nonzero;
+		}
+		if (gpu_hash[c] != cpu_hash[c]) {
+			++out.hash_diff_chunks;
+			if (out.first_diff < 0) {
+				out.first_diff = static_cast<int64_t>(c);
+			}
+			out.last_diff = static_cast<int64_t>(c);
+		}
+	}
+	return out;
+}
+// Coverage gate: complete episodes = 3 summaries each.
+[[nodiscard]] constexpr bool PanelTraceV04Gpu321CoverageGate(
+    uint64_t complete_episodes, uint64_t read_fail_chunks,
+    uint64_t summaries) noexcept {
+	return complete_episodes >= 2 && read_fail_chunks == 0 &&
+	       summaries >= complete_episodes *
+	                        kPanelV04Gpu321EvalCapPerEpisode;
+}
+struct PanelTraceV04Gpu321GpuState {
+	// Record side (census mutex): eval cadence.
+	uint64_t episode     = 0;
+	uint64_t evals_ep    = 0;
+	uint64_t total_evals = 0;
+	// Cross-thread counters (deferred op increments).
+	std::atomic<uint64_t> records          {0};
+	std::atomic<uint64_t> summaries        {0};
+	std::atomic<uint64_t> specimen_dumps   {0};
+	std::atomic<uint64_t> skips            {0};
+	std::atomic<uint64_t> busy_skips       {0};
+	std::atomic<uint64_t> read_fail_chunks {0};
+	std::atomic<uint64_t> changed_chunks   {0};
+	std::atomic<uint64_t> complete_episodes {0};
+	// Deferred side only (single-flight): baseline +
+	// complete-episode tracking.
+	bool     baseline_valid   = false;
+	uint64_t baseline_episode = 0;
+	uint64_t baseline_hash[kPanelV04Gpu321Chunks] {};
+	uint64_t summaries_episode = 0;
+	uint64_t summaries_in_ep   = 0;
+
+	[[nodiscard]] int64_t WantEval(uint64_t ep,
+	                               int64_t  ms_since_accept) noexcept {
+		if (ep == 0 || ms_since_accept < 0 ||
+		    total_evals >= kPanelV04Gpu321SessionEvalCap) {
+			return -1;
+		}
+		if (ep != episode) {
+			episode  = ep;
+			evals_ep = 0;
+		}
+		if (ms_since_accept > kPanelV04Gpu321GpuWindowMs) {
+			evals_ep = kPanelV04Gpu321EvalCapPerEpisode;
+			return -1;
+		}
+		if (evals_ep >= kPanelV04Gpu321EvalCapPerEpisode ||
+		    ms_since_accept <
+		        kPanelG62EpisodeForceOffsetMs[evals_ep]) {
+			return -1;
+		}
+		const int64_t eval_index = static_cast<int64_t>(evals_ep);
+		++evals_ep;
+		++total_evals;
+		return eval_index;
+	}
+	// Deferred side: one finished summary; returns true
+	// when this summary completes its episode (3rd).
+	bool NoteSummary(uint64_t ep) noexcept {
+		if (ep != summaries_episode) {
+			summaries_episode = ep;
+			summaries_in_ep   = 0;
+		}
+		++summaries_in_ep;
+		if (summaries_in_ep ==
+		    kPanelV04Gpu321EvalCapPerEpisode) {
+			complete_episodes.fetch_add(
+			    1, std::memory_order_relaxed);
+			return true;
+		}
+		return false;
 	}
 };
 

@@ -2572,8 +2572,22 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	// the address, and with 256-byte aligned ranges the old index (the low bits, 512 slots) used
 	// one slot in sixteen.
 	const auto slot =
-	    static_cast<size_t>(((vaddr ^ (size << 40u)) * 0x9E3779B97F4A7C15ull) >> 32u) % kObtainCacheSize;
-	auto&      entry = m_obtain_cache[slot];
+	    static_cast<size_t>(((vaddr ^ (size << 40u)) * 0x9E3779B97F4A7C15ull) >> 32u) % kObtainCacheSets;
+	auto&             set        = (*m_obtain_cache)[slot];
+	const uint32_t    cache_ways = ObtainCacheWayCount();
+	ObtainCacheEntry* entry_ptr  = nullptr;
+	for (uint32_t w = 0; w < cache_ways; w++) {
+		if (set.ways[w].vaddr == vaddr && set.ways[w].size == size) {
+			entry_ptr        = &set.ways[w];
+			set.last_used[w] = ++set.tick;
+			break;
+		}
+	}
+	// A miss stores into the least-recently-used way (below, under the same
+	// conditions the single-entry cache stored under); until then the validity
+	// checks read a zeroed entry and fail, exactly as a cold slot did.
+	ObtainCacheEntry  miss_entry {};
+	ObtainCacheEntry& entry = entry_ptr != nullptr ? *entry_ptr : miss_entry;
 	const auto cpu   = m_memory_tracker.CpuModificationGeneration();
 	// An unchanged range epoch proves no page became CPU dirty since the entry was
 	// stored, so the walk is skipped even when the global generation moved.
@@ -2603,7 +2617,18 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferCached(uint64_t vaddr, uin
 	    !m_memory_tracker.IsRegionCpuModified(vaddr, size)) {
 		const auto found = FindBuffer(vaddr, size);
 		if (!IsBufferInvalid(found) && &m_slot_buffers[found] == result.first) {
-			entry = {vaddr, size, registration, cpu, epoch, found, result.second};
+			uint32_t way = 0;
+			if (entry_ptr == nullptr) {
+				for (uint32_t w = 1; w < cache_ways; w++) {
+					if (set.last_used[w] < set.last_used[way]) {
+						way = w;
+					}
+				}
+				set.last_used[way] = ++set.tick;
+			} else {
+				way = static_cast<uint32_t>(entry_ptr - set.ways);
+			}
+			set.ways[way] = {vaddr, size, registration, cpu, epoch, found, result.second};
 		}
 	}
 	return result;

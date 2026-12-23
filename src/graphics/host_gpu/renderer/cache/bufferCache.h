@@ -588,8 +588,30 @@ private:
 		BufferId   id {};
 		uint64_t   offset         = 0;
 	};
-	static constexpr size_t kObtainCacheSize = 2048;
-	std::array<ObtainCacheEntry, kObtainCacheSize> m_obtain_cache {};
+	// ObtainBufferCached's cache is 4-way set-associative with 8192 sets, the
+	// same geometry fix as the obtain memo above. It was 2048 single-entry
+	// slots against ~6.7k cached-obtain calls per frame in play (build #282
+	// r1, NHL27BUFFERS2 obtain_cache: hits 3096 / misses 3634 per frame
+	// median, a 54% miss rate); every conflict miss falls through to
+	// ObtainBuffer. Ways keep the same validity rule per entry;
+	// KYTY_OBTAIN_CACHE_WAYS=1 restores single-entry lookup (at 8192 sets).
+	static constexpr size_t kObtainCacheSets = 8192;
+	static constexpr size_t kObtainCacheWays = 4;
+	struct ObtainCacheSet {
+		ObtainCacheEntry ways[kObtainCacheWays] {};
+		uint64_t         last_used[kObtainCacheWays] {};
+		uint64_t         tick = 0;
+	};
+	std::unique_ptr<std::array<ObtainCacheSet, kObtainCacheSets>> m_obtain_cache =
+	    std::make_unique<std::array<ObtainCacheSet, kObtainCacheSets>>();
+	static uint32_t ObtainCacheWayCount() {
+		static const uint32_t ways = [] {
+			const char* env = std::getenv("KYTY_OBTAIN_CACHE_WAYS");
+			const long  v   = env != nullptr ? std::strtol(env, nullptr, 10) : 4;
+			return static_cast<uint32_t>(v < 1 ? 1 : (v > 4 ? 4 : v));
+		}();
+		return ways;
+	}
 	// CPU-dirty epoch of each tracking region as SynchronizeBuffersInRanges last visited it.
 	std::unordered_map<uint64_t, uint64_t>     m_synced_region_epochs;
 	std::vector<std::pair<uint64_t, uint64_t>> m_sync_regions;

@@ -2942,6 +2942,13 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 	const bool rect_list = Prospero::IsRectList(command.GetUserConfig().GetPrimType());
 	static_params.cull_back  = !rect_list && mc.cull_back;
 	static_params.cull_front = !rect_list && mc.cull_front;
+	if (Common::Experiments::MagentaPipelineCullOff()) {
+		// Magenta mode 3 (#330 arm): face culling cannot kill the
+		// quad; guest viewport/depth/scissor stay. Distinct key
+		// via sentinel ps id + cull bits in static_params.
+		static_params.cull_back  = false;
+		static_params.cull_front = false;
+	}
 	static_params.face       = mc.face;
 	static_params.provoking_vtx_last = mc.provoking_vtx_last;
 	static_params.polygon_mode =

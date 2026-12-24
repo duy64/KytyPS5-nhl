@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace Libs::Graphics {
 namespace {
@@ -102,6 +103,7 @@ struct Nhl27Fsr3::Impl {
 	vk::PipelineLayout clean_layout = nullptr;
 	vk::Pipeline clean_pipeline = nullptr;
 	uint64_t cleaned = 0;
+	std::vector<std::string> snapshot_decisions; // distinct decisions logged, cap 40
 	// KYTY_FSR4=1: FSR 4 through the D3D12 bridge in place of FSR 3.1 (falls back to 3.1 when unusable).
 	std::unique_ptr<Fsr4Bridge> bridge;
 	uint64_t fsr4_frames = 0, fsr4_failed = 0;
@@ -1090,29 +1092,117 @@ struct Nhl27Fsr3::Impl {
 		recorder.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
 		++cleaned;
 	}
+	// Plain single-plane colour formats and their texel byte size; 0 = not plain
+	// (depth/stencil/compressed/multi-plane/other). The snapshot copy goes through
+	// a buffer, so a source held in another plain format with the same texel size
+	// arrives bit-identical in the owned image; rejecting it dropped the whole
+	// scene's upscaler. Depth paths below are unchanged.
+	static uint32_t PlainTexelBytes(vk::Format format) {
+		switch (format) {
+		case vk::Format::eR8Unorm: case vk::Format::eR8Snorm:
+		case vk::Format::eR8Uint: case vk::Format::eR8Sint: case vk::Format::eR8Srgb:
+			return 1;
+		case vk::Format::eR16Unorm: case vk::Format::eR16Snorm:
+		case vk::Format::eR16Uint: case vk::Format::eR16Sint: case vk::Format::eR16Sfloat:
+		case vk::Format::eR8G8Unorm: case vk::Format::eR8G8Snorm:
+		case vk::Format::eR8G8Uint: case vk::Format::eR8G8Sint: case vk::Format::eR8G8Srgb:
+			return 2;
+		case vk::Format::eR32Uint: case vk::Format::eR32Sint: case vk::Format::eR32Sfloat:
+		case vk::Format::eR16G16Unorm: case vk::Format::eR16G16Snorm:
+		case vk::Format::eR16G16Uint: case vk::Format::eR16G16Sint:
+		case vk::Format::eR16G16Sfloat:
+		case vk::Format::eR8G8B8A8Unorm: case vk::Format::eR8G8B8A8Snorm:
+		case vk::Format::eR8G8B8A8Uint: case vk::Format::eR8G8B8A8Sint:
+		case vk::Format::eR8G8B8A8Srgb:
+		case vk::Format::eB8G8R8A8Unorm: case vk::Format::eB8G8R8A8Snorm:
+		case vk::Format::eB8G8R8A8Uint: case vk::Format::eB8G8R8A8Sint:
+		case vk::Format::eB8G8R8A8Srgb:
+		case vk::Format::eA2B10G10R10UnormPack32: case vk::Format::eA2B10G10R10UintPack32:
+		case vk::Format::eA2R10G10B10UnormPack32: case vk::Format::eA2R10G10B10UintPack32:
+		case vk::Format::eB10G11R11UfloatPack32: case vk::Format::eE5B9G9R9UfloatPack32:
+			return 4;
+		case vk::Format::eR32G32Uint: case vk::Format::eR32G32Sint:
+		case vk::Format::eR32G32Sfloat:
+		case vk::Format::eR16G16B16A16Unorm: case vk::Format::eR16G16B16A16Snorm:
+		case vk::Format::eR16G16B16A16Uint: case vk::Format::eR16G16B16A16Sint:
+		case vk::Format::eR16G16B16A16Sfloat:
+			return 8;
+		case vk::Format::eR32G32B32A32Uint: case vk::Format::eR32G32B32A32Sint:
+		case vk::Format::eR32G32B32A32Sfloat:
+			return 16;
+		default:
+			return 0;
+		}
+	}
+	// One line per distinct snapshot decision (input, taken/rejected, reason,
+	// formats), capped at 40 lines total: a dropout names its cause, steady
+	// state stays silent.
+	void LogSnapshotDecision(const char* name, bool taken, const char* reason,
+							 vk::Format source_format, vk::Format owned_format,
+							 vk::Extent3D extent, uint32_t samples, uint32_t level,
+							 uint32_t layer) {
+		char key[128];
+		std::snprintf(key, sizeof(key), "%s|%d|%s|%d|%d", name, taken ? 1 : 0, reason,
+					  static_cast<int>(source_format), static_cast<int>(owned_format));
+		for (const auto& seen : snapshot_decisions)
+			if (seen == key) return;
+		if (snapshot_decisions.size() >= 40) return;
+		snapshot_decisions.emplace_back(key);
+		std::printf("NHL27FSR3GAME snapshot input=%s %s=%s src_format=%d owned_format=%d "
+					"extent=%ux%u samples=%u view_level=%u view_layer=%u\n",
+					name, taken ? "taken" : "rejected", reason,
+					static_cast<int>(source_format), static_cast<int>(owned_format),
+					extent.width, extent.height, samples, level, layer);
+		std::fflush(stdout);
+	}
 	bool Snapshot(RenderContext& context, CommandBuffer& command, const TextureBinding& binding,
-				  Owned& owned, bool clean_color = false) {
-		if (!binding.image_id || binding.desc.view_info.base_level != 0 ||
-			binding.desc.view_info.base_layer != 0) return false;
+				  Owned& owned, bool clean_color = false, const char* name = "input") {
+		const uint32_t level = binding.desc.view_info.base_level;
+		const uint32_t layer = binding.desc.view_info.base_layer;
+		const vk::Extent3D owned_extent {owned.resource.extent.width, owned.resource.extent.height, 1};
+		if (!binding.image_id) {
+			LogSnapshotDecision(name, false, "no-image", vk::Format::eUndefined,
+								owned.resource.format, owned_extent, 0, level, layer);
+			return false;
+		}
+		if (level != 0 || layer != 0) {
+			LogSnapshotDecision(name, false, "view", vk::Format::eUndefined,
+								owned.resource.format, owned_extent, 0, level, layer);
+			return false;
+		}
 		auto& source = context.GetTextureCache().GetImage(binding.image_id);
-		if (!source.backing.image || source.backing.samples != 1 ||
-			!(source.backing.usage & vk::ImageUsageFlagBits::eTransferSrc) ||
-			binding.layout == vk::ImageLayout::eUndefined ||
-			source.backing.extent != vk::Extent3D {owned.resource.extent.width,
-				owned.resource.extent.height, 1}) return false;
-		auto full = vk::ImageAspectFlags(vk::ImageAspectFlagBits::eColor), aspect = full;
 		const auto format = source.backing.format;
+		const auto reject = [&](const char* reason) {
+			LogSnapshotDecision(name, false, reason, format, owned.resource.format,
+								source.backing.extent, source.backing.samples, level, layer);
+			return false;
+		};
+		if (!source.backing.image || source.backing.samples != 1 ||
+			!(source.backing.usage & vk::ImageUsageFlagBits::eTransferSrc))
+			return reject("image");
+		if (binding.layout == vk::ImageLayout::eUndefined) return reject("layout");
+		if (source.backing.extent != owned_extent) return reject("size");
+		auto full = vk::ImageAspectFlags(vk::ImageAspectFlagBits::eColor), aspect = full;
+		const char* taken_reason = "same";
 		if (format == vk::Format::eD32SfloatS8Uint) {
 			full = vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil;
 			aspect = vk::ImageAspectFlagBits::eDepth;
+			taken_reason = "depth-image";
 		} else if (format == vk::Format::eD32Sfloat) {
 			full = aspect = vk::ImageAspectFlagBits::eDepth;
-		} else if (format != owned.resource.format &&
-			!(owned.resource.format == vk::Format::eR32Sfloat && format == vk::Format::eR32Uint)) {
-			return false;
+			taken_reason = "depth-image";
+		} else if (format != owned.resource.format) {
+			// Same-bits acceptance (subsumes the old R32Uint -> R32Sfloat case).
+			// The transfer buffer holds 4 bytes per texel, so wider texels stay
+			// rejected until it is sized for them.
+			const uint32_t source_bytes = PlainTexelBytes(format);
+			const uint32_t owned_bytes = PlainTexelBytes(owned.resource.format);
+			if (source_bytes == 0 || source_bytes != owned_bytes || source_bytes > 4)
+				return reject("format");
+			taken_reason = "same-bits";
 		}
 		if (aspect != vk::ImageAspectFlagBits::eColor && owned.resource.format != vk::Format::eR32Sfloat)
-			return false;
+			return reject("depth-image");
 		auto recorder = command.Handle();
 		MemoryBarrier(recorder);
 		ImageBarrier(recorder, source.backing.image, binding.layout,
@@ -1125,7 +1215,8 @@ struct Nhl27Fsr3::Impl {
 								   transfer, 1, &copy);
 		MemoryBarrier(recorder);
 		vk::Buffer upload = transfer;
-		if (clean_color && clean && clean_pipeline && format == vk::Format::eB10G11R11UfloatPack32) {
+		if (clean_color && clean && clean_pipeline &&
+			owned.resource.format == vk::Format::eB10G11R11UfloatPack32) {
 			RecordClean(recorder, owned.resource.extent);
 			MemoryBarrier(recorder);
 			upload = clean;
@@ -1138,6 +1229,8 @@ struct Nhl27Fsr3::Impl {
 					 vk::ImageLayout::eShaderReadOnlyOptimal);
 		owned.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
 		MemoryBarrier(recorder);
+		LogSnapshotDecision(name, true, taken_reason, format, owned.resource.format,
+							source.backing.extent, source.backing.samples, level, layer);
 		return true;
 	}
 };
@@ -1272,9 +1365,9 @@ void Nhl27Fsr3::OnDispatch(RenderContext& context, CommandBuffer& command, uint6
 			b[3].desc.info.extent != extent || !m->EnsureImages(context, c)) {
 			m->Reject("prepare-layout-or-allocation"); return;
 		}
-		if (!m->Snapshot(context, command, b[3], m->images[0], true) ||
-			!m->Snapshot(context, command, b[0], m->images[1]) ||
-			!m->Snapshot(context, command, b[1], m->images[2])) {
+		if (!m->Snapshot(context, command, b[3], m->images[0], true, "color") ||
+			!m->Snapshot(context, command, b[0], m->images[1], false, "depth") ||
+			!m->Snapshot(context, command, b[1], m->images[2], false, "motion")) {
 			m->Reject("snapshot-layout"); return;
 		}
 		m->captured = c;

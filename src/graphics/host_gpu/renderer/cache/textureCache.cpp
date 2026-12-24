@@ -668,7 +668,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "outfix327=1 "
+		            "outfix328=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -716,15 +716,15 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 // which also logs a bypass line -- not independent compute
 // evidence). No compute dispatch hook exists in the staged
 // files: silence here does NOT acquit guest compute.
-std::mutex g_out327_cache_mutex;
-Common::Experiments::PanelTraceOut327CacheState
-    g_out327_cache_state;
-static const char* Out327CacheOpName(uint64_t op) {
+std::mutex g_out328_cache_mutex;
+Common::Experiments::PanelTraceOut328CacheState
+    g_out328_cache_state;
+static const char* Out328CacheOpName(uint64_t op) {
 	static const char* names[] = {
 	    "copy_in",   "copy_out", "copy_mip",  "clear",
 	    "materialize", "upload", "refresh",  "storage_bind",
 	    "gpu_mark",  "initialize"};
-	return op < Common::Experiments::kPanelOut327CacheOpCount
+	return op < Common::Experiments::kPanelOut328CacheOpCount
 	           ? names[op]
 	           : "?";
 }
@@ -733,19 +733,19 @@ static const char* Out327CacheOpName(uint64_t op) {
 // exact src with non-exact dst counts copy_out/copy_mip
 // on the src lane, exact dst counts copy_in/copy_mip on
 // the dst lane, both exact counts both lanes.
-static void Out327CacheCensus(
+static void Out328CacheCensus(
     uint64_t op, const ImageInfo* src, const ImageInfo* dst,
     uint32_t mip, uint32_t layer, uint64_t clear_class,
     uint64_t path, const CommandScheduler& scheduler) {
 	namespace Exp = Common::Experiments;
 	const int64_t src_lane =
 	    src != nullptr
-	        ? Exp::PanelTraceOut327LaneOf(src->extent.width,
+	        ? Exp::PanelTraceOut328LaneOf(src->extent.width,
 	                                     src->extent.height)
 	        : -1;
 	const int64_t dst_lane =
 	    dst != nullptr
-	        ? Exp::PanelTraceOut327LaneOf(dst->extent.width,
+	        ? Exp::PanelTraceOut328LaneOf(dst->extent.width,
 	                                     dst->extent.height)
 	        : -1;
 	if (src_lane < 0 && dst_lane < 0) {
@@ -765,26 +765,26 @@ static void Out327CacheCensus(
 	        std::chrono::steady_clock::now().time_since_epoch())
 	        .count();
 	const int64_t ms = now_ms - accept_ms;
-	if (ms < 0 || ms > Exp::kPanelOut327WindowMs) {
+	if (ms < 0 || ms > Exp::kPanelOut328WindowMs) {
 		return;
 	}
 	const uint64_t tick = scheduler.CurrentTick();
-	std::lock_guard lock {g_out327_cache_mutex};
+	std::lock_guard lock {g_out328_cache_mutex};
 	for (int side = 0; side < 2; side++) {
 		const int64_t lane = side == 0 ? dst_lane : src_lane;
 		if (lane < 0) {
 			continue;
 		}
-		if (side == 1 && op != Exp::kPanelOut327CacheCopyIn &&
-		    op != Exp::kPanelOut327CacheCopyMip) {
+		if (side == 1 && op != Exp::kPanelOut328CacheCopyIn &&
+		    op != Exp::kPanelOut328CacheCopyMip) {
 			continue;
 		}
 		const uint64_t lane_op =
-		    side == 1 && op == Exp::kPanelOut327CacheCopyIn
-		        ? Exp::kPanelOut327CacheCopyOut
+		    side == 1 && op == Exp::kPanelOut328CacheCopyIn
+		        ? Exp::kPanelOut328CacheCopyOut
 		        : op;
 		const uint64_t sig =
-		    Exp::PanelTraceOut327CacheSignature(
+		    Exp::PanelTraceOut328CacheSignature(
 		        static_cast<uint64_t>(lane), lane_op,
 		        side == 1 ? 1 : 0,
 		        src != nullptr ? src->extent.width : 0,
@@ -805,19 +805,19 @@ static void Out327CacheCensus(
 		            : 0,
 		        mip, layer, clear_class, path);
 		uint64_t   occ    = 0;
-		const auto result = g_out327_cache_state.Offer(
+		const auto result = g_out328_cache_state.Offer(
 		    episode, static_cast<uint64_t>(lane), lane_op, sig,
 		    occ);
-		Exp::PanelTraceOut327PublishCache(g_out327_cache_state);
-		if (result != Exp::PanelTraceOut327Registry<
-		                  Exp::kPanelOut327CacheDistinctCap,
-		                  Exp::kPanelOut327CacheTableSize>::Offer::
+		Exp::PanelTraceOut328PublishCache(g_out328_cache_state);
+		if (result != Exp::PanelTraceOut328Registry<
+		                  Exp::kPanelOut328CacheDistinctCap,
+		                  Exp::kPanelOut328CacheTableSize>::Offer::
 		                  Log) {
 			continue;
 		}
 		std::printf(
-		    "NHL27PANELTRACE: src=cache outfix327-cache "
-		    "outfix327=1 episode=%llu ms=%lld tick=%llu "
+		    "NHL27PANELTRACE: src=cache outfix328-cache "
+		    "outfix328=1 episode=%llu ms=%lld tick=%llu "
 		    "lane=%s op=%s "
 		    "src=0x%llx:%llu:%ux%u:g%u:p%u "
 		    "dst=0x%llx:%llu:%ux%u:g%u:p%u mip=%u "
@@ -829,7 +829,7 @@ static void Out327CacheCensus(
 		    static_cast<long long>(ms),
 		    static_cast<unsigned long long>(tick),
 		    lane == 0 ? "scene" : "mid",
-		    Out327CacheOpName(lane_op),
+		    Out328CacheOpName(lane_op),
 		    static_cast<unsigned long long>(
 		        src != nullptr ? src->data.address : 0),
 		    static_cast<unsigned long long>(
@@ -860,16 +860,16 @@ static void Out327CacheCensus(
 		    static_cast<unsigned long long>(sig),
 		    static_cast<unsigned long long>(occ),
 		    static_cast<unsigned long long>(
-		        g_out327_cache_state
+		        g_out328_cache_state
 		            .counts_ep[lane][lane_op]),
 		    static_cast<unsigned long long>(
-		        g_out327_cache_state.registries[lane].logged_ep),
+		        g_out328_cache_state.registries[lane].logged_ep),
 		    static_cast<unsigned long long>(
-		        g_out327_cache_state.registries[lane]
+		        g_out328_cache_state.registries[lane]
 		            .overflow_distinct_ep),
 		    static_cast<unsigned long long>(
-		        g_out327_cache_state.registries[lane].distinct),
-		    g_out327_cache_state.registries[lane].registry_full
+		        g_out328_cache_state.registries[lane].distinct),
+		    g_out328_cache_state.registries[lane].registry_full
 		        ? 1u
 		        : 0u);
 		std::fflush(stdout);
@@ -1340,7 +1340,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix327-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "outfix328-%s-%llu-tick%llu.%s",
 	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1524,7 +1524,7 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
                                        uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix327-%s-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "outfix328-%s-e%llu-b%llu-tick%llu.%s",
 	              surface,
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
@@ -1653,7 +1653,7 @@ struct HashDumpState {
 inline std::string HashDumpFileName(const char* surface, uint64_t index,
                                     uint64_t tick, const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix327-%s-h%llu-tick%llu.%s", surface,
+	std::snprintf(buf, sizeof(buf), "outfix328-%s-h%llu-tick%llu.%s", surface,
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -2408,7 +2408,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_bindtype_audit;
 		static PanelAuditCap g62_bindtype_audit;
 		if ((g71_shape ? g71_bindtype_audit : g62_bindtype_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix327-bindtype "
+			std::printf("NHL27PANELTRACE: src=cache outfix328-bindtype "
 			            "surface=%s addr=0x%llx bindtype=%s point=%s "
 			            "registered=%u extent=%ux%u guestfmt=%u pixfmt=%u "
 			            "fmtcode=%d state=%u size=%llu idmatch=%u\n",
@@ -2454,7 +2454,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			static PanelAuditCap g71_skip_audit;
 			static PanelAuditCap g62_skip_audit;
 			if ((g71_shape ? g71_skip_audit : g62_skip_audit).Offer()) {
-				std::printf("NHL27PANELTRACE: src=cache outfix327-skip "
+				std::printf("NHL27PANELTRACE: src=cache outfix328-skip "
 				            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "pixfmt=%u fmtcode=%d state=%u registered=%llu "
 				            "reason=unregistered\n",
@@ -2580,7 +2580,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		// host format keeps reason=format below.
 		static PanelAuditCap g62_idmatch_audit;
 		if (g62_idmatch_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix327-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix328-skip "
 			            "surface=g62 addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u size=%llu "
 			            "samples=%u reason=g62_idmatch_shape\n",
@@ -2599,7 +2599,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_format_audit;
 		static PanelAuditCap g62_format_audit;
 		if ((g71 ? g71_format_audit : g62_format_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix327-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix328-skip "
 			            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -2630,7 +2630,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	if (boardtex && !boardtex_eligible) {
 		static PanelAuditCap boardtex_format_audit;
 		if (boardtex_format_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix327-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix328-skip "
 			            "surface=boardtex addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -2791,7 +2791,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			            "addr=0x%llx extent=%ux%u guestfmt=%u fmtcode=%d "
 			            "state=%u size=%llu backing=%llu download_safe=%u "
 			            "reason=episode_gate\n",
-			            boardtex || g71 || g62 ? "outfix327"
+			            boardtex || g71 || g62 ? "outfix328"
 			            : g177 ? "g177dump308" : "companion305",
 			            static_cast<unsigned long long>(info.data.address),
 			            info.extent.width, info.extent.height, guest_fmt,
@@ -2969,7 +2969,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "outfix327";
+			                                                      : "outfix328";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
@@ -3182,7 +3182,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        "NHL27PANELTRACE: src=cache %s tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
-			        boardtex || g71 || g62 ? "outfix327"
+			        boardtex || g71 || g62 ? "outfix328"
 			        : g177 ? "g177dump308" : "companion305",
 			        static_cast<unsigned long long>(tick),
 			        action == HashDumpState::kCapRefused ? "cap_refused"
@@ -4191,8 +4191,8 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 			        return std::string(buf);
 			    });
 		}
-		Out327CacheCensus(
-		    Common::Experiments::kPanelOut327CacheCopyIn,
+		Out328CacheCensus(
+		    Common::Experiments::kPanelOut328CacheCopyIn,
 		    &source.info, &destination.info, 0, 0, 0, 3,
 		    m_scheduler);
 		return;
@@ -4222,8 +4222,8 @@ void TextureCache::CopyImage(ImageId destination_id, ImageId source_id) {
 		destination.MarkGpuModified();
 	}
 	destination.ClearBufferModified();
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheCopyIn,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheCopyIn,
 	    &source.info, &destination.info, 0, 0, 0,
 	    direct_copy ? 0 : (copy_path[0] == 'b' ? 2 : 1),
 	    m_scheduler);
@@ -4282,8 +4282,8 @@ void TextureCache::CopyImageMip(ImageId destination_id, ImageId source_id, uint3
 	if (source.IsGpuModified()) {
 		destination.MarkGpuModified();
 	}
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheCopyMip,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheCopyMip,
 	    &source.info, &destination.info, mip, layer, 0, 0,
 	    m_scheduler);
 	if (panel_copy) {
@@ -4766,8 +4766,8 @@ bool TextureCache::CanDownload(const Image& image) const {
 
 void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_offset) {
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageUpload);
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheUpload, nullptr,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheUpload, nullptr,
 	    &image.info, 0, 0, 0, 0, m_scheduler);
 	auto& destination = image.depth_id ? m_slot_images[image.depth_id] : image;
 	const auto& info        = image.info;
@@ -4851,8 +4851,8 @@ void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_off
 
 void TextureCache::InitializeImage(ImageId id) {
 	auto& image = m_slot_images[id];
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheInitialize,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheInitialize,
 	    nullptr, &image.info, 0, 0, 0, 0, m_scheduler);
 	PanelTraceCacheEvent(PanelTraceInitialize, "initialize", image, id, m_scheduler,
 	    [&] {
@@ -4905,8 +4905,8 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 	    desc.info.metadata.kind != ImageMetadataKind::Cmask) {
 		return;
 	}
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheMaterialize,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheMaterialize,
 	    nullptr, &desc.info, 0, metadata_base_layer, 0, 0,
 	    m_scheduler);
 	const auto range = desc.info.metadata.range;
@@ -5148,8 +5148,8 @@ bool TextureCache::MaterializeColorClearOnGpu(ImageId id, const ImageDesc& desc,
 	if (image.IsBufferModified() || image.IsCpuDirty()) {
 		InitializeImage(id);
 	}
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheMaterialize,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheMaterialize,
 	    nullptr, &image.info, 0, image_first, 0, 1,
 	    m_scheduler);
 	PanelTraceCacheEvent(PanelTraceMaterialize, "materialize_gpu", image, id, m_scheduler,
@@ -5220,8 +5220,8 @@ void TextureCache::RefreshImage(ImageId id) {
 	FrameBreakdown::Timer tex_timer(FrameBreakdown::g_tex.refresh_ns, FrameBreakdown::TexOn());
 	FrameBreakdown::TexAdd(FrameBreakdown::g_tex.refresh_calls);
 	auto& image = m_slot_images[id];
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheRefresh, nullptr,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheRefresh, nullptr,
 	    &image.info, 0, 0, 0, 0, m_scheduler);
 	if (image.depth_id &&
 	    (m_slot_images[image.depth_id].info.metadata.stencil_compressed ||
@@ -5795,7 +5795,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			    g62_draw_audit.lines < G62DrawpollAuditGate::kCap;
 			if (g62_draw_audit.Offer(found, census.n_id)) {
 				std::printf(
-				    "NHL27PANELTRACE: src=cache outfix327-drawpoll "
+				    "NHL27PANELTRACE: src=cache outfix328-drawpoll "
 				    "served=%llu requests=%llu found=%u found_via=%s "
 				    "addr=0x%llx image_id=%u:%u state=%u registered=%u "
 				    "want_id=%u:%u n_slots=%llu n_id=%llu n_addr=%llu "
@@ -5895,7 +5895,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 				if (*serve.lines < 16) {
 					++*serve.lines;
 					std::printf(
-					    "NHL27PANELTRACE: src=cache outfix327-drawpoll "
+					    "NHL27PANELTRACE: src=cache outfix328-drawpoll "
 					    "surface=%s served=%llu requests=%llu found=%u "
 					    "usable=%u addr=0x%llx image_id=%u:%u state=%u "
 					    "want_id=%u:%u\n",
@@ -5951,8 +5951,8 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 	}
 	if (desc.type == BindingType::Storage) {
 		image.MarkGpuModified();
-		Out327CacheCensus(
-		    Common::Experiments::kPanelOut327CacheStorage,
+		Out328CacheCensus(
+		    Common::Experiments::kPanelOut328CacheStorage,
 		    nullptr, &image.info, desc.view_info.base_level,
 		    desc.view_info.base_layer, 0, 0, m_scheduler);
 	}
@@ -6198,8 +6198,8 @@ void TextureCache::MarkGpuWritten(ImageId id) {
 	}
 	TrackImage(id);
 	CommitGpuWrite(image);
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheGpuMark, nullptr,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheGpuMark, nullptr,
 	    &image.info, 0, 0, 0, 0, m_scheduler);
 	if (image.info.HasStencil()) {
 		const auto stencil_id = AssociateStencil(id, image.info.stencil);
@@ -6295,8 +6295,8 @@ bool TextureCache::ClearImageFromBuffer(CommandBuffer& command, uint64_t address
 void TextureCache::ClearImage(CommandBuffer& command, ImageId id, vk::Format format,
                               const vk::ImageSubresourceRange& range, const vk::ClearValue& clear) {
 	auto& image = m_slot_images[id];
-	Out327CacheCensus(
-	    Common::Experiments::kPanelOut327CacheClear, nullptr,
+	Out328CacheCensus(
+	    Common::Experiments::kPanelOut328CacheClear, nullptr,
 	    &image.info, range.baseMipLevel, range.baseArrayLayer,
 	    (clear.color.float32[0] == 0.0f &&
 	     clear.color.float32[1] == 0.0f &&

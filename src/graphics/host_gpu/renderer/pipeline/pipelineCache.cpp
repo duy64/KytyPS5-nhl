@@ -2926,6 +2926,19 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 		EXIT("Pipeline: sample-rate shading is required but unsupported by the host\n");
 	}
 	static_params.alpha_to_coverage_enable = ps_active && ctx.GetShaderRegisters().AlphaToMask();
+	// #328 magenta bisect: distinct cache entry (sentinel ps id),
+	// blend off, all-channel mask; fragment module swapped in
+	// CreatePipelineInternal under the same flag.
+	const bool magenta_pipeline =
+	    Common::Experiments::MagentaPipelineActive();
+	if (magenta_pipeline) {
+		key.ps_shader_id = Common::Experiments::MagentaKeyPsId(ps_id);
+		Common::Experiments::MagentaForceBlendOff(
+		    static_params.blend_enable, static_params.color_mask,
+		    RENDER_COLOR_ATTACHMENTS_MAX);
+		static_params.sample_shading_enable    = false;
+		static_params.alpha_to_coverage_enable = false;
+	}
 	const bool rect_list = Prospero::IsRectList(command.GetUserConfig().GetPrimType());
 	static_params.cull_back  = !rect_list && mc.cull_back;
 	static_params.cull_front = !rect_list && mc.cull_front;
@@ -3018,7 +3031,11 @@ PipelineCache::Pipeline& PipelineCache::GetGraphicsPipeline(
 	EXIT_NOT_IMPLEMENTED(cached->pipeline == nullptr);
 	EXIT_NOT_IMPLEMENTED(cached->pipeline_layout == nullptr);
 
-	RecordGraphicsPipeline(key, vertex_info, ps_input_info);
+	if (!magenta_pipeline) {
+		// A sentinel-key entry must never enter the pipeline record:
+		// replay would recreate it as a real shader pipeline.
+		RecordGraphicsPipeline(key, vertex_info, ps_input_info);
+	}
 	auto [iter, inserted] = m_graphics_pipelines.emplace(std::move(key), std::move(cached));
 	EXIT_IF(!inserted);
 	CheckpointDriverCache();

@@ -1,4 +1,5 @@
 #include "common/assert.h"
+#include "common/experiments.h"
 #include "common/common.h"
 #include "common/emulatorConfig.h"
 #include "common/file.h"
@@ -367,6 +368,47 @@ static void ReportPipelineStats(GraphicContext& graphics, vk::Pipeline pipeline,
 	std::fflush(stdout);
 }
 
+
+// #328 magenta bisect fragment module: constant opaque magenta,
+// no inputs, no discard, writes location 0 only (selector refuses
+// MRT). SPIR-V generated from
+//   layout(location=0) out vec4 o; void main(){ o=vec4(1,0,1,1); }
+// with glslangValidator -V, spirv-val clean, embedded as words so
+// the probe needs no runtime shader compilation path. Descriptor
+// layout still comes from the original pixel program; this module
+// reads none of it, which Vulkan allows.
+static vk::ShaderModule MagentaFragmentModule(vk::Device device) {
+	static constexpr uint32_t kMagentaSpirv[] = {
+	    0x07230203, 0x00010000, 0x0008000b, 0x0000000d, 0x00000000, 0x00020011,
+	    0x00000001, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
+	    0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0006000f, 0x00000004,
+	    0x00000004, 0x6e69616d, 0x00000000, 0x00000009, 0x00030010, 0x00000004,
+	    0x00000007, 0x00030003, 0x00000002, 0x000001c2, 0x00040005, 0x00000004,
+	    0x6e69616d, 0x00000000, 0x00040005, 0x00000009, 0x6f635f6f, 0x00726f6c,
+	    0x00040047, 0x00000009, 0x0000001e, 0x00000000, 0x00020013, 0x00000002,
+	    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020,
+	    0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008,
+	    0x00000003, 0x00000007, 0x0004003b, 0x00000008, 0x00000009, 0x00000003,
+	    0x0004002b, 0x00000006, 0x0000000a, 0x3f800000, 0x0004002b, 0x00000006,
+	    0x0000000b, 0x00000000, 0x0007002c, 0x00000007, 0x0000000c, 0x0000000a,
+	    0x0000000b, 0x0000000a, 0x0000000a, 0x00050036, 0x00000002, 0x00000004,
+	    0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0003003e, 0x00000009,
+	    0x0000000c, 0x000100fd, 0x00010038,
+	};
+	static vk::Device       cached_device {};
+	static vk::ShaderModule cached_module {};
+	if (cached_module == vk::ShaderModule {} || cached_device != device) {
+		vk::ShaderModuleCreateInfo info {};
+		info.codeSize = sizeof(kMagentaSpirv);
+		info.pCode    = kMagentaSpirv;
+		const auto result =
+		    device.createShaderModule(&info, nullptr, &cached_module);
+		EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess);
+		cached_device = device;
+	}
+	return cached_module;
+}
+
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& pipeline,
                             const PipelineRenderingState&          rendering,
@@ -432,7 +474,10 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	}
 	if (ps_active) {
 		shader_stages[shader_stage_count++] = {.stage  = vk::ShaderStageFlagBits::eFragment,
-		                                       .module = pixel_program.module,
+		                                       .module =
+		                                           Common::Experiments::MagentaPipelineActive()
+		                                               ? MagentaFragmentModule(graphics.device)
+		                                               : pixel_program.module,
 		                                       .pName  = "main"};
 	}
 

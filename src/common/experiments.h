@@ -306,7 +306,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix329;
+// Board-composite g71/g62 registries (#311 outfix330;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +412,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix329):
+// Board-composite g62 draw-request witness (#312 outfix330):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -538,7 +538,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix329): boards 196
+// Force-magenta per-draw bisect (#329 outfix330): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -547,11 +547,13 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // render once and be reused), widens the RT selector to strip
 // shape, and censuses near misses so silence is informative.
 // Selector is env-keyed so variants need no rebuild:
-// KYTY_MAGENTA_MODE 0=off 1=base 2=depth/stencil/scissor-off,
+// KYTY_MAGENTA_MODE 0=off 1=base 2=depth/stencil/scissor-off
+// 3=cull-off 4=viewport-full (#330 arms),
 // KYTY_MAGENTA_PS hex, KYTY_MAGENTA_RT WxH|strip|any,
 // KYTY_MAGENTA_INDEX exact|>=N|any, KYTY_MAGENTA_ORDINAL all|N
 // (per flip), KYTY_MAGENTA_GATE 0=ungated (default) 1=episode
-// window, KYTY_MAGENTA_CENSUS 0=off 1=on (default). Code defaults
+// window, KYTY_MAGENTA_CENSUS 0=off 1=on (default),
+// KYTY_MAGENTA_WITNESS 0=off 1=on (default, #330). Code defaults
 // keep the #328 icon-strip selector (ps ed2e822d, exact 832x112,
 // index 6) except the gate; the arm sets its selector explicitly.
 // Magenta counts only as a logo-shaped patch inside the logo
@@ -568,6 +570,7 @@ struct MagentaConfig {
 	int64_t  ordinal     = -1; // -1 = every matching draw
 	uint32_t gate        = 0;  // 0=ungated 1=episode window
 	uint32_t census      = 1;
+	uint32_t witness     = 1;
 	bool     parse_error = false;
 };
 [[nodiscard]] inline bool MagentaParseU64(const char* s, uint64_t& out,
@@ -619,11 +622,12 @@ struct MagentaConfig {
                                                       const char* index_s,
                                                       const char* ordinal_s,
                                                       const char* gate_s,
-                                                      const char* census_s) noexcept {
+                                                      const char* census_s,
+                                                      const char* witness_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
-		if (!MagentaParseU64(mode_s, value, 10) || value > 2) {
+		if (!MagentaParseU64(mode_s, value, 10) || value > 4) {
 			cfg.parse_error = true;
 		} else {
 			cfg.mode = static_cast<uint32_t>(value);
@@ -708,9 +712,17 @@ struct MagentaConfig {
 			cfg.census = static_cast<uint32_t>(value);
 		}
 	}
+	if (witness_s != nullptr) {
+		if (!MagentaParseU64(witness_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.witness = static_cast<uint32_t>(value);
+		}
+	}
 	if (cfg.parse_error) {
-		cfg.mode   = 0;
-		cfg.census = 0;
+		cfg.mode    = 0;
+		cfg.census  = 0;
+		cfg.witness = 0;
 	}
 	return cfg;
 }
@@ -893,12 +905,15 @@ struct MagentaOrdinalTracker {
 // (Claude review 2026-12-24): a process-global flag could leak into
 // a concurrent draw thread's pipeline creation and paint an
 // unselected draw, or clear under this thread mid-call.
-inline thread_local bool g_magenta_pipeline = false;
-inline void MagentaSetPipeline(bool active) noexcept {
-	g_magenta_pipeline = active;
+inline thread_local uint32_t g_magenta_pipeline_mode = 0;
+inline void MagentaSetPipeline(uint32_t mode) noexcept {
+	g_magenta_pipeline_mode = mode;
 }
 [[nodiscard]] inline bool MagentaPipelineActive() noexcept {
-	return g_magenta_pipeline;
+	return g_magenta_pipeline_mode != 0;
+}
+[[nodiscard]] inline bool MagentaPipelineCullOff() noexcept {
+	return g_magenta_pipeline_mode == 3;
 }
 // Sentinel pipeline-key ps id: magenta pipelines never share a cache
 // entry with the real shader, in either direction.
@@ -914,7 +929,236 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix329):
+// Icon-quad witness (#330 outfix330): assuming #329r2 MODE=2 blank
+// (depth/stencil/scissor acquitted; fragment already acquitted by
+// r1), the icon quad fails pre-fragment or is overwritten or
+// lands outside the sampled region/address/layer. Pure state for
+// the draw/cache TU witness: every bound is a cap, not a rate.
+// State lines: first 32 icon/text draws + 16 per new episode,
+// session cap 96. Sequence lines (draws into a registered strip
+// address): cap 384. Composite lines (draws sampling a strip):
+// cap 96. Clear/upload lines: cap 64. Strip content hashes:
+// cap 64, >=500 ms apart (first per address exempt). Summary
+// <=1/60 s. read_fail counts every refused guest/host read; a
+// refused read is never an acquittal.
+struct MagentaWitnessState {
+	static constexpr uint32_t kStateCap     = 96;
+	static constexpr uint32_t kStateFirst   = 32;
+	static constexpr uint32_t kStatePerEp   = 16;
+	static constexpr uint32_t kSeqCap       = 384;
+	static constexpr uint32_t kCompositeCap = 96;
+	static constexpr uint32_t kClearCap     = 64;
+	static constexpr uint32_t kHashCap      = 64;
+	uint64_t icon_total      = 0;
+	uint64_t text_total      = 0;
+	uint64_t strip_total     = 0;
+	uint64_t composite_total = 0;
+	uint64_t clear_total     = 0;
+	uint64_t upload_total    = 0;
+	uint64_t hash_total      = 0;
+	uint64_t read_fail       = 0;
+	uint64_t suppressed      = 0;
+	uint64_t seq             = 0;
+	uint64_t last_icon_seq   = 0;
+	uint32_t state_logged    = 0;
+	uint32_t seq_logged      = 0;
+	uint32_t composite_logged = 0;
+	uint32_t clear_logged    = 0;
+	uint32_t hash_logged     = 0;
+	uint64_t state_episode   = 0;
+	uint32_t state_ep_logged = 0;
+	int64_t  last_summary_ms = -1;
+	int64_t  last_hash_ms    = -1000000;
+	// kind: 0=icon 1=text 2=strip-rt 3=composite. Returns the
+	// sequence number for this witness draw (all kinds share it,
+	// so icon->text->composite ordering is one timeline).
+	uint64_t NoteDraw(uint32_t kind) noexcept {
+		++seq;
+		if (kind == 0) {
+			++icon_total;
+			last_icon_seq = seq;
+		} else if (kind == 1) {
+			++text_total;
+		} else if (kind == 2) {
+			++strip_total;
+		} else {
+			++composite_total;
+		}
+		return seq;
+	}
+	[[nodiscard]] bool OfferState(uint64_t episode) noexcept {
+		if (episode != state_episode) {
+			state_episode   = episode;
+			state_ep_logged = 0;
+		}
+		const bool wanted =
+		    state_logged < kStateFirst ||
+		    (episode != 0 && state_ep_logged < kStatePerEp);
+		if (!wanted || state_logged >= kStateCap) {
+			++suppressed;
+			return false;
+		}
+		++state_logged;
+		++state_ep_logged;
+		return true;
+	}
+	[[nodiscard]] bool OfferSeq(uint32_t kind) noexcept {
+		if (kind == 3) {
+			if (composite_logged >= kCompositeCap) {
+				++suppressed;
+				return false;
+			}
+			++composite_logged;
+			return true;
+		}
+		if (seq_logged >= kSeqCap) {
+			++suppressed;
+			return false;
+		}
+		++seq_logged;
+		return true;
+	}
+	[[nodiscard]] bool OfferClear(bool upload) noexcept {
+		if (upload) {
+			++upload_total;
+		} else {
+			++clear_total;
+		}
+		if (clear_logged >= kClearCap) {
+			++suppressed;
+			return false;
+		}
+		++clear_logged;
+		return true;
+	}
+	[[nodiscard]] bool OfferHash(int64_t now_ms, bool first_for_addr) noexcept {
+		++hash_total;
+		if (hash_logged >= kHashCap ||
+		    (!first_for_addr && now_ms - last_hash_ms < 500)) {
+			++suppressed;
+			return false;
+		}
+		++hash_logged;
+		last_hash_ms = now_ms;
+		return true;
+	}
+	[[nodiscard]] bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			return false;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			return true;
+		}
+		return false;
+	}
+};
+// Registered strip guest addresses (icon/text RTs), shared draw TU
+// -> cache TU. Populated only when witness is on, so the cache
+// hooks are inert otherwise. Cap 8; overflow counted, never
+// evicting (a ninth strip address is itself a finding).
+inline std::atomic<uint64_t> g_magenta_strip_addrs[8] {};
+inline std::atomic<uint64_t> g_magenta_strip_overflow {0};
+// Returns 1 = newly registered, 0 = known, 2 = overflow.
+inline int MagentaRegisterStrip(uint64_t addr) noexcept {
+	if (addr == 0) {
+		return 2;
+	}
+	for (auto& slot: g_magenta_strip_addrs) {
+		const uint64_t cur = slot.load(std::memory_order_acquire);
+		if (cur == addr) {
+			return 0;
+		}
+		if (cur == 0) {
+			uint64_t expected = 0;
+			if (slot.compare_exchange_strong(expected, addr,
+			                                 std::memory_order_acq_rel)) {
+				return 1;
+			}
+			if (expected == addr) {
+				return 0;
+			}
+		}
+	}
+	g_magenta_strip_overflow.fetch_add(1, std::memory_order_relaxed);
+	return 2;
+}
+[[nodiscard]] inline bool MagentaStripKnown(uint64_t addr) noexcept {
+	if (addr == 0) {
+		return false;
+	}
+	for (auto& slot: g_magenta_strip_addrs) {
+		if (slot.load(std::memory_order_acquire) == addr) {
+			return true;
+		}
+	}
+	return false;
+}
+[[nodiscard]] inline uint32_t MagentaStripCount() noexcept {
+	uint32_t n = 0;
+	for (auto& slot: g_magenta_strip_addrs) {
+		n += slot.load(std::memory_order_acquire) != 0 ? 1u : 0u;
+	}
+	return n;
+}
+[[nodiscard]] inline uint64_t MagentaBytesHash(const uint8_t* data,
+                                               uint64_t size) noexcept {
+	uint64_t hash = 0xcbf29ce484222325ull;
+	for (uint64_t i = 0; i < size; i++) {
+		hash ^= data[i];
+		hash *= 0x100000001b3ull;
+	}
+	return hash;
+}
+// Magenta texel census over RGBA8 dwords (linear host copy).
+// Magenta (1,0,1,1) is 0xffff00ff in either R/B order, so the
+// exact count is channel-order proof; near = R,B>200, G<55,
+// A>200 (same both orders). Full scan, no sampling: a sampled
+// count's worst-case miss is the logo quad itself.
+inline void MagentaTexelCensus(const uint8_t* data, uint64_t size,
+                               uint64_t& exact, uint64_t& near,
+                               uint64_t& nonzero) noexcept {
+	exact = near = nonzero = 0;
+	if (data == nullptr) {
+		return;
+	}
+	for (uint64_t i = 0; i + 4 <= size; i += 4) {
+		uint32_t dword = 0;
+		for (uint32_t b = 0; b < 4; b++) {
+			dword |= static_cast<uint32_t>(data[i + b]) << (8u * b);
+		}
+		if (dword != 0) {
+			++nonzero;
+		}
+		if (dword == 0xffff00ffu) {
+			++exact;
+		}
+		const uint32_t c0 = dword & 0xffu;
+		const uint32_t c1 = (dword >> 8u) & 0xffu;
+		const uint32_t c2 = (dword >> 16u) & 0xffu;
+		const uint32_t c3 = (dword >> 24u) & 0xffu;
+		if (c0 > 200 && c1 < 55 && c2 > 200 && c3 > 200) {
+			++near;
+		}
+	}
+}
+// Distinct values among the first n index dwords (degenerate
+// index buffer = 1). n is tiny (icon index_count = 6).
+[[nodiscard]] inline uint32_t MagentaDistinctCount(const uint32_t* values,
+                                                   uint32_t n) noexcept {
+	uint32_t distinct = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		bool seen = false;
+		for (uint32_t j = 0; j < i; j++) {
+			seen = seen || values[j] == values[i];
+		}
+		distinct += seen ? 0u : 1u;
+	}
+	return distinct;
+}
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix330):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -984,7 +1228,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix329): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix330): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -1023,11 +1267,11 @@ struct PanelTraceG62EpisodeForceState {
                                                          int64_t  slot) noexcept {
 	return guest_fmt == 56u && width == 1024u && height == 512u && slot == 6;
 }
-[[nodiscard]] constexpr bool PanelTraceOutFix329RegisterWanted(
+[[nodiscard]] constexpr bool PanelTraceOutFix330RegisterWanted(
     bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
 	return board_tex && has_nonpanel_rt && ps_hash == kPanelG71G62BoardPshash;
 }
-inline constexpr uint64_t kPanelOutFix329DrawServeCap = 2048;
+inline constexpr uint64_t kPanelOutFix330DrawServeCap = 2048;
 inline std::atomic<uint64_t> g_panel_atlas_draw_requests {0};
 inline std::atomic<uint64_t> g_panel_atlas_draw_image_id {0};
 inline std::atomic<uint64_t> g_panel_boardtex_draw_requests {0};
@@ -1065,7 +1309,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix329; content witness core below the census):
+// outfix330; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -1094,27 +1338,27 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 // state, fixture-extractable verbatim; the draw TU owns
 // formatting and the mutex. Log-only; PanelTraceProbe
 // bit 61 gates it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelOutFix329FirstCap      = 64;
-inline constexpr uint64_t kPanelOutFix329PerEpisodeCap = 8;
-inline constexpr uint64_t kPanelOutFix329SessionCap    = 128;
-inline constexpr uint64_t kPanelOutFix329DistinctCap   = 512;
-inline constexpr uint64_t kPanelOutFix329CountersCap   = 8;
-inline constexpr uint64_t kPanelOutFix329WorstLines =
-    kPanelOutFix329SessionCap + 1 + kPanelOutFix329CountersCap;
-[[nodiscard]] constexpr bool PanelTraceOutFix329Wanted(
+inline constexpr uint64_t kPanelOutFix330FirstCap      = 64;
+inline constexpr uint64_t kPanelOutFix330PerEpisodeCap = 8;
+inline constexpr uint64_t kPanelOutFix330SessionCap    = 128;
+inline constexpr uint64_t kPanelOutFix330DistinctCap   = 512;
+inline constexpr uint64_t kPanelOutFix330CountersCap   = 8;
+inline constexpr uint64_t kPanelOutFix330WorstLines =
+    kPanelOutFix330SessionCap + 1 + kPanelOutFix330CountersCap;
+[[nodiscard]] constexpr bool PanelTraceOutFix330Wanted(
     bool board_tex, bool has_nonpanel_rt, uint64_t ps_hash) noexcept {
 	return board_tex && has_nonpanel_rt &&
 	       ps_hash == kPanelG71G62BoardPshash;
 }
 // Same FNV-style mix as the draw TU's PanelTraceHash, kept
 // pure here so the fixture tests the shipped signature hash.
-[[nodiscard]] constexpr uint64_t PanelTraceOutFix329Hash(
+[[nodiscard]] constexpr uint64_t PanelTraceOutFix330Hash(
     uint64_t seed, uint64_t value) noexcept {
 	uint64_t hash = seed ^ value;
 	hash *= 0x100000001b3ull;
 	return hash ^ (hash >> 29u);
 }
-struct PanelTraceOutFix329State {
+struct PanelTraceOutFix330State {
 	enum class Reason : int { Suppress = 0, First, Episode, FirstEpisode };
 	struct Decision {
 		bool   emit          = false;
@@ -1177,7 +1421,7 @@ struct PanelTraceOutFix329State {
 		uint64_t slot  = key & (kDistinctSlots - 1);
 		for (uint64_t probe = 0; probe < kDistinctSlots; probe++) {
 			if (!distinct_used[slot]) {
-				if (distinct_count >= kPanelOutFix329DistinctCap) {
+				if (distinct_count >= kPanelOutFix330DistinctCap) {
 					++distinct_overflow;
 					return;
 				}
@@ -1217,20 +1461,20 @@ struct PanelTraceOutFix329State {
 				ep_emitted      = 0;
 			}
 			if (episode != counters_episode &&
-			    counters_lines < kPanelOutFix329CountersCap) {
+			    counters_lines < kPanelOutFix330CountersCap) {
 				counters_episode       = episode;
 				++counters_lines;
 				decision.counters_line = true;
 			}
 		}
-		const bool first_lane = first_emitted < kPanelOutFix329FirstCap;
+		const bool first_lane = first_emitted < kPanelOutFix330FirstCap;
 		const bool ep_lane    = in_window && episode != 0 &&
-		                     ep_emitted < kPanelOutFix329PerEpisodeCap;
+		                     ep_emitted < kPanelOutFix330PerEpisodeCap;
 		if (!first_lane && !ep_lane) {
 			++suppressed;
 			return decision;
 		}
-		if (emitted >= kPanelOutFix329SessionCap) {
+		if (emitted >= kPanelOutFix330SessionCap) {
 			++suppressed;
 			if (!cap_logged) {
 				cap_logged        = true;
@@ -1252,20 +1496,20 @@ struct PanelTraceOutFix329State {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceOutFix329ReasonName(
-    PanelTraceOutFix329State::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceOutFix330ReasonName(
+    PanelTraceOutFix330State::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceOutFix329State::Reason::First: return "first";
-		case PanelTraceOutFix329State::Reason::Episode: return "episode";
-		case PanelTraceOutFix329State::Reason::FirstEpisode:
+		case PanelTraceOutFix330State::Reason::First: return "first";
+		case PanelTraceOutFix330State::Reason::Episode: return "episode";
+		case PanelTraceOutFix330State::Reason::FirstEpisode:
 			return "first_episode";
-		case PanelTraceOutFix329State::Reason::Suppress: break;
+		case PanelTraceOutFix330State::Reason::Suppress: break;
 	}
 	return "suppress";
 }
 
 
-// Descriptor-buffer content witness (#317 outfix329):
+// Descriptor-buffer content witness (#317 outfix330):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -1293,19 +1537,19 @@ struct PanelTraceOutFix329State {
 // (hex payload at most 2172 B each) on top of the census
 // lane's 137 cap. Log-only; PanelTraceProbe bit 61 gates
 // it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelOutFix329RangeCount           = 3;
-inline constexpr uint64_t kPanelOutFix329DumpCapPerEpisode    = 3;
-inline constexpr uint64_t kPanelOutFix329HashCapPerEpisode    = 512;
-inline constexpr uint64_t kPanelOutFix329EpisodeCap           = 8;
-inline constexpr uint64_t kPanelOutFix329SessionDumpCap =
-    kPanelOutFix329RangeCount * kPanelOutFix329DumpCapPerEpisode *
-    kPanelOutFix329EpisodeCap;
-inline constexpr uint64_t kPanelOutFix329MaxRangeSize         = 4096;
-inline constexpr uint64_t kPanelOutFix329CensusedMaxRangeSize = 2172;
-inline constexpr int64_t  kPanelOutFix329WindowMs             = 10000;
+inline constexpr uint64_t kPanelOutFix330RangeCount           = 3;
+inline constexpr uint64_t kPanelOutFix330DumpCapPerEpisode    = 3;
+inline constexpr uint64_t kPanelOutFix330HashCapPerEpisode    = 512;
+inline constexpr uint64_t kPanelOutFix330EpisodeCap           = 8;
+inline constexpr uint64_t kPanelOutFix330SessionDumpCap =
+    kPanelOutFix330RangeCount * kPanelOutFix330DumpCapPerEpisode *
+    kPanelOutFix330EpisodeCap;
+inline constexpr uint64_t kPanelOutFix330MaxRangeSize         = 4096;
+inline constexpr uint64_t kPanelOutFix330CensusedMaxRangeSize = 2172;
+inline constexpr int64_t  kPanelOutFix330WindowMs             = 10000;
 // FNV-1a 64 over the range bytes; pure so the fixture tests
 // the shipped content hash (empty input = offset basis).
-[[nodiscard]] constexpr uint64_t PanelTraceOutFix329ContentHash(
+[[nodiscard]] constexpr uint64_t PanelTraceOutFix330ContentHash(
     const uint8_t* bytes, uint64_t size) noexcept {
 	uint64_t hash = 0xcbf29ce484222325ull;
 	for (uint64_t i = 0; i < size; i++) {
@@ -1314,13 +1558,13 @@ inline constexpr int64_t  kPanelOutFix329WindowMs             = 10000;
 	}
 	return hash;
 }
-struct PanelTraceOutFix329WitnessState {
+struct PanelTraceOutFix330WitnessState {
 	enum class Reason : int { None = 0, VariantBurst, HashChange };
 	struct Decision {
 		bool   dump   = false;
 		Reason reason = Reason::None;
 	};
-	static constexpr uint64_t kRanges = kPanelOutFix329RangeCount;
+	static constexpr uint64_t kRanges = kPanelOutFix330RangeCount;
 	static constexpr uint64_t kSizes  = 3; // censused variants per range
 
 	uint64_t episode         = 0;
@@ -1356,12 +1600,12 @@ struct PanelTraceOutFix329WitnessState {
 	// only when a hash eval was granted.
 	[[nodiscard]] bool WantHash(uint64_t ep, int64_t ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    ms_since_accept > kPanelOutFix329WindowMs ||
-		    total_dumps >= kPanelOutFix329SessionDumpCap) {
+		    ms_since_accept > kPanelOutFix330WindowMs ||
+		    total_dumps >= kPanelOutFix330SessionDumpCap) {
 			return false;
 		}
 		NoteEpisode(ep);
-		if (hash_evals_ep >= kPanelOutFix329HashCapPerEpisode) {
+		if (hash_evals_ep >= kPanelOutFix330HashCapPerEpisode) {
 			return false;
 		}
 		++hash_evals_ep;
@@ -1385,7 +1629,7 @@ struct PanelTraceOutFix329WitnessState {
 			++read_fail;
 			return decision;
 		}
-		if (size == 0 || size > kPanelOutFix329MaxRangeSize) {
+		if (size == 0 || size > kPanelOutFix330MaxRangeSize) {
 			++oversize;
 			return decision;
 		}
@@ -1417,8 +1661,8 @@ struct PanelTraceOutFix329WitnessState {
 		if (changed) {
 			++hash_changes;
 		}
-		if (dumps_ep[range] >= kPanelOutFix329DumpCapPerEpisode ||
-		    total_dumps >= kPanelOutFix329SessionDumpCap) {
+		if (dumps_ep[range] >= kPanelOutFix330DumpCapPerEpisode ||
+		    total_dumps >= kPanelOutFix330SessionDumpCap) {
 			return decision;
 		}
 		bool variant = true;
@@ -1445,20 +1689,20 @@ struct PanelTraceOutFix329WitnessState {
 		return decision;
 	}
 };
-[[nodiscard]] constexpr const char* PanelTraceOutFix329WitnessReasonName(
-    PanelTraceOutFix329WitnessState::Reason reason) noexcept {
+[[nodiscard]] constexpr const char* PanelTraceOutFix330WitnessReasonName(
+    PanelTraceOutFix330WitnessState::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceOutFix329WitnessState::Reason::VariantBurst:
+		case PanelTraceOutFix330WitnessState::Reason::VariantBurst:
 			return "variant_burst";
-		case PanelTraceOutFix329WitnessState::Reason::HashChange:
+		case PanelTraceOutFix330WitnessState::Reason::HashChange:
 			return "hash_change";
-		case PanelTraceOutFix329WitnessState::Reason::None: break;
+		case PanelTraceOutFix330WitnessState::Reason::None: break;
 	}
 	return "none";
 }
 
 
-// PS/sampler/RT state witness (#318 outfix329):
+// PS/sampler/RT state witness (#318 outfix330):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -1493,14 +1737,14 @@ struct PanelTraceOutFix329WitnessState {
 // 4 episodes), 72/session hard cap. Log-only;
 // PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
 // kills it.
-inline constexpr uint64_t kPanelOutFix329PsDumpCapPerEpisode = 3;
-inline constexpr uint64_t kPanelOutFix329PsHashCapPerEpisode = 512;
-inline constexpr uint64_t kPanelOutFix329PsSessionDumpCap    = 72;
-inline constexpr uint64_t kPanelOutFix329PsVariantCount      = 5;
-inline constexpr int64_t  kPanelOutFix329PsWindowMs          = 10000;
+inline constexpr uint64_t kPanelOutFix330PsDumpCapPerEpisode = 3;
+inline constexpr uint64_t kPanelOutFix330PsHashCapPerEpisode = 512;
+inline constexpr uint64_t kPanelOutFix330PsSessionDumpCap    = 72;
+inline constexpr uint64_t kPanelOutFix330PsVariantCount      = 5;
+inline constexpr int64_t  kPanelOutFix330PsWindowMs          = 10000;
 // Index-count variant class: censused 12/120/192 plus
 // the ep4 idx24 specimen; anything else is class 4.
-[[nodiscard]] constexpr uint64_t PanelTraceOutFix329Variant(
+[[nodiscard]] constexpr uint64_t PanelTraceOutFix330Variant(
     uint32_t index_count) noexcept {
 	if (index_count <= 12) {
 		return 0;
@@ -1516,14 +1760,14 @@ inline constexpr int64_t  kPanelOutFix329PsWindowMs          = 10000;
 	}
 	return 4;
 }
-struct PanelTraceOutFix329PsState {
+struct PanelTraceOutFix330PsState {
 	enum class Reason : int { None = 0, StateBurst, StateChange };
 	struct Decision {
 		bool   dump   = false;
 		Reason reason = Reason::None;
 	};
 	static constexpr uint64_t kVariants =
-	    kPanelOutFix329PsVariantCount;
+	    kPanelOutFix330PsVariantCount;
 
 	uint64_t episode       = 0;
 	uint64_t hash_evals_ep = 0;
@@ -1553,13 +1797,13 @@ struct PanelTraceOutFix329PsState {
 	[[nodiscard]] bool WantHash(uint64_t ep,
 	                            int64_t  ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    ms_since_accept > kPanelOutFix329PsWindowMs ||
-		    total_dumps >= kPanelOutFix329PsSessionDumpCap) {
+		    ms_since_accept > kPanelOutFix330PsWindowMs ||
+		    total_dumps >= kPanelOutFix330PsSessionDumpCap) {
 			return false;
 		}
 		NoteEpisode(ep);
 		if (hash_evals_ep >=
-		    kPanelOutFix329PsHashCapPerEpisode) {
+		    kPanelOutFix330PsHashCapPerEpisode) {
 			return false;
 		}
 		++hash_evals_ep;
@@ -1578,7 +1822,7 @@ struct PanelTraceOutFix329PsState {
 		Decision decision;
 		NoteEpisode(ep);
 		const uint64_t variant =
-		    PanelTraceOutFix329Variant(index_count);
+		    PanelTraceOutFix330Variant(index_count);
 		const bool changed = tuple_seen[variant] &&
 		                     tuple_hash != last_tuple[variant];
 		tuple_seen[variant] = true;
@@ -1586,8 +1830,8 @@ struct PanelTraceOutFix329PsState {
 		if (changed) {
 			++hash_changes;
 		}
-		if (dumps_ep >= kPanelOutFix329PsDumpCapPerEpisode ||
-		    total_dumps >= kPanelOutFix329PsSessionDumpCap) {
+		if (dumps_ep >= kPanelOutFix330PsDumpCapPerEpisode ||
+		    total_dumps >= kPanelOutFix330PsSessionDumpCap) {
 			return decision;
 		}
 		const uint64_t burst_index =
@@ -1601,7 +1845,7 @@ struct PanelTraceOutFix329PsState {
 			++burst_dumps;
 		} else if (changed &&
 		           (dumps_ep + 1 <
-		                kPanelOutFix329PsDumpCapPerEpisode ||
+		                kPanelOutFix330PsDumpCapPerEpisode ||
 		            ms_since_accept >=
 		                kPanelG62EpisodeForceOffsetMs[2])) {
 			decision.dump   = true;
@@ -1616,19 +1860,19 @@ struct PanelTraceOutFix329PsState {
 	}
 };
 [[nodiscard]] constexpr const char*
-PanelTraceOutFix329PsReasonName(
-    PanelTraceOutFix329PsState::Reason reason) noexcept {
+PanelTraceOutFix330PsReasonName(
+    PanelTraceOutFix330PsState::Reason reason) noexcept {
 	switch (reason) {
-		case PanelTraceOutFix329PsState::Reason::StateBurst:
+		case PanelTraceOutFix330PsState::Reason::StateBurst:
 			return "state_burst";
-		case PanelTraceOutFix329PsState::Reason::StateChange:
+		case PanelTraceOutFix330PsState::Reason::StateChange:
 			return "state_change";
-		case PanelTraceOutFix329PsState::Reason::None: break;
+		case PanelTraceOutFix330PsState::Reason::None: break;
 	}
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix329):
+// Big descriptor-buffer content witness (#320 outfix330):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -1666,21 +1910,21 @@ PanelTraceOutFix329PsReasonName(
 // fixture-extractable verbatim. Log-only;
 // PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
 // kills it.
-inline constexpr uint64_t kPanelOutFix329BigRangeCount        = 3;
-inline constexpr uint64_t kPanelOutFix329BigChunkSize         = 4096;
-inline constexpr uint64_t kPanelOutFix329BigBlockSize         = 65536;
-inline constexpr uint64_t kPanelOutFix329BigMaxChunks         = 6250;
-inline constexpr uint64_t kPanelOutFix329BigEvalCapPerEpisode = 3;
-inline constexpr uint64_t kPanelOutFix329BigEpisodeCap        = 8;
-inline constexpr uint64_t kPanelOutFix329BigSessionEvalCap =
-    kPanelOutFix329BigEvalCapPerEpisode *
-    kPanelOutFix329BigEpisodeCap;
-inline constexpr uint64_t kPanelOutFix329BigSpecimenCapFirst  = 16;
-inline constexpr uint64_t kPanelOutFix329BigSpecimenCapLater  = 4;
-inline constexpr int64_t  kPanelOutFix329BigWindowMs          = 10000;
+inline constexpr uint64_t kPanelOutFix330BigRangeCount        = 3;
+inline constexpr uint64_t kPanelOutFix330BigChunkSize         = 4096;
+inline constexpr uint64_t kPanelOutFix330BigBlockSize         = 65536;
+inline constexpr uint64_t kPanelOutFix330BigMaxChunks         = 6250;
+inline constexpr uint64_t kPanelOutFix330BigEvalCapPerEpisode = 3;
+inline constexpr uint64_t kPanelOutFix330BigEpisodeCap        = 8;
+inline constexpr uint64_t kPanelOutFix330BigSessionEvalCap =
+    kPanelOutFix330BigEvalCapPerEpisode *
+    kPanelOutFix330BigEpisodeCap;
+inline constexpr uint64_t kPanelOutFix330BigSpecimenCapFirst  = 16;
+inline constexpr uint64_t kPanelOutFix330BigSpecimenCapLater  = 4;
+inline constexpr int64_t  kPanelOutFix330BigWindowMs          = 10000;
 // Range identity is stage+slot on the census triple,
 // never address or size alone: 0=v0.3, 1=v0.4, 2=p0.0.
-[[nodiscard]] constexpr int64_t PanelTraceOutFix329BigRangeId(
+[[nodiscard]] constexpr int64_t PanelTraceOutFix330BigRangeId(
     char stage_kind, uint32_t stage, uint32_t slot) noexcept {
 	if (stage == 0 && stage_kind == 'v' && slot == 3) {
 		return 0;
@@ -1693,7 +1937,7 @@ inline constexpr int64_t  kPanelOutFix329BigWindowMs          = 10000;
 	}
 	return -1;
 }
-[[nodiscard]] constexpr const char* PanelTraceOutFix329BigRangeName(
+[[nodiscard]] constexpr const char* PanelTraceOutFix330BigRangeName(
     uint64_t range) noexcept {
 	switch (range) {
 		case 0: return "v0.3";
@@ -1705,7 +1949,7 @@ inline constexpr int64_t  kPanelOutFix329BigWindowMs          = 10000;
 }
 // Hard read bound per range; anything above is refused
 // unread (oversize), never partially trusted.
-[[nodiscard]] constexpr uint64_t PanelTraceOutFix329BigMaxSize(
+[[nodiscard]] constexpr uint64_t PanelTraceOutFix330BigMaxSize(
     uint64_t range) noexcept {
 	switch (range) {
 		case 0: return 262144;
@@ -1718,7 +1962,7 @@ inline constexpr int64_t  kPanelOutFix329BigWindowMs          = 10000;
 // Censused sizes (#316/#318): v0.3/v0.4 fixed, p0.0 three
 // variants. An unexpected size inside the bound is
 // counted and still witnessed.
-[[nodiscard]] constexpr bool PanelTraceOutFix329BigSizeExpected(
+[[nodiscard]] constexpr bool PanelTraceOutFix330BigSizeExpected(
     uint64_t range, uint64_t size) noexcept {
 	switch (range) {
 		case 0: return size == 262144;
@@ -1730,22 +1974,22 @@ inline constexpr int64_t  kPanelOutFix329BigWindowMs          = 10000;
 	}
 	return false;
 }
-[[nodiscard]] constexpr uint64_t PanelTraceOutFix329BigChunkCount(
+[[nodiscard]] constexpr uint64_t PanelTraceOutFix330BigChunkCount(
     uint64_t size) noexcept {
-	return (size + kPanelOutFix329BigChunkSize - 1) /
-	       kPanelOutFix329BigChunkSize;
+	return (size + kPanelOutFix330BigChunkSize - 1) /
+	       kPanelOutFix330BigChunkSize;
 }
 // Word-wise FNV-1a over one chunk (u64 words assembled
 // little-endian, tail bytes folded in); pure so the
 // fixture tests the shipped hash. Empty input = basis.
-struct PanelTraceOutFix329ChunkStats {
+struct PanelTraceOutFix330ChunkStats {
 	uint64_t hash          = 0xcbf29ce484222325ull;
 	uint64_t nonzero_words = 0;
 };
-[[nodiscard]] constexpr PanelTraceOutFix329ChunkStats
-PanelTraceOutFix329ChunkHash(const uint8_t* bytes,
+[[nodiscard]] constexpr PanelTraceOutFix330ChunkStats
+PanelTraceOutFix330ChunkHash(const uint8_t* bytes,
                              uint64_t       size) noexcept {
-	PanelTraceOutFix329ChunkStats stats;
+	PanelTraceOutFix330ChunkStats stats;
 	uint64_t                      i = 0;
 	for (; i + 8 <= size; i += 8) {
 		uint64_t word = 0;
@@ -1776,7 +2020,7 @@ PanelTraceOutFix329ChunkHash(const uint8_t* bytes,
 // across the flagged set including first and last, so a
 // specimen set covers the whole range instead of only
 // its head. Returns the selected count (<= cap).
-[[nodiscard]] constexpr uint64_t PanelTraceOutFix329SelectSpecimens(
+[[nodiscard]] constexpr uint64_t PanelTraceOutFix330SelectSpecimens(
     const bool* flagged, uint64_t count, uint64_t cap,
     uint64_t* out, uint64_t out_cap) noexcept {
 	if (cap > out_cap) {
@@ -1818,7 +2062,7 @@ PanelTraceOutFix329ChunkHash(const uint8_t* bytes,
 	}
 	return n;
 }
-struct PanelTraceOutFix329BigState {
+struct PanelTraceOutFix330BigState {
 	uint64_t episode            = 0;
 	uint64_t evals_ep           = 0;
 	uint64_t total_evals        = 0;
@@ -1830,15 +2074,15 @@ struct PanelTraceOutFix329BigState {
 	uint64_t oversize           = 0;
 	uint64_t unexpected_size    = 0;
 	uint64_t missing            = 0;
-	bool     baseline_valid[kPanelOutFix329BigRangeCount] {};
-	uint64_t baseline_episode[kPanelOutFix329BigRangeCount] {};
-	uint64_t baseline_addr[kPanelOutFix329BigRangeCount] {};
-	uint64_t baseline_size[kPanelOutFix329BigRangeCount] {};
-	uint64_t baseline_chunks[kPanelOutFix329BigRangeCount] {};
-	uint64_t baseline_hash[kPanelOutFix329BigRangeCount]
-	                      [kPanelOutFix329BigMaxChunks] {};
-	bool     baseline_readok[kPanelOutFix329BigRangeCount]
-	                        [kPanelOutFix329BigMaxChunks] {};
+	bool     baseline_valid[kPanelOutFix330BigRangeCount] {};
+	uint64_t baseline_episode[kPanelOutFix330BigRangeCount] {};
+	uint64_t baseline_addr[kPanelOutFix330BigRangeCount] {};
+	uint64_t baseline_size[kPanelOutFix330BigRangeCount] {};
+	uint64_t baseline_chunks[kPanelOutFix330BigRangeCount] {};
+	uint64_t baseline_hash[kPanelOutFix330BigRangeCount]
+	                      [kPanelOutFix330BigMaxChunks] {};
+	bool     baseline_readok[kPanelOutFix330BigRangeCount]
+	                        [kPanelOutFix330BigMaxChunks] {};
 
 	// One matching draw inside the episode window: eval
 	// index 0/1/2 when a burst offset is due, else -1.
@@ -1847,18 +2091,18 @@ struct PanelTraceOutFix329BigState {
 	[[nodiscard]] int64_t WantEval(uint64_t ep,
 	                               int64_t  ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    total_evals >= kPanelOutFix329BigSessionEvalCap) {
+		    total_evals >= kPanelOutFix330BigSessionEvalCap) {
 			return -1;
 		}
 		if (ep != episode) {
 			episode  = ep;
 			evals_ep = 0;
 		}
-		if (ms_since_accept > kPanelOutFix329BigWindowMs) {
-			evals_ep = kPanelOutFix329BigEvalCapPerEpisode;
+		if (ms_since_accept > kPanelOutFix330BigWindowMs) {
+			evals_ep = kPanelOutFix330BigEvalCapPerEpisode;
 			return -1;
 		}
-		if (evals_ep >= kPanelOutFix329BigEvalCapPerEpisode ||
+		if (evals_ep >= kPanelOutFix330BigEvalCapPerEpisode ||
 		    ms_since_accept <
 		        kPanelG62EpisodeForceOffsetMs[evals_ep]) {
 			return -1;
@@ -1870,7 +2114,7 @@ struct PanelTraceOutFix329BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix329): #320 verdict
+// GPU-side v0.4 witness (#321 outfix330): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -1908,50 +2152,50 @@ struct PanelTraceOutFix329BigState {
 // fixture-extractable verbatim. Log-only;
 // PanelTraceProbe bit 61 gates it, KYTY_PANELTRACE=0
 // kills it.
-inline constexpr uint64_t kPanelOutFix329Size            = 25600000;
-inline constexpr uint64_t kPanelOutFix329Chunks          = 6250;
-inline constexpr uint64_t kPanelOutFix329EvalCapPerEpisode = 3;
-inline constexpr uint64_t kPanelOutFix329GpuEpisodeCap      = 8;
-inline constexpr uint64_t kPanelOutFix329SessionEvalCap  =
-    kPanelOutFix329EvalCapPerEpisode *
-    kPanelOutFix329GpuEpisodeCap;
-inline constexpr uint64_t kPanelOutFix329SpecimenCapFirst = 16;
-inline constexpr uint64_t kPanelOutFix329SpecimenCapLater = 4;
-inline constexpr int64_t  kPanelOutFix329GpuWindowMs        = 10000;
+inline constexpr uint64_t kPanelOutFix330Size            = 25600000;
+inline constexpr uint64_t kPanelOutFix330Chunks          = 6250;
+inline constexpr uint64_t kPanelOutFix330EvalCapPerEpisode = 3;
+inline constexpr uint64_t kPanelOutFix330GpuEpisodeCap      = 8;
+inline constexpr uint64_t kPanelOutFix330SessionEvalCap  =
+    kPanelOutFix330EvalCapPerEpisode *
+    kPanelOutFix330GpuEpisodeCap;
+inline constexpr uint64_t kPanelOutFix330SpecimenCapFirst = 16;
+inline constexpr uint64_t kPanelOutFix330SpecimenCapLater = 4;
+inline constexpr int64_t  kPanelOutFix330GpuWindowMs        = 10000;
 // Target identity is stage+slot+size on the census triple,
 // never address alone: vertex stage 0 slot 4 at the
 // censused size, host buffer present, host range covering
 // the whole guest range (VK_WHOLE_SIZE passes >=).
-[[nodiscard]] constexpr bool PanelTraceOutFix329Wanted(
+[[nodiscard]] constexpr bool PanelTraceOutFix330Wanted(
     char stage_kind, uint32_t stage, uint32_t slot,
     uint64_t guest_size, bool host_present,
     uint64_t host_range) noexcept {
 	return stage == 0 && stage_kind == 'v' && slot == 4 &&
-	       guest_size == kPanelOutFix329Size && host_present &&
-	       host_range >= kPanelOutFix329Size;
+	       guest_size == kPanelOutFix330Size && host_present &&
+	       host_range >= kPanelOutFix330Size;
 }
-enum PanelTraceOutFix329PlanReason : uint64_t {
-	kPanelOutFix329PlanOk       = 0,
-	kPanelOutFix329PlanMissing  = 1,
-	kPanelOutFix329PlanDrift    = 2,
-	kPanelOutFix329PlanBusy     = 3,
-	kPanelOutFix329PlanDstSmall = 4,
+enum PanelTraceOutFix330PlanReason : uint64_t {
+	kPanelOutFix330PlanOk       = 0,
+	kPanelOutFix330PlanMissing  = 1,
+	kPanelOutFix330PlanDrift    = 2,
+	kPanelOutFix330PlanBusy     = 3,
+	kPanelOutFix330PlanDstSmall = 4,
 };
-[[nodiscard]] constexpr const char* PanelTraceOutFix329PlanName(
+[[nodiscard]] constexpr const char* PanelTraceOutFix330PlanName(
     uint64_t reason) noexcept {
 	switch (reason) {
-		case kPanelOutFix329PlanOk: return "ok";
-		case kPanelOutFix329PlanMissing: return "missing";
-		case kPanelOutFix329PlanDrift: return "drift";
-		case kPanelOutFix329PlanBusy: return "busy";
-		case kPanelOutFix329PlanDstSmall: return "dst_small";
+		case kPanelOutFix330PlanOk: return "ok";
+		case kPanelOutFix330PlanMissing: return "missing";
+		case kPanelOutFix330PlanDrift: return "drift";
+		case kPanelOutFix330PlanBusy: return "busy";
+		case kPanelOutFix330PlanDstSmall: return "dst_small";
 		default: break;
 	}
 	return "unknown";
 }
-struct PanelTraceOutFix329CopyPlan {
+struct PanelTraceOutFix330CopyPlan {
 	bool     ok         = false;
-	uint64_t reason     = kPanelOutFix329PlanMissing;
+	uint64_t reason     = kPanelOutFix330PlanMissing;
 	uint64_t src_offset = 0;
 	uint64_t dst_offset = 0;
 	uint64_t bytes      = 0;
@@ -1960,42 +2204,42 @@ struct PanelTraceOutFix329CopyPlan {
 // more (host_range may exceed the guest size; the shader
 // descriptor range is the bound, the guest size is what
 // #320 witnessed -- copy the guest size from host_offset).
-[[nodiscard]] constexpr PanelTraceOutFix329CopyPlan
-PanelTraceOutFix329Plan(bool found, char stage_kind,
+[[nodiscard]] constexpr PanelTraceOutFix330CopyPlan
+PanelTraceOutFix330Plan(bool found, char stage_kind,
                         uint32_t stage, uint32_t slot,
                         uint64_t guest_size, bool host_present,
                         uint64_t host_offset, uint64_t host_range,
                         uint64_t dst_size, bool busy) noexcept {
-	PanelTraceOutFix329CopyPlan plan;
+	PanelTraceOutFix330CopyPlan plan;
 	if (!found) {
-		plan.reason = kPanelOutFix329PlanMissing;
+		plan.reason = kPanelOutFix330PlanMissing;
 		return plan;
 	}
-	if (!PanelTraceOutFix329Wanted(stage_kind, stage, slot,
+	if (!PanelTraceOutFix330Wanted(stage_kind, stage, slot,
 	                               guest_size, host_present,
 	                               host_range)) {
-		plan.reason = kPanelOutFix329PlanDrift;
+		plan.reason = kPanelOutFix330PlanDrift;
 		return plan;
 	}
 	if (busy) {
-		plan.reason = kPanelOutFix329PlanBusy;
+		plan.reason = kPanelOutFix330PlanBusy;
 		return plan;
 	}
-	if (dst_size < kPanelOutFix329Size) {
-		plan.reason = kPanelOutFix329PlanDstSmall;
+	if (dst_size < kPanelOutFix330Size) {
+		plan.reason = kPanelOutFix330PlanDstSmall;
 		return plan;
 	}
 	plan.ok         = true;
-	plan.reason     = kPanelOutFix329PlanOk;
+	plan.reason     = kPanelOutFix330PlanOk;
 	plan.src_offset = host_offset;
 	plan.dst_offset = 0;
-	plan.bytes      = kPanelOutFix329Size;
+	plan.bytes      = kPanelOutFix330Size;
 	return plan;
 }
 // Chunk-by-chunk GPU vs CPU comparison (deferred op).
 // cpu_readok false chunks are excluded from diff counts
 // and counted separately -- never silently equal.
-struct PanelTraceOutFix329Compare {
+struct PanelTraceOutFix330Compare {
 	uint64_t gpu_nonzero_chunks = 0;
 	uint64_t gpu_nonzero_words  = 0;
 	int64_t  gpu_first_nonzero  = -1;
@@ -2009,20 +2253,20 @@ struct PanelTraceOutFix329Compare {
 	uint64_t cpu_read_fail      = 0;
 	uint64_t gpu_total_hash     = 0xcbf29ce484222325ull;
 };
-[[nodiscard]] constexpr PanelTraceOutFix329Compare
-PanelTraceOutFix329CompareChunks(const uint64_t* gpu_hash,
+[[nodiscard]] constexpr PanelTraceOutFix330Compare
+PanelTraceOutFix330CompareChunks(const uint64_t* gpu_hash,
                                  const uint64_t* gpu_nonzero,
                                  const uint64_t* cpu_hash,
                                  const uint64_t* cpu_nonzero,
                                  const bool*     cpu_readok,
                                  uint64_t        count) noexcept {
-	PanelTraceOutFix329Compare out;
+	PanelTraceOutFix330Compare out;
 	out.gpu_total_hash =
-	    PanelTraceOutFix329Hash(out.gpu_total_hash,
-	                            kPanelOutFix329Size);
+	    PanelTraceOutFix330Hash(out.gpu_total_hash,
+	                            kPanelOutFix330Size);
 	for (uint64_t c = 0; c < count; c++) {
 		out.gpu_total_hash =
-		    PanelTraceOutFix329Hash(out.gpu_total_hash,
+		    PanelTraceOutFix330Hash(out.gpu_total_hash,
 		                            gpu_hash[c]);
 		const bool gpu_nz = gpu_nonzero[c] > 0;
 		if (gpu_nz) {
@@ -2059,14 +2303,14 @@ PanelTraceOutFix329CompareChunks(const uint64_t* gpu_hash,
 	return out;
 }
 // Coverage gate: complete episodes = 3 summaries each.
-[[nodiscard]] constexpr bool PanelTraceOutFix329CoverageGate(
+[[nodiscard]] constexpr bool PanelTraceOutFix330CoverageGate(
     uint64_t complete_episodes, uint64_t read_fail_chunks,
     uint64_t summaries) noexcept {
 	return complete_episodes >= 2 && read_fail_chunks == 0 &&
 	       summaries >= complete_episodes *
-	                        kPanelOutFix329EvalCapPerEpisode;
+	                        kPanelOutFix330EvalCapPerEpisode;
 }
-struct PanelTraceOutFix329GpuState {
+struct PanelTraceOutFix330GpuState {
 	// Record side (census mutex): eval cadence.
 	uint64_t episode     = 0;
 	uint64_t evals_ep    = 0;
@@ -2084,25 +2328,25 @@ struct PanelTraceOutFix329GpuState {
 	// complete-episode tracking.
 	bool     baseline_valid   = false;
 	uint64_t baseline_episode = 0;
-	uint64_t baseline_hash[kPanelOutFix329Chunks] {};
+	uint64_t baseline_hash[kPanelOutFix330Chunks] {};
 	uint64_t summaries_episode = 0;
 	uint64_t summaries_in_ep   = 0;
 
 	[[nodiscard]] int64_t WantEval(uint64_t ep,
 	                               int64_t  ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    total_evals >= kPanelOutFix329SessionEvalCap) {
+		    total_evals >= kPanelOutFix330SessionEvalCap) {
 			return -1;
 		}
 		if (ep != episode) {
 			episode  = ep;
 			evals_ep = 0;
 		}
-		if (ms_since_accept > kPanelOutFix329GpuWindowMs) {
-			evals_ep = kPanelOutFix329EvalCapPerEpisode;
+		if (ms_since_accept > kPanelOutFix330GpuWindowMs) {
+			evals_ep = kPanelOutFix330EvalCapPerEpisode;
 			return -1;
 		}
-		if (evals_ep >= kPanelOutFix329EvalCapPerEpisode ||
+		if (evals_ep >= kPanelOutFix330EvalCapPerEpisode ||
 		    ms_since_accept <
 		        kPanelG62EpisodeForceOffsetMs[evals_ep]) {
 			return -1;
@@ -2121,7 +2365,7 @@ struct PanelTraceOutFix329GpuState {
 		}
 		++summaries_in_ep;
 		if (summaries_in_ep ==
-		    kPanelOutFix329EvalCapPerEpisode) {
+		    kPanelOutFix330EvalCapPerEpisode) {
 			complete_episodes.fetch_add(
 			    1, std::memory_order_relaxed);
 			return true;
@@ -2140,83 +2384,83 @@ struct PanelTraceOutFix329GpuState {
 // learned_complete=1, zero lane overflow at eval3, boards
 // 190 defective / 0 clean): #327 adds the exact-extent
 // scene/mid discriminator below this control core (see
-// PanelTraceOut329* after the cand state). Burst
+// PanelTraceOut330* after the cand state). Burst
 // summaries cap 4/episode, 32/session; coverage gate >=2
 // complete AND >=2 late episodes, 150 min ceiling,
 // harness v108 early-stop. Pure state here,
 // fixture-extractable verbatim. Log-only; PanelTraceProbe
 // bit 61 gates it, KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelOut329TierCount       = 5;
-inline constexpr uint64_t kPanelOut329TierCap[kPanelOut329TierCount] = {
+inline constexpr uint64_t kPanelOut330TierCount       = 5;
+inline constexpr uint64_t kPanelOut330TierCap[kPanelOut330TierCount] = {
     40, 40, 60, 20, 20};
-inline constexpr uint64_t kPanelOut329LogCapPerEpisode = 180;
-inline constexpr uint64_t kPanelOut329LogCapSession    = 800;
-inline constexpr uint64_t kPanelOut329DistinctCap      = 1600;
-inline constexpr uint64_t kPanelOut329SummaryCapPerEpisode = 4;
-inline constexpr uint64_t kPanelOut329EpisodeCap       = 8;
-inline constexpr uint64_t kPanelOut329SummaryCapSession =
-    kPanelOut329SummaryCapPerEpisode * kPanelOut329EpisodeCap;
+inline constexpr uint64_t kPanelOut330LogCapPerEpisode = 180;
+inline constexpr uint64_t kPanelOut330LogCapSession    = 800;
+inline constexpr uint64_t kPanelOut330DistinctCap      = 1600;
+inline constexpr uint64_t kPanelOut330SummaryCapPerEpisode = 4;
+inline constexpr uint64_t kPanelOut330EpisodeCap       = 8;
+inline constexpr uint64_t kPanelOut330SummaryCapSession =
+    kPanelOut330SummaryCapPerEpisode * kPanelOut330EpisodeCap;
 // complete_episodes increments at this many summaries
 // (eval2), unchanged from #325; eval3 is the late
 // final-overflow summary and feeds late_episodes/gate.
-inline constexpr uint64_t kPanelOut329CompleteSummariesPerEpisode = 3;
-inline constexpr int64_t kPanelOut329SummaryOffsetMs[
-    kPanelOut329SummaryCapPerEpisode] = {0, 600, 1800, 9000};
-inline constexpr uint64_t kPanelOut329LearnedAddrCap   = 512;
-inline constexpr uint64_t kPanelOut329LearnedExtentCap = 32;
-inline constexpr uint64_t kPanelOut329TombstoneCap     = 1024;
-inline constexpr uint64_t kPanelOut329CandNamedCapPerEpisode = 12;
-inline constexpr uint64_t kPanelOut329CandNamedCapSession    = 48;
-inline constexpr uint64_t kPanelOut329CandTier1CapPerEpisode = 8;
-inline constexpr uint64_t kPanelOut329CandTier1CapSession    = 32;
-inline constexpr uint64_t kPanelOut329CandCapPerEpisode =
-    kPanelOut329CandNamedCapPerEpisode +
-    kPanelOut329CandTier1CapPerEpisode;
-inline constexpr uint64_t kPanelOut329CandCapSession =
-    kPanelOut329CandNamedCapSession +
-    kPanelOut329CandTier1CapSession;
-inline constexpr uint64_t kPanelOut329CandSampleBytes   = 65536;
-inline constexpr uint64_t kPanelOut329CandSampleChunks  = 8;
-inline constexpr uint64_t kPanelOut329CandChunkBytes    = 8192;
-inline constexpr int64_t  kPanelOut329WindowMs         = 10000;
+inline constexpr uint64_t kPanelOut330CompleteSummariesPerEpisode = 3;
+inline constexpr int64_t kPanelOut330SummaryOffsetMs[
+    kPanelOut330SummaryCapPerEpisode] = {0, 600, 1800, 9000};
+inline constexpr uint64_t kPanelOut330LearnedAddrCap   = 512;
+inline constexpr uint64_t kPanelOut330LearnedExtentCap = 32;
+inline constexpr uint64_t kPanelOut330TombstoneCap     = 1024;
+inline constexpr uint64_t kPanelOut330CandNamedCapPerEpisode = 12;
+inline constexpr uint64_t kPanelOut330CandNamedCapSession    = 48;
+inline constexpr uint64_t kPanelOut330CandTier1CapPerEpisode = 8;
+inline constexpr uint64_t kPanelOut330CandTier1CapSession    = 32;
+inline constexpr uint64_t kPanelOut330CandCapPerEpisode =
+    kPanelOut330CandNamedCapPerEpisode +
+    kPanelOut330CandTier1CapPerEpisode;
+inline constexpr uint64_t kPanelOut330CandCapSession =
+    kPanelOut330CandNamedCapSession +
+    kPanelOut330CandTier1CapSession;
+inline constexpr uint64_t kPanelOut330CandSampleBytes   = 65536;
+inline constexpr uint64_t kPanelOut330CandSampleChunks  = 8;
+inline constexpr uint64_t kPanelOut330CandChunkBytes    = 8192;
+inline constexpr int64_t  kPanelOut330WindowMs         = 10000;
 // Worst-line totals (control + #327 lanes) are in the
-// PanelTraceOut329 core below the cand state.
+// PanelTraceOut330 core below the cand state.
 // Relevance bits (logged on every outdraw/cand line).
-inline constexpr uint64_t kPanelOut329RelRtAddr        = 1;
-inline constexpr uint64_t kPanelOut329RelRtExtent      = 2;
-inline constexpr uint64_t kPanelOut329RelAfterComposite = 4;
-inline constexpr uint64_t kPanelOut329RelRtLogoExtent  = 8;
-inline constexpr uint64_t kPanelOut329RelTexSize       = 16;
-inline constexpr uint64_t kPanelOut329RelBufferSize    = 32;
-inline constexpr uint64_t kPanelOut329RelUbiquitous    = 64;
-inline constexpr uint64_t kPanelOut329RelSceneRt       = 128;
-inline constexpr uint64_t kPanelOut329RelMidRt         = 256;
-inline constexpr uint64_t kPanelOut329RelBitCount      = 9;
+inline constexpr uint64_t kPanelOut330RelRtAddr        = 1;
+inline constexpr uint64_t kPanelOut330RelRtExtent      = 2;
+inline constexpr uint64_t kPanelOut330RelAfterComposite = 4;
+inline constexpr uint64_t kPanelOut330RelRtLogoExtent  = 8;
+inline constexpr uint64_t kPanelOut330RelTexSize       = 16;
+inline constexpr uint64_t kPanelOut330RelBufferSize    = 32;
+inline constexpr uint64_t kPanelOut330RelUbiquitous    = 64;
+inline constexpr uint64_t kPanelOut330RelSceneRt       = 128;
+inline constexpr uint64_t kPanelOut330RelMidRt         = 256;
+inline constexpr uint64_t kPanelOut330RelBitCount      = 9;
 // Named witness pshashes: #322 tier-1 pair plus the
 // #323 tier3 rt_logo writer (1024x512 blend1).
-inline constexpr uint64_t kPanelOut329CandPshashA =
+inline constexpr uint64_t kPanelOut330CandPshashA =
     0xed2e822d43dfbb9cull;
-inline constexpr uint64_t kPanelOut329CandPshashB =
+inline constexpr uint64_t kPanelOut330CandPshashB =
     0x4193eedf5c02d87eull;
-inline constexpr uint64_t kPanelOut329CandPshashC =
+inline constexpr uint64_t kPanelOut330CandPshashC =
     0x479bc5498f8672fcull;
-[[nodiscard]] constexpr bool PanelTraceOut329IsNamedCandidate(
+[[nodiscard]] constexpr bool PanelTraceOut330IsNamedCandidate(
     uint64_t ps_hash) noexcept {
-	return ps_hash == kPanelOut329CandPshashA ||
-	       ps_hash == kPanelOut329CandPshashB ||
-	       ps_hash == kPanelOut329CandPshashC;
+	return ps_hash == kPanelOut330CandPshashA ||
+	       ps_hash == kPanelOut330CandPshashB ||
+	       ps_hash == kPanelOut330CandPshashC;
 }
 // Narrowed vs #323: tier==1 now means small/strip
 // learned-RT writer only (scene draws are tier 0), so
 // the generic cand lane cannot fire at scene scale.
-[[nodiscard]] constexpr bool PanelTraceOut329IsCandidate(
+[[nodiscard]] constexpr bool PanelTraceOut330IsCandidate(
     uint64_t ps_hash, uint64_t tier) noexcept {
-	return PanelTraceOut329IsNamedCandidate(ps_hash) ||
+	return PanelTraceOut330IsNamedCandidate(ps_hash) ||
 	       tier == 1;
 }
 // Known logo/atlas surfaces from the #318/#319/#321
 // census (unchanged from #322).
-[[nodiscard]] constexpr bool PanelTraceOut329TexExtentKnown(
+[[nodiscard]] constexpr bool PanelTraceOut330TexExtentKnown(
     uint32_t width, uint32_t height) noexcept {
 	return (width == 1024u && height == 1024u) ||
 	       (width == 1024u && height == 512u) ||
@@ -2224,14 +2468,14 @@ inline constexpr uint64_t kPanelOut329CandPshashC =
 	       (width == 64u && height == 4u) ||
 	       (width == 512u && height == 512u);
 }
-[[nodiscard]] constexpr bool PanelTraceOut329TexSizeKnown(
+[[nodiscard]] constexpr bool PanelTraceOut330TexSizeKnown(
     uint64_t size) noexcept {
 	return size == 1400832ull || size == 2097152ull ||
 	       size == 131072ull || size == 524288ull ||
 	       size == 16777216ull || size == 3342336ull ||
 	       size == 8650752ull;
 }
-[[nodiscard]] constexpr bool PanelTraceOut329RtLogoExtent(
+[[nodiscard]] constexpr bool PanelTraceOut330RtLogoExtent(
     uint32_t width, uint32_t height) noexcept {
 	return (width == 1024u && height == 512u) ||
 	       (width == 1024u && height == 1024u) ||
@@ -2246,7 +2490,7 @@ inline constexpr uint64_t kPanelOut329CandPshashC =
 // 1024x1024 (tier3 rt_logo still logs it). #326 carves
 // exactly 684x384 back out of relevance in RtBits below
 // (mid-extent flood); the geometric class is unchanged.
-[[nodiscard]] constexpr bool PanelTraceOut329SmallStripExtent(
+[[nodiscard]] constexpr bool PanelTraceOut330SmallStripExtent(
     uint32_t width, uint32_t height) noexcept {
 	if (width == 0u || height == 0u) {
 		return false;
@@ -2262,7 +2506,7 @@ inline constexpr uint64_t kPanelOut329CandPshashC =
 // overflow 1617/1617 by eval2; tier4 overflow 2594
 // ep2). Exact extent only -- 384x684 or near sizes are
 // not carved out (unobserved, named assumption).
-[[nodiscard]] constexpr bool PanelTraceOut329MidExtent(
+[[nodiscard]] constexpr bool PanelTraceOut330MidExtent(
     uint32_t width, uint32_t height) noexcept {
 	return width == 684u && height == 384u;
 }
@@ -2274,26 +2518,26 @@ inline constexpr uint64_t kPanelOut329CandPshashC =
 // rel_scene). rt_logo extent bit is size-class
 // independent so tier3 keeps 1024x1024/1024x512 writers
 // and is unaffected by the mid carve-out.
-[[nodiscard]] constexpr uint64_t PanelTraceOut329RtBits(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330RtBits(
     bool addr_known, bool extent_known, uint32_t width,
     uint32_t height) noexcept {
 	uint64_t bits = 0;
-	if (PanelTraceOut329MidExtent(width, height)) {
+	if (PanelTraceOut330MidExtent(width, height)) {
 		if (addr_known || extent_known) {
-			bits |= kPanelOut329RelMidRt;
+			bits |= kPanelOut330RelMidRt;
 		}
-	} else if (PanelTraceOut329SmallStripExtent(width, height)) {
+	} else if (PanelTraceOut330SmallStripExtent(width, height)) {
 		if (addr_known) {
-			bits |= kPanelOut329RelRtAddr;
+			bits |= kPanelOut330RelRtAddr;
 		}
 		if (extent_known) {
-			bits |= kPanelOut329RelRtExtent;
+			bits |= kPanelOut330RelRtExtent;
 		}
 	} else if (addr_known || extent_known) {
-		bits |= kPanelOut329RelSceneRt;
+		bits |= kPanelOut330RelSceneRt;
 	}
-	if (PanelTraceOut329RtLogoExtent(width, height)) {
-		bits |= kPanelOut329RelRtLogoExtent;
+	if (PanelTraceOut330RtLogoExtent(width, height)) {
+		bits |= kPanelOut330RelRtLogoExtent;
 	}
 	return bits;
 }
@@ -2302,12 +2546,12 @@ inline constexpr uint64_t kPanelOut329CandPshashC =
 // 82192/31407 per episode, dominated by scene draws
 // binding them; they are counted via the ubiquitous
 // bit and can never promote a draw into a lane).
-[[nodiscard]] constexpr bool PanelTraceOut329BufferSizeKnown(
+[[nodiscard]] constexpr bool PanelTraceOut330BufferSizeKnown(
     uint64_t size) noexcept {
 	return size == 262144ull || size == 25600000ull ||
 	       size == 90864ull || size == 100580ull;
 }
-[[nodiscard]] constexpr bool PanelTraceOut329BufferSizeUbiquitous(
+[[nodiscard]] constexpr bool PanelTraceOut330BufferSizeUbiquitous(
     uint64_t size) noexcept {
 	return size == 288ull || size == 57344ull;
 }
@@ -2317,118 +2561,118 @@ inline constexpr uint64_t kPanelOut329CandPshashC =
 // reachable only via an rt_logo extent, so tex/buffer
 // flood cannot starve it; tier1/2/4/5 are reachable
 // only via small/strip learned-RT bits other than the
-// 684x384 mid extent (PanelTraceOut329RtBits), so
+// 684x384 mid extent (PanelTraceOut330RtBits), so
 // neither the 1281x720 scene flood nor the 684x384 mid
 // flood can starve them; a tex/buffer match promotes
 // only with a non-mid small/strip learned RT extent
 // (tier4), rt_logo extent (tier3) or non-mid small/strip
 // learned RT addr (tier1/2).
-[[nodiscard]] constexpr uint64_t PanelTraceOut329Tier(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330Tier(
     uint64_t bits) noexcept {
-	if ((bits & kPanelOut329RelAfterComposite) != 0 &&
-	    (bits & kPanelOut329RelRtAddr) != 0) {
+	if ((bits & kPanelOut330RelAfterComposite) != 0 &&
+	    (bits & kPanelOut330RelRtAddr) != 0) {
 		return 1;
 	}
-	if ((bits & kPanelOut329RelRtAddr) != 0) {
+	if ((bits & kPanelOut330RelRtAddr) != 0) {
 		return 2;
 	}
-	if ((bits & kPanelOut329RelRtLogoExtent) != 0) {
+	if ((bits & kPanelOut330RelRtLogoExtent) != 0) {
 		return 3;
 	}
-	if ((bits & kPanelOut329RelRtExtent) != 0 &&
-	    (bits & (kPanelOut329RelTexSize |
-	             kPanelOut329RelBufferSize)) != 0) {
+	if ((bits & kPanelOut330RelRtExtent) != 0 &&
+	    (bits & (kPanelOut330RelTexSize |
+	             kPanelOut330RelBufferSize)) != 0) {
 		return 4;
 	}
-	if ((bits & kPanelOut329RelRtExtent) != 0) {
+	if ((bits & kPanelOut330RelRtExtent) != 0) {
 		return 5;
 	}
 	return 0;
 }
-[[nodiscard]] constexpr uint64_t PanelTraceOut329IndexBucket(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330IndexBucket(
     uint32_t index_count) noexcept {
 	return index_count <= 12u    ? 0
 	       : index_count <= 192u ? 1
 	       : index_count <= 3000u ? 2
 	                              : 3;
 }
-[[nodiscard]] constexpr uint64_t PanelTraceOut329Signature(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330Signature(
     uint64_t ps_hash, uint64_t tier, uint32_t rt_width,
     uint32_t rt_height, uint32_t index_count,
     uint64_t slot_size_hash) noexcept {
 	uint64_t sig = 0xcbf29ce484222325ull;
-	sig = PanelTraceOutFix329Hash(sig, ps_hash);
-	sig = PanelTraceOutFix329Hash(sig, tier);
-	sig = PanelTraceOutFix329Hash(sig, rt_width);
-	sig = PanelTraceOutFix329Hash(sig, rt_height);
-	sig = PanelTraceOutFix329Hash(
-	    sig, PanelTraceOut329IndexBucket(index_count));
-	sig = PanelTraceOutFix329Hash(sig, slot_size_hash);
+	sig = PanelTraceOutFix330Hash(sig, ps_hash);
+	sig = PanelTraceOutFix330Hash(sig, tier);
+	sig = PanelTraceOutFix330Hash(sig, rt_width);
+	sig = PanelTraceOutFix330Hash(sig, rt_height);
+	sig = PanelTraceOutFix330Hash(
+	    sig, PanelTraceOut330IndexBucket(index_count));
+	sig = PanelTraceOutFix330Hash(sig, slot_size_hash);
 	return sig;
 }
 // Coverage gate (#326): >=2 complete episodes (eval2,
 // semantics unchanged from #325) AND >=2 late episodes
 // (eval3 final-overflow summary landed), so early-stop
 // cannot fire on eval2 counters alone.
-[[nodiscard]] constexpr bool PanelTraceOut329CoverageGate(
+[[nodiscard]] constexpr bool PanelTraceOut330CoverageGate(
     uint64_t complete_episodes, uint64_t total_summaries,
     uint64_t late_episodes) noexcept {
 	return complete_episodes >= 2 && late_episodes >= 2 &&
 	       total_summaries >=
 	           complete_episodes *
-	               kPanelOut329CompleteSummariesPerEpisode;
+	               kPanelOut330CompleteSummariesPerEpisode;
 }
 // Bounded sample hash + nonzero count for the candidate
 // witness (hash-first; the caller bounds the read to
-// kPanelOut329CandSampleBytes and names sample_bytes on
+// kPanelOut330CandSampleBytes and names sample_bytes on
 // the line, so a prefix hash is never read as whole-
 // surface identity).
-[[nodiscard]] constexpr uint64_t PanelTraceOut329SampleHash(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330SampleHash(
     const uint8_t* bytes, uint64_t size,
     uint64_t& nonzero_out) noexcept {
 	uint64_t hash    = 0xcbf29ce484222325ull;
 	uint64_t nonzero = 0;
 	for (uint64_t i = 0; i < size; i++) {
-		hash = PanelTraceOutFix329Hash(hash, bytes[i]);
+		hash = PanelTraceOutFix330Hash(hash, bytes[i]);
 		nonzero += bytes[i] != 0 ? 1 : 0;
 	}
 	nonzero_out = nonzero;
 	return hash;
 }
 // Stratified cand RT sample geometry (#325): chunk
-// count/offset for spreading kPanelOut329CandSampleChunks
-// reads of kPanelOut329CandChunkBytes over the whole RT
+// count/offset for spreading kPanelOut330CandSampleChunks
+// reads of kPanelOut330CandChunkBytes over the whole RT
 // backing. Size <= one chunk reads once at offset 0;
 // larger surfaces spread first chunk at 0 and last chunk
 // ending exactly at size. Total bytes read per cand RT
-// sample <= kPanelOut329CandSampleBytes (64 KiB), the
+// sample <= kPanelOut330CandSampleBytes (64 KiB), the
 // #323 prefix budget.
-[[nodiscard]] constexpr uint64_t PanelTraceOut329SampleChunkCount(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330SampleChunkCount(
     uint64_t size) noexcept {
 	if (size == 0) {
 		return 0;
 	}
-	return size <= kPanelOut329CandChunkBytes
+	return size <= kPanelOut330CandChunkBytes
 	           ? 1
-	           : kPanelOut329CandSampleChunks;
+	           : kPanelOut330CandSampleChunks;
 }
-[[nodiscard]] constexpr uint64_t PanelTraceOut329SampleChunkBytes(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330SampleChunkBytes(
     uint64_t size) noexcept {
-	return size < kPanelOut329CandChunkBytes
+	return size < kPanelOut330CandChunkBytes
 	           ? size
-	           : kPanelOut329CandChunkBytes;
+	           : kPanelOut330CandChunkBytes;
 }
-[[nodiscard]] constexpr uint64_t PanelTraceOut329SampleChunkOffset(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330SampleChunkOffset(
     uint64_t size, uint64_t chunk) noexcept {
-	const uint64_t count = PanelTraceOut329SampleChunkCount(size);
+	const uint64_t count = PanelTraceOut330SampleChunkCount(size);
 	if (count <= 1 || chunk == 0) {
 		return 0;
 	}
 	const uint64_t span =
-	    size - PanelTraceOut329SampleChunkBytes(size);
+	    size - PanelTraceOut330SampleChunkBytes(size);
 	return span * chunk / (count - 1);
 }
-struct PanelTraceOut329State {
+struct PanelTraceOut330State {
 	enum class Offer : uint64_t {
 		Irrelevant = 0,
 		Log        = 1,
@@ -2442,9 +2686,9 @@ struct PanelTraceOut329State {
 	uint64_t outside_ep       = 0;
 	uint64_t relevant_ep      = 0; // logging-eligible only
 	uint64_t counteronly_ep   = 0; // tex/buffer/ubiq alone
-	uint64_t rel_ep[kPanelOut329RelBitCount] = {};
-	uint64_t logged_ep[kPanelOut329TierCount]   = {};
-	uint64_t overflow_ep[kPanelOut329TierCount] = {};
+	uint64_t rel_ep[kPanelOut330RelBitCount] = {};
+	uint64_t logged_ep[kPanelOut330TierCount]   = {};
+	uint64_t overflow_ep[kPanelOut330TierCount] = {};
 	uint64_t repeat_ep        = 0;
 	uint64_t size_scan_skipped_ep = 0;
 	uint64_t summaries_ep     = 0;
@@ -2461,11 +2705,11 @@ struct PanelTraceOut329State {
 	uint64_t complete_episodes = 0;
 	uint64_t late_episodes     = 0; // eval3 landed (#326)
 	// Learned composite RT set (LRU; see header).
-	uint64_t learned_addrs[kPanelOut329LearnedAddrCap]   = {};
-	uint64_t learned_addr_seen[kPanelOut329LearnedAddrCap] = {};
+	uint64_t learned_addrs[kPanelOut330LearnedAddrCap]   = {};
+	uint64_t learned_addr_seen[kPanelOut330LearnedAddrCap] = {};
 	uint64_t learned_count    = 0;
-	uint64_t learned_extents[kPanelOut329LearnedExtentCap] = {};
-	uint64_t learned_extent_seen[kPanelOut329LearnedExtentCap] = {};
+	uint64_t learned_extents[kPanelOut330LearnedExtentCap] = {};
+	uint64_t learned_extent_seen[kPanelOut330LearnedExtentCap] = {};
 	uint64_t learned_extent_count = 0;
 	uint64_t learned_seq      = 0; // LRU clock (teach calls)
 	uint64_t learned_attempts = 0; // addr teach calls
@@ -2474,13 +2718,13 @@ struct PanelTraceOut329State {
 	uint64_t learned_evictions = 0;
 	uint64_t learned_relearns = 0;
 	uint64_t learned_extent_evictions = 0;
-	uint64_t tombstones[kPanelOut329TombstoneCap] = {};
+	uint64_t tombstones[kPanelOut330TombstoneCap] = {};
 	uint64_t tombstone_next   = 0;
 	int64_t  last_composite_frame = -1;
 	uint64_t last_composite_order = 0;
-	uint64_t sigs[kPanelOut329DistinctCap]      = {};
-	uint64_t sig_last_ep[kPanelOut329DistinctCap] = {};
-	uint64_t sig_occ[kPanelOut329DistinctCap]   = {};
+	uint64_t sigs[kPanelOut330DistinctCap]      = {};
+	uint64_t sig_last_ep[kPanelOut330DistinctCap] = {};
+	uint64_t sig_occ[kPanelOut330DistinctCap]   = {};
 	uint64_t sig_count        = 0;
 
 	void Begin(uint64_t ep) noexcept {
@@ -2496,10 +2740,10 @@ struct PanelTraceOut329State {
 		repeat_ep            = 0;
 		size_scan_skipped_ep = 0;
 		summaries_ep         = 0;
-		for (uint64_t i = 0; i < kPanelOut329RelBitCount; i++) {
+		for (uint64_t i = 0; i < kPanelOut330RelBitCount; i++) {
 			rel_ep[i] = 0;
 		}
-		for (uint64_t i = 0; i < kPanelOut329TierCount; i++) {
+		for (uint64_t i = 0; i < kPanelOut330TierCount; i++) {
 			logged_ep[i]   = 0;
 			overflow_ep[i] = 0;
 		}
@@ -2514,20 +2758,20 @@ struct PanelTraceOut329State {
 		++learned_seq;
 		if (addr != 0) {
 			++learned_attempts;
-			uint64_t found = kPanelOut329LearnedAddrCap;
+			uint64_t found = kPanelOut330LearnedAddrCap;
 			for (uint64_t i = 0; i < learned_count; i++) {
 				if (learned_addrs[i] == addr) {
 					found = i;
 					break;
 				}
 			}
-			if (found != kPanelOut329LearnedAddrCap) {
+			if (found != kPanelOut330LearnedAddrCap) {
 				++learned_repeat_attempts;
 				learned_addr_seen[found] = learned_seq;
 			} else {
 				bool relearn = false;
 				for (uint64_t i = 0;
-				     i < kPanelOut329TombstoneCap; i++) {
+				     i < kPanelOut330TombstoneCap; i++) {
 					relearn = relearn ||
 					          tombstones[i] == addr;
 				}
@@ -2537,7 +2781,7 @@ struct PanelTraceOut329State {
 					++learned_distinct;
 				}
 				if (learned_count <
-				    kPanelOut329LearnedAddrCap) {
+				    kPanelOut330LearnedAddrCap) {
 					learned_addrs[learned_count] = addr;
 					learned_addr_seen[learned_count] =
 					    learned_seq;
@@ -2555,7 +2799,7 @@ struct PanelTraceOut329State {
 					    learned_addrs[victim];
 					tombstone_next =
 					    (tombstone_next + 1) %
-					    kPanelOut329TombstoneCap;
+					    kPanelOut330TombstoneCap;
 					++learned_evictions;
 					learned_addrs[victim]     = addr;
 					learned_addr_seen[victim] = learned_seq;
@@ -2564,17 +2808,17 @@ struct PanelTraceOut329State {
 		}
 		const uint64_t extent =
 		    (static_cast<uint64_t>(width) << 32u) | height;
-		uint64_t found = kPanelOut329LearnedExtentCap;
+		uint64_t found = kPanelOut330LearnedExtentCap;
 		for (uint64_t i = 0; i < learned_extent_count; i++) {
 			if (learned_extents[i] == extent) {
 				found = i;
 				break;
 			}
 		}
-		if (found != kPanelOut329LearnedExtentCap) {
+		if (found != kPanelOut330LearnedExtentCap) {
 			learned_extent_seen[found] = learned_seq;
 		} else if (learned_extent_count <
-		           kPanelOut329LearnedExtentCap) {
+		           kPanelOut330LearnedExtentCap) {
 			learned_extents[learned_extent_count] = extent;
 			learned_extent_seen[learned_extent_count] =
 			    learned_seq;
@@ -2653,7 +2897,7 @@ struct PanelTraceOut329State {
 		Begin(ep);
 		++counteronly_ep;
 		++counteronly;
-		for (uint64_t i = 0; i < kPanelOut329RelBitCount; i++) {
+		for (uint64_t i = 0; i < kPanelOut330RelBitCount; i++) {
 			if ((bits & (1ull << i)) != 0) {
 				++rel_ep[i];
 			}
@@ -2669,24 +2913,24 @@ struct PanelTraceOut329State {
 	                    uint64_t sig, uint64_t& occ_out) noexcept {
 		Begin(ep);
 		occ_out = 0;
-		if (tier == 0 || tier > kPanelOut329TierCount) {
+		if (tier == 0 || tier > kPanelOut330TierCount) {
 			return Offer::Irrelevant;
 		}
 		++relevant_ep;
 		++relevant;
-		for (uint64_t i = 0; i < kPanelOut329RelBitCount; i++) {
+		for (uint64_t i = 0; i < kPanelOut330RelBitCount; i++) {
 			if ((bits & (1ull << i)) != 0) {
 				++rel_ep[i];
 			}
 		}
-		uint64_t found = kPanelOut329DistinctCap;
+		uint64_t found = kPanelOut330DistinctCap;
 		for (uint64_t i = 0; i < sig_count; i++) {
 			if (sigs[i] == sig) {
 				found = i;
 				break;
 			}
 		}
-		if (found != kPanelOut329DistinctCap) {
+		if (found != kPanelOut330DistinctCap) {
 			occ_out = ++sig_occ[found];
 			if (sig_last_ep[found] == ep) {
 				++repeat_ep;
@@ -2694,8 +2938,8 @@ struct PanelTraceOut329State {
 				return Offer::Repeat;
 			}
 			if (logged_ep[tier - 1] >=
-			        kPanelOut329TierCap[tier - 1] ||
-			    logged_session >= kPanelOut329LogCapSession) {
+			        kPanelOut330TierCap[tier - 1] ||
+			    logged_session >= kPanelOut330LogCapSession) {
 				++overflow_ep[tier - 1];
 				++overflow_session;
 				return Offer::Overflow;
@@ -2705,9 +2949,9 @@ struct PanelTraceOut329State {
 			++logged_session;
 			return Offer::Log;
 		}
-		if (logged_ep[tier - 1] >= kPanelOut329TierCap[tier - 1] ||
-		    logged_session >= kPanelOut329LogCapSession ||
-		    sig_count >= kPanelOut329DistinctCap) {
+		if (logged_ep[tier - 1] >= kPanelOut330TierCap[tier - 1] ||
+		    logged_session >= kPanelOut330LogCapSession ||
+		    sig_count >= kPanelOut330DistinctCap) {
 			++overflow_ep[tier - 1];
 			++overflow_session;
 			return Offer::Overflow;
@@ -2728,17 +2972,17 @@ struct PanelTraceOut329State {
 	[[nodiscard]] int64_t WantSummary(uint64_t ep,
 	                                  int64_t ms_since_accept) noexcept {
 		if (ep == 0 || ms_since_accept < 0 ||
-		    total_summaries >= kPanelOut329SummaryCapSession) {
+		    total_summaries >= kPanelOut330SummaryCapSession) {
 			return -1;
 		}
 		Begin(ep);
-		if (ms_since_accept > kPanelOut329WindowMs) {
-			summaries_ep = kPanelOut329SummaryCapPerEpisode;
+		if (ms_since_accept > kPanelOut330WindowMs) {
+			summaries_ep = kPanelOut330SummaryCapPerEpisode;
 			return -1;
 		}
-		if (summaries_ep >= kPanelOut329SummaryCapPerEpisode ||
+		if (summaries_ep >= kPanelOut330SummaryCapPerEpisode ||
 		    ms_since_accept <
-		        kPanelOut329SummaryOffsetMs[summaries_ep]) {
+		        kPanelOut330SummaryOffsetMs[summaries_ep]) {
 			return -1;
 		}
 		const int64_t eval_index =
@@ -2747,14 +2991,14 @@ struct PanelTraceOut329State {
 		++total_summaries;
 		if (eval_index ==
 		        static_cast<int64_t>(
-		            kPanelOut329CompleteSummariesPerEpisode) -
+		            kPanelOut330CompleteSummariesPerEpisode) -
 		            1 &&
 		    matching_ep > 0 && outside_ep > 0) {
 			++complete_episodes;
 		}
 		if (eval_index ==
 		        static_cast<int64_t>(
-		            kPanelOut329SummaryCapPerEpisode) -
+		            kPanelOut330SummaryCapPerEpisode) -
 		            1 &&
 		    matching_ep > 0 && outside_ep > 0) {
 			++late_episodes;
@@ -2771,11 +3015,11 @@ struct PanelTraceOut329State {
 	    uint64_t ep, int64_t ms_since_accept) noexcept {
 		if (ep == 0 || ep != episode ||
 		    summaries_ep !=
-		        kPanelOut329SummaryCapPerEpisode - 1 ||
+		        kPanelOut330SummaryCapPerEpisode - 1 ||
 		    ms_since_accept <
-		        kPanelOut329SummaryOffsetMs[
-		            kPanelOut329SummaryCapPerEpisode - 1] ||
-		    ms_since_accept > kPanelOut329WindowMs) {
+		        kPanelOut330SummaryOffsetMs[
+		            kPanelOut330SummaryCapPerEpisode - 1] ||
+		    ms_since_accept > kPanelOut330WindowMs) {
 			return -1;
 		}
 		return WantSummary(ep, ms_since_accept);
@@ -2786,7 +3030,7 @@ struct PanelTraceOut329State {
 // occ in the overflow bucket), SPLIT episode/session
 // caps (named reserved vs generic tier1, #325), and
 // the one pending after-sample slot.
-struct PanelTraceOut329CandState {
+struct PanelTraceOut330CandState {
 	static constexpr uint64_t kPshashCap = 16;
 	uint64_t episode       = 0;
 	uint64_t logged_ep     = 0;
@@ -2838,7 +3082,7 @@ struct PanelTraceOut329CandState {
 	bool Want(uint64_t ep, uint64_t ps_hash, uint64_t tier,
 	          uint64_t& occ_out) noexcept {
 		occ_out = 0;
-		if (!PanelTraceOut329IsCandidate(ps_hash, tier)) {
+		if (!PanelTraceOut330IsCandidate(ps_hash, tier)) {
 			return false;
 		}
 		Begin(ep);
@@ -2862,7 +3106,7 @@ struct PanelTraceOut329CandState {
 			occ_out = ++other_occ;
 		}
 		const bool named =
-		    PanelTraceOut329IsNamedCandidate(ps_hash);
+		    PanelTraceOut330IsNamedCandidate(ps_hash);
 		uint64_t& class_logged_ep = named ? logged_named_ep
 		                                  : logged_tier1_ep;
 		uint64_t& class_logged_session =
@@ -2874,11 +3118,11 @@ struct PanelTraceOut329CandState {
 		    named ? overflow_named_session
 		          : overflow_tier1_session;
 		const uint64_t class_cap_ep =
-		    named ? kPanelOut329CandNamedCapPerEpisode
-		          : kPanelOut329CandTier1CapPerEpisode;
+		    named ? kPanelOut330CandNamedCapPerEpisode
+		          : kPanelOut330CandTier1CapPerEpisode;
 		const uint64_t class_cap_session =
-		    named ? kPanelOut329CandNamedCapSession
-		          : kPanelOut329CandTier1CapSession;
+		    named ? kPanelOut330CandNamedCapSession
+		          : kPanelOut330CandTier1CapSession;
 		if (class_logged_ep >= class_cap_ep ||
 		    class_logged_session >= class_cap_session) {
 			++overflow_ep;
@@ -2910,7 +3154,7 @@ struct PanelTraceOut329CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix329):
+// Exact-extent scene/mid discriminator (#327 outfix330):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,
@@ -2939,24 +3183,24 @@ struct PanelTraceOut329CandState {
 // uncovered. Pure state here, fixture-extractable verbatim.
 // Log-only; PanelTraceProbe bit 61 gates it,
 // KYTY_PANELTRACE=0 kills it.
-inline constexpr uint64_t kPanelOut329LaneCount        = 2; // 0 scene, 1 mid
-inline constexpr uint64_t kPanelOut329LaneLogCapSmall  = 112;
-inline constexpr uint64_t kPanelOut329LaneLogCapLarge  = 16;
-inline constexpr uint64_t kPanelOut329LaneLogCapEpisode =
-    kPanelOut329LaneLogCapSmall + kPanelOut329LaneLogCapLarge;
-inline constexpr uint64_t kPanelOut329LaneLogCapSession = 512;
-inline constexpr uint64_t kPanelOut329LaneDistinctCap   = 1024;
-inline constexpr uint64_t kPanelOut329LaneTableSize     = 2048;
-inline constexpr uint64_t kPanelOut329LaneAddrCap       = 64;
-inline constexpr uint64_t kPanelOut329LaneCandCapEpisode = 8;
-inline constexpr uint64_t kPanelOut329LaneCandCapSession = 32;
-inline constexpr uint64_t kPanelOut329CacheLogCapEpisode = 32;
-inline constexpr uint64_t kPanelOut329CacheLogCapSession = 128;
-inline constexpr uint64_t kPanelOut329CacheDistinctCap   = 512;
-inline constexpr uint64_t kPanelOut329CacheTableSize     = 1024;
-inline constexpr uint64_t kPanelOut329BypassLogCapEpisode = 16;
-inline constexpr uint64_t kPanelOut329BypassLogCapSession = 64;
-inline constexpr uint64_t kPanelOut329NearCap            = 32;
+inline constexpr uint64_t kPanelOut330LaneCount        = 2; // 0 scene, 1 mid
+inline constexpr uint64_t kPanelOut330LaneLogCapSmall  = 112;
+inline constexpr uint64_t kPanelOut330LaneLogCapLarge  = 16;
+inline constexpr uint64_t kPanelOut330LaneLogCapEpisode =
+    kPanelOut330LaneLogCapSmall + kPanelOut330LaneLogCapLarge;
+inline constexpr uint64_t kPanelOut330LaneLogCapSession = 512;
+inline constexpr uint64_t kPanelOut330LaneDistinctCap   = 1024;
+inline constexpr uint64_t kPanelOut330LaneTableSize     = 2048;
+inline constexpr uint64_t kPanelOut330LaneAddrCap       = 64;
+inline constexpr uint64_t kPanelOut330LaneCandCapEpisode = 8;
+inline constexpr uint64_t kPanelOut330LaneCandCapSession = 32;
+inline constexpr uint64_t kPanelOut330CacheLogCapEpisode = 32;
+inline constexpr uint64_t kPanelOut330CacheLogCapSession = 128;
+inline constexpr uint64_t kPanelOut330CacheDistinctCap   = 512;
+inline constexpr uint64_t kPanelOut330CacheTableSize     = 1024;
+inline constexpr uint64_t kPanelOut330BypassLogCapEpisode = 16;
+inline constexpr uint64_t kPanelOut330BypassLogCapSession = 64;
+inline constexpr uint64_t kPanelOut330NearCap            = 32;
 // Worst new lines, cap arithmetic only (offer-rate
 // independent): control 224/episode 992/session plus
 // scene+mid sampled 128+128, sampled cand+candafter 32,
@@ -2964,27 +3208,27 @@ inline constexpr uint64_t kPanelOut329NearCap            = 32;
 // 992 + 512+512 + 128 + 256 + 64 = 2464, under the
 // 5000/6-min gate even if every cap is spent in one
 // 6-minute window.
-inline constexpr uint64_t kPanelOut329ControlWorstLines =
-    kPanelOut329LogCapSession + kPanelOut329SummaryCapSession +
-    2 * kPanelOut329CandCapSession;
-inline constexpr uint64_t kPanelOut329ControlWorstLinesPerEpisode =
-    kPanelOut329LogCapPerEpisode +
-    kPanelOut329SummaryCapPerEpisode +
-    2 * kPanelOut329CandCapPerEpisode;
-inline constexpr uint64_t kPanelOut329WorstLines =
-    kPanelOut329ControlWorstLines +
-    kPanelOut329LaneCount * kPanelOut329LaneLogCapSession +
-    kPanelOut329LaneCount * 2 * kPanelOut329LaneCandCapSession +
-    kPanelOut329LaneCount * kPanelOut329CacheLogCapSession +
-    kPanelOut329BypassLogCapSession;
-inline constexpr uint64_t kPanelOut329WorstLinesPerEpisode =
-    kPanelOut329ControlWorstLinesPerEpisode +
-    kPanelOut329LaneCount * kPanelOut329LaneLogCapEpisode +
-    kPanelOut329LaneCount * 2 * kPanelOut329LaneCandCapEpisode +
-    kPanelOut329LaneCount * kPanelOut329CacheLogCapEpisode +
-    kPanelOut329BypassLogCapEpisode;
+inline constexpr uint64_t kPanelOut330ControlWorstLines =
+    kPanelOut330LogCapSession + kPanelOut330SummaryCapSession +
+    2 * kPanelOut330CandCapSession;
+inline constexpr uint64_t kPanelOut330ControlWorstLinesPerEpisode =
+    kPanelOut330LogCapPerEpisode +
+    kPanelOut330SummaryCapPerEpisode +
+    2 * kPanelOut330CandCapPerEpisode;
+inline constexpr uint64_t kPanelOut330WorstLines =
+    kPanelOut330ControlWorstLines +
+    kPanelOut330LaneCount * kPanelOut330LaneLogCapSession +
+    kPanelOut330LaneCount * 2 * kPanelOut330LaneCandCapSession +
+    kPanelOut330LaneCount * kPanelOut330CacheLogCapSession +
+    kPanelOut330BypassLogCapSession;
+inline constexpr uint64_t kPanelOut330WorstLinesPerEpisode =
+    kPanelOut330ControlWorstLinesPerEpisode +
+    kPanelOut330LaneCount * kPanelOut330LaneLogCapEpisode +
+    kPanelOut330LaneCount * 2 * kPanelOut330LaneCandCapEpisode +
+    kPanelOut330LaneCount * kPanelOut330CacheLogCapEpisode +
+    kPanelOut330BypassLogCapEpisode;
 // Exact lane extents. -1 = neither lane.
-[[nodiscard]] constexpr int64_t PanelTraceOut329LaneOf(
+[[nodiscard]] constexpr int64_t PanelTraceOut330LaneOf(
     uint32_t width, uint32_t height) noexcept {
 	if (width == 1281u && height == 720u) {
 		return 0;
@@ -2994,50 +3238,50 @@ inline constexpr uint64_t kPanelOut329WorstLinesPerEpisode =
 	}
 	return -1;
 }
-[[nodiscard]] constexpr bool PanelTraceOut329SceneExtent(
+[[nodiscard]] constexpr bool PanelTraceOut330SceneExtent(
     uint32_t width, uint32_t height) noexcept {
 	return width == 1281u && height == 720u;
 }
 // Partition classes: every exact-extent offer lands in
 // exactly one; classes sum to offers (fixture-asserted).
-inline constexpr uint64_t kPanelOut329PartMatching   = 0;
-inline constexpr uint64_t kPanelOut329PartLarge      = 1;
-inline constexpr uint64_t kPanelOut329PartSmallAfter = 2;
-inline constexpr uint64_t kPanelOut329PartSmallOther = 3;
-inline constexpr uint64_t kPanelOut329PartCount      = 4;
-[[nodiscard]] constexpr uint64_t PanelTraceOut329Partition(
+inline constexpr uint64_t kPanelOut330PartMatching   = 0;
+inline constexpr uint64_t kPanelOut330PartLarge      = 1;
+inline constexpr uint64_t kPanelOut330PartSmallAfter = 2;
+inline constexpr uint64_t kPanelOut330PartSmallOther = 3;
+inline constexpr uint64_t kPanelOut330PartCount      = 4;
+[[nodiscard]] constexpr uint64_t PanelTraceOut330Partition(
     bool matching, uint32_t index_count,
     bool after_composite) noexcept {
 	if (matching) {
-		return kPanelOut329PartMatching;
+		return kPanelOut330PartMatching;
 	}
 	if (index_count > 3000u) {
-		return kPanelOut329PartLarge;
+		return kPanelOut330PartLarge;
 	}
-	return after_composite ? kPanelOut329PartSmallAfter
-	                       : kPanelOut329PartSmallOther;
+	return after_composite ? kPanelOut330PartSmallAfter
+	                       : kPanelOut330PartSmallOther;
 }
 // Learned class per offer (snapshot before LearnRt on
 // matching draws): 0 addr known, 1 extent only, 2 unlearned.
-[[nodiscard]] constexpr uint64_t PanelTraceOut329LearnedClass(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330LearnedClass(
     bool addr_known, bool extent_known) noexcept {
 	return addr_known ? 0 : extent_known ? 1 : 2;
 }
 // Tex class: 0 board_tex, 1 known, 2 other, 3 none bound,
 // 4 not_scanned_large. Desc class: 0 known, 1 ubiquitous
 // only, 2 none, 3 not_scanned.
-inline constexpr uint64_t kPanelOut329TexBoard   = 0;
-inline constexpr uint64_t kPanelOut329TexKnown   = 1;
-inline constexpr uint64_t kPanelOut329TexOther   = 2;
-inline constexpr uint64_t kPanelOut329TexNone    = 3;
-inline constexpr uint64_t kPanelOut329TexNotScan = 4;
-inline constexpr uint64_t kPanelOut329DescKnown  = 0;
-inline constexpr uint64_t kPanelOut329DescUbiq   = 1;
-inline constexpr uint64_t kPanelOut329DescNone   = 2;
-inline constexpr uint64_t kPanelOut329DescNotScan = 3;
+inline constexpr uint64_t kPanelOut330TexBoard   = 0;
+inline constexpr uint64_t kPanelOut330TexKnown   = 1;
+inline constexpr uint64_t kPanelOut330TexOther   = 2;
+inline constexpr uint64_t kPanelOut330TexNone    = 3;
+inline constexpr uint64_t kPanelOut330TexNotScan = 4;
+inline constexpr uint64_t kPanelOut330DescKnown  = 0;
+inline constexpr uint64_t kPanelOut330DescUbiq   = 1;
+inline constexpr uint64_t kPanelOut330DescNone   = 2;
+inline constexpr uint64_t kPanelOut330DescNotScan = 3;
 // Viewport class vs lane extent: 0 full, 1 subrect,
 // 2 degenerate. Origin/size in guest pixels.
-[[nodiscard]] constexpr uint64_t PanelTraceOut329ViewportClass(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330ViewportClass(
     float x0, float y0, float width, float height,
     uint32_t lane_width, uint32_t lane_height) noexcept {
 	if (!(width > 0.0f) || !(height > 0.0f)) {
@@ -3051,7 +3295,7 @@ inline constexpr uint64_t kPanelOut329DescNotScan = 3;
 	return full ? 0 : 1;
 }
 // Scissor class: 0 covers the whole lane, 1 subrect.
-[[nodiscard]] constexpr uint64_t PanelTraceOut329ScissorClass(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330ScissorClass(
     int32_t left, int32_t top, int32_t right, int32_t bottom,
     uint32_t lane_width, uint32_t lane_height) noexcept {
 	const bool full =
@@ -3064,7 +3308,7 @@ inline constexpr uint64_t kPanelOut329DescNotScan = 3;
 // Addr, order-delta, phase and ms are excluded (per-entry
 // counters carry them), so repeats aggregate instead of
 // multiplying distinct count (the #325 failure shape).
-[[nodiscard]] constexpr uint64_t PanelTraceOut329Signature(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330Signature(
     uint64_t lane, uint64_t ps_hash, uint64_t vs_hash,
     uint32_t index_count, uint32_t instance_count,
     bool blend_enable, uint64_t viewport_class,
@@ -3072,34 +3316,34 @@ inline constexpr uint64_t kPanelOut329DescNotScan = 3;
     uint64_t desc_class, uint64_t learned_class,
     uint32_t guest_format, uint32_t target_slot) noexcept {
 	uint64_t sig = 0xcbf29ce484222325ull;
-	sig = PanelTraceOutFix329Hash(sig, lane + 0x3270ull);
-	sig = PanelTraceOutFix329Hash(sig, ps_hash);
-	sig = PanelTraceOutFix329Hash(sig, vs_hash);
-	sig = PanelTraceOutFix329Hash(
-	    sig, PanelTraceOut329IndexBucket(index_count));
-	sig = PanelTraceOutFix329Hash(sig, instance_count > 1 ? 1 : 0);
-	sig = PanelTraceOutFix329Hash(sig, blend_enable ? 1 : 0);
-	sig = PanelTraceOutFix329Hash(sig, viewport_class);
-	sig = PanelTraceOutFix329Hash(sig, scissor_class);
-	sig = PanelTraceOutFix329Hash(sig, tex_class);
-	sig = PanelTraceOutFix329Hash(sig, desc_class);
-	sig = PanelTraceOutFix329Hash(sig, learned_class);
-	sig = PanelTraceOutFix329Hash(sig, guest_format);
-	sig = PanelTraceOutFix329Hash(sig, target_slot);
+	sig = PanelTraceOutFix330Hash(sig, lane + 0x3270ull);
+	sig = PanelTraceOutFix330Hash(sig, ps_hash);
+	sig = PanelTraceOutFix330Hash(sig, vs_hash);
+	sig = PanelTraceOutFix330Hash(
+	    sig, PanelTraceOut330IndexBucket(index_count));
+	sig = PanelTraceOutFix330Hash(sig, instance_count > 1 ? 1 : 0);
+	sig = PanelTraceOutFix330Hash(sig, blend_enable ? 1 : 0);
+	sig = PanelTraceOutFix330Hash(sig, viewport_class);
+	sig = PanelTraceOutFix330Hash(sig, scissor_class);
+	sig = PanelTraceOutFix330Hash(sig, tex_class);
+	sig = PanelTraceOutFix330Hash(sig, desc_class);
+	sig = PanelTraceOutFix330Hash(sig, learned_class);
+	sig = PanelTraceOutFix330Hash(sig, guest_format);
+	sig = PanelTraceOutFix330Hash(sig, target_slot);
 	return sig;
 }
 // Logo-plausible sampled-cand predicate: small outside
 // writer that runs after composite, binds known/board
 // tex, or writes a subrect. Matching (the composite
 // itself) and large draws are never plausible here.
-[[nodiscard]] constexpr bool PanelTraceOut329Plausible(
+[[nodiscard]] constexpr bool PanelTraceOut330Plausible(
     uint64_t partition, bool known_tex, bool board_tex,
     uint64_t viewport_class, uint64_t scissor_class) noexcept {
-	if (partition != kPanelOut329PartSmallAfter &&
-	    partition != kPanelOut329PartSmallOther) {
+	if (partition != kPanelOut330PartSmallAfter &&
+	    partition != kPanelOut330PartSmallOther) {
 		return false;
 	}
-	return partition == kPanelOut329PartSmallAfter ||
+	return partition == kPanelOut330PartSmallAfter ||
 	       known_tex || board_tex || viewport_class == 1 ||
 	       scissor_class == 1;
 }
@@ -3113,7 +3357,7 @@ inline constexpr uint64_t kPanelOut329DescNotScan = 3;
 // full = distinct is a lower bound, lane incomplete,
 // never acquitted.
 template <uint64_t DistinctCap, uint64_t TableSize>
-struct PanelTraceOut329Registry {
+struct PanelTraceOut330Registry {
 	static_assert(DistinctCap < TableSize);
 	enum class Offer : uint64_t {
 		Repeat           = 0,
@@ -3241,11 +3485,11 @@ struct PanelTraceOut329Registry {
 // caps/pending. Offers counted regardless of learned
 // status; signature excludes addr, so distinct_addr
 // bounds the aggregation across RTs.
-struct PanelTraceOut329LaneState {
+struct PanelTraceOut330LaneState {
 	uint64_t episode   = 0;
 	uint64_t offers_ep = 0;
 	uint64_t offers_session = 0;
-	uint64_t partition_ep[kPanelOut329PartCount] = {};
+	uint64_t partition_ep[kPanelOut330PartCount] = {};
 	uint64_t blend_on_ep       = 0;
 	uint64_t vp_full_ep        = 0;
 	uint64_t vp_subrect_ep     = 0;
@@ -3254,15 +3498,15 @@ struct PanelTraceOut329LaneState {
 	uint64_t board_tex_ep      = 0;
 	uint64_t known_desc_ep     = 0;
 	uint64_t unlearned_ep      = 0;
-	uint64_t addrs[kPanelOut329LaneAddrCap] = {};
+	uint64_t addrs[kPanelOut330LaneAddrCap] = {};
 	uint64_t addr_count        = 0;
 	bool     addr_overflow_ep  = false;
 	uint64_t cand_logged_ep    = 0;
 	uint64_t cand_logged_session = 0;
 	uint64_t cand_overflow_ep  = 0;
 	uint64_t cand_seen_ep      = 0;
-	PanelTraceOut329Registry<kPanelOut329LaneDistinctCap,
-	                         kPanelOut329LaneTableSize>
+	PanelTraceOut330Registry<kPanelOut330LaneDistinctCap,
+	                         kPanelOut330LaneTableSize>
 	    registry;
 	// Sampled-cand pending after-sample (own slot per
 	// lane; never shared with the #326 cand pending).
@@ -3295,21 +3539,21 @@ struct PanelTraceOut329LaneState {
 		cand_logged_ep     = 0;
 		cand_overflow_ep   = 0;
 		cand_seen_ep       = 0;
-		for (uint64_t i = 0; i < kPanelOut329PartCount; i++) {
+		for (uint64_t i = 0; i < kPanelOut330PartCount; i++) {
 			partition_ep[i] = 0;
 		}
 		registry.Begin(ep);
 	}
 	uint64_t PartitionSum() const noexcept {
 		uint64_t sum = 0;
-		for (uint64_t i = 0; i < kPanelOut329PartCount; i++) {
+		for (uint64_t i = 0; i < kPanelOut330PartCount; i++) {
 			sum += partition_ep[i];
 		}
 		return sum;
 	}
 	// Count one offer; returns the registry decision.
-	PanelTraceOut329Registry<kPanelOut329LaneDistinctCap,
-	                         kPanelOut329LaneTableSize>::Offer
+	PanelTraceOut330Registry<kPanelOut330LaneDistinctCap,
+	                         kPanelOut330LaneTableSize>::Offer
 	Offer(uint64_t ep, uint64_t partition, uint64_t sig,
 	      uint64_t rt_addr, bool blend_enable,
 	      uint64_t viewport_class, uint64_t scissor_class,
@@ -3349,7 +3593,7 @@ struct PanelTraceOut329LaneState {
 				found = found || addrs[i] == rt_addr;
 			}
 			if (!found) {
-				if (addr_count < kPanelOut329LaneAddrCap) {
+				if (addr_count < kPanelOut330LaneAddrCap) {
 					addrs[addr_count++] = rt_addr;
 				} else {
 					addr_overflow_ep = true;
@@ -3357,13 +3601,13 @@ struct PanelTraceOut329LaneState {
 			}
 		}
 		return registry.OfferSig(
-		    ep, sig, partition == kPanelOut329PartLarge,
-		    partition == kPanelOut329PartSmallAfter,
-		    partition == kPanelOut329PartMatching, order, ms,
-		    order_delta, kPanelOut329LaneLogCapEpisode,
-		    kPanelOut329LaneLogCapSmall,
-		    kPanelOut329LaneLogCapLarge,
-		    kPanelOut329LaneLogCapSession, occ_out);
+		    ep, sig, partition == kPanelOut330PartLarge,
+		    partition == kPanelOut330PartSmallAfter,
+		    partition == kPanelOut330PartMatching, order, ms,
+		    order_delta, kPanelOut330LaneLogCapEpisode,
+		    kPanelOut330LaneLogCapSmall,
+		    kPanelOut330LaneLogCapLarge,
+		    kPanelOut330LaneLogCapSession, occ_out);
 	}
 	bool WantCand(uint64_t ep, bool plausible) noexcept {
 		if (!plausible) {
@@ -3371,9 +3615,9 @@ struct PanelTraceOut329LaneState {
 		}
 		Begin(ep);
 		++cand_seen_ep;
-		if (cand_logged_ep >= kPanelOut329LaneCandCapEpisode ||
+		if (cand_logged_ep >= kPanelOut330LaneCandCapEpisode ||
 		    cand_logged_session >=
-		        kPanelOut329LaneCandCapSession) {
+		        kPanelOut330LaneCandCapSession) {
 			++cand_overflow_ep;
 			return false;
 		}
@@ -3401,11 +3645,11 @@ struct PanelTraceOut329LaneState {
 // other than exact scene (e.g. a 1708x960-class main RT)
 // stay counter-only as in #326, but distinct extents are
 // measured (cap 32 + overflow), never silent.
-struct PanelTraceOut329NearState {
+struct PanelTraceOut330NearState {
 	uint64_t episode    = 0;
 	uint64_t offers_ep  = 0;
-	uint64_t extents[kPanelOut329NearCap]    = {};
-	uint64_t counts_ep[kPanelOut329NearCap]  = {};
+	uint64_t extents[kPanelOut330NearCap]    = {};
+	uint64_t counts_ep[kPanelOut330NearCap]  = {};
 	uint64_t distinct   = 0;
 	uint64_t overflow_ep = 0;
 
@@ -3432,7 +3676,7 @@ struct PanelTraceOut329NearState {
 				return;
 			}
 		}
-		if (distinct < kPanelOut329NearCap) {
+		if (distinct < kPanelOut330NearCap) {
 			extents[distinct]   = extent;
 			counts_ep[distinct] = 1;
 			++distinct;
@@ -3445,21 +3689,21 @@ struct PanelTraceOut329NearState {
 // copy_out = exact src (CopyImage); copy_mip likewise by
 // dst/src; the rest are single-image ops on the exact
 // image. initialize counted beside upload/refresh.
-inline constexpr uint64_t kPanelOut329CacheCopyIn    = 0;
-inline constexpr uint64_t kPanelOut329CacheCopyOut   = 1;
-inline constexpr uint64_t kPanelOut329CacheCopyMip   = 2;
-inline constexpr uint64_t kPanelOut329CacheClear     = 3;
-inline constexpr uint64_t kPanelOut329CacheMaterialize = 4;
-inline constexpr uint64_t kPanelOut329CacheUpload    = 5;
-inline constexpr uint64_t kPanelOut329CacheRefresh   = 6;
-inline constexpr uint64_t kPanelOut329CacheStorage   = 7;
-inline constexpr uint64_t kPanelOut329CacheGpuMark   = 8;
-inline constexpr uint64_t kPanelOut329CacheInitialize = 9;
-inline constexpr uint64_t kPanelOut329CacheOpCount   = 10;
+inline constexpr uint64_t kPanelOut330CacheCopyIn    = 0;
+inline constexpr uint64_t kPanelOut330CacheCopyOut   = 1;
+inline constexpr uint64_t kPanelOut330CacheCopyMip   = 2;
+inline constexpr uint64_t kPanelOut330CacheClear     = 3;
+inline constexpr uint64_t kPanelOut330CacheMaterialize = 4;
+inline constexpr uint64_t kPanelOut330CacheUpload    = 5;
+inline constexpr uint64_t kPanelOut330CacheRefresh   = 6;
+inline constexpr uint64_t kPanelOut330CacheStorage   = 7;
+inline constexpr uint64_t kPanelOut330CacheGpuMark   = 8;
+inline constexpr uint64_t kPanelOut330CacheInitialize = 9;
+inline constexpr uint64_t kPanelOut330CacheOpCount   = 10;
 // Cache event signature: op, direction (0 in/single,
 // 1 out), src/dst extent+formats, mip/layer, clear-zero
 // class, path/aux. Addr excluded, recorded on the line.
-[[nodiscard]] constexpr uint64_t PanelTraceOut329CacheSignature(
+[[nodiscard]] constexpr uint64_t PanelTraceOut330CacheSignature(
     uint64_t lane, uint64_t op, uint64_t direction,
     uint32_t src_width, uint32_t src_height,
     uint32_t src_guest_format, uint32_t src_pixel_format,
@@ -3468,49 +3712,49 @@ inline constexpr uint64_t kPanelOut329CacheOpCount   = 10;
     uint32_t mip, uint32_t layer, uint64_t clear_class,
     uint64_t path) noexcept {
 	uint64_t sig = 0xcbf29ce484222325ull;
-	sig = PanelTraceOutFix329Hash(sig, lane + 0x3271ull);
-	sig = PanelTraceOutFix329Hash(sig, op);
-	sig = PanelTraceOutFix329Hash(sig, direction);
-	sig = PanelTraceOutFix329Hash(sig, src_width);
-	sig = PanelTraceOutFix329Hash(sig, src_height);
-	sig = PanelTraceOutFix329Hash(sig, src_guest_format);
-	sig = PanelTraceOutFix329Hash(sig, src_pixel_format);
-	sig = PanelTraceOutFix329Hash(sig, dst_width);
-	sig = PanelTraceOutFix329Hash(sig, dst_height);
-	sig = PanelTraceOutFix329Hash(sig, dst_guest_format);
-	sig = PanelTraceOutFix329Hash(sig, dst_pixel_format);
-	sig = PanelTraceOutFix329Hash(sig, mip);
-	sig = PanelTraceOutFix329Hash(sig, layer);
-	sig = PanelTraceOutFix329Hash(sig, clear_class);
-	sig = PanelTraceOutFix329Hash(sig, path);
+	sig = PanelTraceOutFix330Hash(sig, lane + 0x3271ull);
+	sig = PanelTraceOutFix330Hash(sig, op);
+	sig = PanelTraceOutFix330Hash(sig, direction);
+	sig = PanelTraceOutFix330Hash(sig, src_width);
+	sig = PanelTraceOutFix330Hash(sig, src_height);
+	sig = PanelTraceOutFix330Hash(sig, src_guest_format);
+	sig = PanelTraceOutFix330Hash(sig, src_pixel_format);
+	sig = PanelTraceOutFix330Hash(sig, dst_width);
+	sig = PanelTraceOutFix330Hash(sig, dst_height);
+	sig = PanelTraceOutFix330Hash(sig, dst_guest_format);
+	sig = PanelTraceOutFix330Hash(sig, dst_pixel_format);
+	sig = PanelTraceOutFix330Hash(sig, mip);
+	sig = PanelTraceOutFix330Hash(sig, layer);
+	sig = PanelTraceOutFix330Hash(sig, clear_class);
+	sig = PanelTraceOutFix330Hash(sig, path);
 	return sig;
 }
-struct PanelTraceOut329CacheState {
+struct PanelTraceOut330CacheState {
 	uint64_t episode = 0;
-	uint64_t counts_ep[kPanelOut329LaneCount]
-	                  [kPanelOut329CacheOpCount] = {};
-	uint64_t counts_session[kPanelOut329LaneCount]
-	                       [kPanelOut329CacheOpCount] = {};
-	PanelTraceOut329Registry<kPanelOut329CacheDistinctCap,
-	                         kPanelOut329CacheTableSize>
-	    registries[kPanelOut329LaneCount];
+	uint64_t counts_ep[kPanelOut330LaneCount]
+	                  [kPanelOut330CacheOpCount] = {};
+	uint64_t counts_session[kPanelOut330LaneCount]
+	                       [kPanelOut330CacheOpCount] = {};
+	PanelTraceOut330Registry<kPanelOut330CacheDistinctCap,
+	                         kPanelOut330CacheTableSize>
+	    registries[kPanelOut330LaneCount];
 
 	void Begin(uint64_t ep) noexcept {
 		if (ep == episode) {
 			return;
 		}
 		episode = ep;
-		for (uint64_t lane = 0; lane < kPanelOut329LaneCount;
+		for (uint64_t lane = 0; lane < kPanelOut330LaneCount;
 		     lane++) {
 			for (uint64_t op = 0;
-			     op < kPanelOut329CacheOpCount; op++) {
+			     op < kPanelOut330CacheOpCount; op++) {
 				counts_ep[lane][op] = 0;
 			}
 			registries[lane].Begin(ep);
 		}
 	}
-	PanelTraceOut329Registry<kPanelOut329CacheDistinctCap,
-	                         kPanelOut329CacheTableSize>::Offer
+	PanelTraceOut330Registry<kPanelOut330CacheDistinctCap,
+	                         kPanelOut330CacheTableSize>::Offer
 	Offer(uint64_t ep, uint64_t lane, uint64_t op, uint64_t sig,
 	      uint64_t& occ_out) noexcept {
 		Begin(ep);
@@ -3518,9 +3762,9 @@ struct PanelTraceOut329CacheState {
 		++counts_session[lane][op];
 		return registries[lane].OfferSig(
 		    ep, sig, false, false, false, 0, -1, -1,
-		    kPanelOut329CacheLogCapEpisode,
-		    kPanelOut329CacheLogCapEpisode, 0,
-		    kPanelOut329CacheLogCapSession, occ_out);
+		    kPanelOut330CacheLogCapEpisode,
+		    kPanelOut330CacheLogCapEpisode, 0,
+		    kPanelOut330CacheLogCapSession, occ_out);
 	}
 };
 // Shared cache counters for the draw-TU outsummary: the
@@ -3528,43 +3772,43 @@ struct PanelTraceOut329CacheState {
 // snapshots. Episode tag guards stale counts: a summary
 // whose episode differs from the tag prints cache_ep as
 // the tag and zero counts, never the previous episode's.
-inline std::atomic<uint64_t> g_panel_out329_cache_episode {0};
+inline std::atomic<uint64_t> g_panel_out330_cache_episode {0};
 inline std::atomic<uint64_t>
-    g_panel_out329_cache_ep[kPanelOut329LaneCount]
-                           [kPanelOut329CacheOpCount] {};
+    g_panel_out330_cache_ep[kPanelOut330LaneCount]
+                           [kPanelOut330CacheOpCount] {};
 inline std::atomic<uint64_t>
-    g_panel_out329_cache_session[kPanelOut329LaneCount]
-                                [kPanelOut329CacheOpCount] {};
+    g_panel_out330_cache_session[kPanelOut330LaneCount]
+                                [kPanelOut330CacheOpCount] {};
 inline std::atomic<uint64_t>
-    g_panel_out329_cache_logged_ep[kPanelOut329LaneCount] {};
+    g_panel_out330_cache_logged_ep[kPanelOut330LaneCount] {};
 inline std::atomic<uint64_t>
-    g_panel_out329_cache_overflow_ep[kPanelOut329LaneCount] {};
+    g_panel_out330_cache_overflow_ep[kPanelOut330LaneCount] {};
 inline std::atomic<uint64_t>
-    g_panel_out329_cache_full[kPanelOut329LaneCount] {};
-inline void PanelTraceOut329PublishCache(
-    const PanelTraceOut329CacheState& state) noexcept {
-	for (uint64_t lane = 0; lane < kPanelOut329LaneCount;
+    g_panel_out330_cache_full[kPanelOut330LaneCount] {};
+inline void PanelTraceOut330PublishCache(
+    const PanelTraceOut330CacheState& state) noexcept {
+	for (uint64_t lane = 0; lane < kPanelOut330LaneCount;
 	     lane++) {
-		for (uint64_t op = 0; op < kPanelOut329CacheOpCount;
+		for (uint64_t op = 0; op < kPanelOut330CacheOpCount;
 		     op++) {
-			g_panel_out329_cache_ep[lane][op].store(
+			g_panel_out330_cache_ep[lane][op].store(
 			    state.counts_ep[lane][op],
 			    std::memory_order_relaxed);
-			g_panel_out329_cache_session[lane][op].store(
+			g_panel_out330_cache_session[lane][op].store(
 			    state.counts_session[lane][op],
 			    std::memory_order_relaxed);
 		}
-		g_panel_out329_cache_logged_ep[lane].store(
+		g_panel_out330_cache_logged_ep[lane].store(
 		    state.registries[lane].logged_ep,
 		    std::memory_order_relaxed);
-		g_panel_out329_cache_overflow_ep[lane].store(
+		g_panel_out330_cache_overflow_ep[lane].store(
 		    state.registries[lane].overflow_distinct_ep,
 		    std::memory_order_relaxed);
-		g_panel_out329_cache_full[lane].store(
+		g_panel_out330_cache_full[lane].store(
 		    state.registries[lane].registry_full ? 1 : 0,
 		    std::memory_order_relaxed);
 	}
-	g_panel_out329_cache_episode.store(
+	g_panel_out330_cache_episode.store(
 	    state.episode, std::memory_order_release);
 }
 // Census-bypass state (CopyDepthToColor /
@@ -3574,15 +3818,15 @@ inline void PanelTraceOut329PublishCache(
 // MarkGpuWritten, so a resolve appears in both censuses;
 // decode must not double-count it as independent compute
 // evidence.
-struct PanelTraceOut329BypassState {
+struct PanelTraceOut330BypassState {
 	uint64_t episode          = 0;
 	uint64_t copydepth_ep     = 0;
 	uint64_t copydepth_session = 0;
 	uint64_t resolve_ep       = 0;
 	uint64_t resolve_session  = 0;
 	uint64_t exact_ep         = 0;
-	PanelTraceOut329Registry<kPanelOut329CacheDistinctCap,
-	                         kPanelOut329CacheTableSize>
+	PanelTraceOut330Registry<kPanelOut330CacheDistinctCap,
+	                         kPanelOut330CacheTableSize>
 	    registry;
 
 	void Begin(uint64_t ep) noexcept {
@@ -3598,8 +3842,8 @@ struct PanelTraceOut329BypassState {
 	// kind 0 copydepth, 1 resolve. exact = src or dst is
 	// an exact lane extent. Returns registry decision
 	// (Repeat when not exact: counted, never logged).
-	PanelTraceOut329Registry<kPanelOut329CacheDistinctCap,
-	                         kPanelOut329CacheTableSize>::Offer
+	PanelTraceOut330Registry<kPanelOut330CacheDistinctCap,
+	                         kPanelOut330CacheTableSize>::Offer
 	Offer(uint64_t ep, uint64_t kind, bool exact, uint64_t sig,
 	      uint64_t& occ_out) noexcept {
 		Begin(ep);
@@ -3612,16 +3856,16 @@ struct PanelTraceOut329BypassState {
 			++resolve_session;
 		}
 		if (!exact) {
-			return PanelTraceOut329Registry<
-			    kPanelOut329CacheDistinctCap,
-			    kPanelOut329CacheTableSize>::Offer::Repeat;
+			return PanelTraceOut330Registry<
+			    kPanelOut330CacheDistinctCap,
+			    kPanelOut330CacheTableSize>::Offer::Repeat;
 		}
 		++exact_ep;
 		return registry.OfferSig(
 		    ep, sig, false, false, false, 0, -1, -1,
-		    kPanelOut329BypassLogCapEpisode,
-		    kPanelOut329BypassLogCapEpisode, 0,
-		    kPanelOut329BypassLogCapSession, occ_out);
+		    kPanelOut330BypassLogCapEpisode,
+		    kPanelOut330BypassLogCapEpisode, 0,
+		    kPanelOut330BypassLogCapSession, occ_out);
 	}
 };
 

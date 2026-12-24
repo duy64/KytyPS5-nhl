@@ -2453,9 +2453,9 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		     address, tick, point, hash_seq] {
 			    download.Invalidate(offset, total_size);
 			    const auto* host = static_cast<const uint8_t*>(mapped);
-			    uint64_t exact = 0, near = 0, nonzero = 0;
+			    uint64_t exact = 0, near_magenta = 0, nonzero = 0;
 			    Common::Experiments::MagentaTexelCensus(
-			        host, total_size, exact, near, nonzero);
+			        host, total_size, exact, near_magenta, nonzero);
 			    char layer_exact[128] = {};
 			    size_t len            = 0;
 			    for (uint32_t layer = 0; layer < layers; layer++) {
@@ -2484,7 +2484,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        static_cast<unsigned long long>(address), layers,
 			        static_cast<unsigned long long>(tick),
 			        static_cast<unsigned long long>(exact),
-			        static_cast<unsigned long long>(near),
+			        static_cast<unsigned long long>(near_magenta),
 			        static_cast<unsigned long long>(nonzero), layer_exact,
 			        static_cast<unsigned long long>(
 			            Common::Experiments::MagentaBytesHash(host,

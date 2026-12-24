@@ -4928,6 +4928,12 @@ bool TextureCache::CanDownload(const Image& image) const {
 	       info.LinearSize() != 0;
 }
 
+// Forward decl (#330): definition sits with ClearImage below;
+// UploadImage (above it) also logs into the witness.
+static void MagentaWitnessClearLog(const char* kind, uint64_t addr,
+                                   uint32_t width, uint32_t height,
+                                   uint32_t guest_format, uint64_t extra);
+
 void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_offset) {
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageUpload);
 	MagentaWitnessClearLog(

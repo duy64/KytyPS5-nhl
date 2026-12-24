@@ -1117,9 +1117,9 @@ inline int MagentaRegisterStrip(uint64_t addr) noexcept {
 // A>200 (same both orders). Full scan, no sampling: a sampled
 // count's worst-case miss is the logo quad itself.
 inline void MagentaTexelCensus(const uint8_t* data, uint64_t size,
-                               uint64_t& exact, uint64_t& near,
+                               uint64_t& exact, uint64_t& near_magenta,
                                uint64_t& nonzero) noexcept {
-	exact = near = nonzero = 0;
+	exact = near_magenta = nonzero = 0;
 	if (data == nullptr) {
 		return;
 	}
@@ -1139,7 +1139,7 @@ inline void MagentaTexelCensus(const uint8_t* data, uint64_t size,
 		const uint32_t c2 = (dword >> 16u) & 0xffu;
 		const uint32_t c3 = (dword >> 24u) & 0xffu;
 		if (c0 > 200 && c1 < 55 && c2 > 200 && c3 > 200) {
-			++near;
+			++near_magenta;
 		}
 	}
 }

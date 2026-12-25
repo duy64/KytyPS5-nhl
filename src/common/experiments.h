@@ -307,7 +307,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix334;
+// Board-composite g71/g62 registries (#311 outfix335;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -413,7 +413,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix334):
+// Board-composite g62 draw-request witness (#312 outfix335):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -539,7 +539,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix334): boards 196
+// Force-magenta per-draw bisect (#329 outfix335): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -1133,7 +1133,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix334): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix335): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -1437,7 +1437,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix334): #331 proved the g182
+// Widened panel census (#332 outfix335): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -1835,7 +1835,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix334): #332 panel census saw
+// Widened writer census (#333 outfix335): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -2343,20 +2343,23 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Geometry-selected frame witness (#334 outfix334): #333 proved
-// only shared layers are ever bound into the board surfaces in
-// hooked lanes; census/dedup cannot say which quad covers the
-// logo slot. This core selects ONE full frame per board episode
-// (frame boundary = GetFrameNum change in the draw TU; capture
-// starts on the first draw of the frame after the episode is
-// seen, ends on the first draw of the next frame) and the draw
-// TU dumps EVERY draw in the target lanes, no dedup, cap 8000
-// draws/frame with overflow counted, up to 3 episodes. A frame
-// with zero board-lane draws retries (cap 2) on a later frame of
-// the same episode; seek/capture timeouts end incomplete and are
-// counted, never silently complete. Rider counters (episode
-// window only, fed by the draw TU): refused draws by lane
-// (prepare_fail split out). Predicated discards and guest
+// Burst-triggered frame witness (#335 outfix335, supersedes the
+// #334 episode/frame selection): #333 proved only shared layers
+// are ever bound into the board surfaces in hooked lanes;
+// census/dedup cannot say which quad covers the logo slot. #334
+// captured the frame after board-episode publish and got board=0
+// in all 6 captures: episode publish is harness-triggered after
+// the board is already on screen, so the redraw burst is past and
+// later frames composite the cached panel with zero board-lane
+// redraws. This core therefore triggers on the burst itself: the
+// first board-lane draw after a quiet gap starts a capture that
+// records EVERY board-lane draw (no dedup) plus screen-lane
+// composite/present draws, ending on a quiet gap or caps. Only a
+// burst with >= kQualifyBoard board draws counts toward the 3
+// captures (complete=1); smaller bursts end complete=0 and do not
+// consume a slot, attempts capped so menu UI cannot exhaust the
+// session. Rider counters (fed by the draw TU): refused draws by
+// lane (prepare_fail split out). Predicated discards and guest
 // compute dispatch have NO hook in the staged files:
 // predicated_hooked/compute_hooked stay 0 and silence there
 // acquits nothing.
@@ -2478,21 +2481,22 @@ inline void FrameWitnessBandCensus(const uint8_t* data,
 	}
 }
 struct FrameWitnessState {
-	static constexpr uint32_t kMaxDraws    = 8000;
-	static constexpr uint32_t kMaxCaptures = 3;
-	static constexpr uint32_t kMaxRetries  = 2;
-	static constexpr int64_t  kSeekMs      = 8000;
-	static constexpr int64_t  kCaptureMs   = 2000;
-	static constexpr uint64_t kByteCap     = 64ull << 20;
-	// phase: 0 idle, 1 seeking (wait frame boundary), 2 capturing
+	static constexpr uint32_t kMaxDraws     = 16000;
+	static constexpr uint32_t kMaxCaptures  = 3;
+	static constexpr uint32_t kMaxAttempts  = 12;
+	static constexpr uint64_t kQualifyBoard = 500;
+	static constexpr int64_t  kQuietStartMs = 2000;
+	static constexpr int64_t  kQuietEndMs   = 750;
+	static constexpr int64_t  kCaptureMs    = 10000;
+	static constexpr uint64_t kByteCap      = 96ull << 20;
+	// phase: 0 idle (watching for burst onset), 2 capturing
 	uint32_t phase          = 0;
 	uint64_t seen_episode   = 0;
 	uint64_t episode        = 0;
 	uint32_t captures_done  = 0;
-	uint32_t retries        = 0;
-	int64_t  seek_start_ms  = 0;
+	uint32_t attempts       = 0;
 	int64_t  capture_start_ms = 0;
-	int64_t  seek_frame     = -1;
+	int64_t  last_board_ms    = -1;
 	int64_t  capture_frame  = -1;
 	uint32_t ordinal        = 0;
 	uint64_t board_draws    = 0;
@@ -2503,85 +2507,78 @@ struct FrameWitnessState {
 	uint64_t read_fail      = 0;
 	uint64_t file_fail      = 0;
 	uint64_t present_markers = 0;
-	// Rider counters, episode window only. Index lane+1.
+	// Rider counters. Index lane+1.
 	uint64_t refused_by_lane[6] {};
 	uint64_t prepare_fail   = 0;
 	uint32_t predicated_hooked = 0; // no hook in staged files
 	uint32_t compute_hooked    = 0; // no hook in staged files
 	int64_t  last_summary_ms   = -1;
-	// One draw offer. Sets begin/record/end/complete for the
-	// caller; record means dump this draw (ordinal pre-increment
-	// is the caller-visible ordinal via ordinal_out).
+	// One draw offer (every colour draw). Sets begin/record/end/
+	// complete for the caller; record means dump this draw
+	// (ordinal_out is the caller-visible ordinal). complete on
+	// end means the burst qualified (>= kQualifyBoard board
+	// draws) and consumed one of the kMaxCaptures slots.
 	void Offer(uint64_t episode_in, int64_t now_ms,
                int64_t frame_num, int32_t lane, bool present_marker,
                bool& begin, bool& record, bool& end,
                bool& complete, uint32_t& ordinal_out) noexcept {
 		begin = record = end = complete = false;
 		ordinal_out = 0;
+		const bool board = FrameWitnessBoardLane(lane);
 		if (phase == 0) {
-			if (episode_in == 0 || episode_in == seen_episode ||
-			    captures_done >= kMaxCaptures) {
+			if (!board) {
 				return;
 			}
-			seen_episode  = episode_in;
-			episode       = episode_in;
-			phase         = 1;
-			retries       = 0;
-			seek_start_ms = now_ms;
-			seek_frame    = frame_num;
-			return;
-		}
-		if (phase == 1) {
-			if (frame_num != seek_frame) {
-				phase            = 2;
-				capture_frame    = frame_num;
-				capture_start_ms = now_ms;
-				ordinal          = 0;
-				board_draws      = 0;
-				screen_draws     = 0;
-				overflow         = 0;
-				bytes_written    = 0;
-				bytes_skipped    = 0;
-				present_markers  = 0;
-				begin            = true;
-				// fall through: record this draw below
-			} else if (now_ms - seek_start_ms > kSeekMs) {
-				// Frame number never advanced: end incomplete,
-				// counted as a capture so the gate cannot pass
-				// on silence.
+			const bool quiet = last_board_ms < 0 ||
+			                   now_ms - last_board_ms >= kQuietStartMs;
+			last_board_ms = now_ms;
+			if (!quiet || captures_done >= kMaxCaptures ||
+			    attempts >= kMaxAttempts) {
+				return;
+			}
+			seen_episode     = episode_in;
+			episode          = episode_in;
+			phase            = 2;
+			++attempts;
+			capture_start_ms = now_ms;
+			capture_frame    = frame_num;
+			ordinal          = 0;
+			board_draws      = 0;
+			screen_draws     = 0;
+			overflow         = 0;
+			bytes_written    = 0;
+			bytes_skipped    = 0;
+			present_markers  = 0;
+			begin            = true;
+			// fall through: record this draw below
+		} else {
+			const bool quiet_end =
+			    !board && last_board_ms >= 0 &&
+			    now_ms - last_board_ms > kQuietEndMs;
+			if (quiet_end ||
+			    now_ms - capture_start_ms > kCaptureMs) {
+				end      = true;
+				complete = board_draws >= kQualifyBoard;
+				if (complete) {
+					++captures_done;
+				}
 				phase = 0;
-				++captures_done;
-				end = true;
-				return;
-			} else {
+				if (board) {
+					last_board_ms = now_ms;
+				}
 				return;
 			}
-		}
-		// phase == 2
-		if (frame_num != capture_frame) {
-			end = true;
-			if (board_draws == 0 && retries < kMaxRetries) {
-				++retries;
-				phase         = 1;
-				seek_start_ms = now_ms;
-				seek_frame    = frame_num;
-			} else {
-				complete = board_draws != 0;
-				phase    = 0;
-				++captures_done;
+			if (board) {
+				last_board_ms = now_ms;
 			}
-			return;
-		}
-		if (now_ms - capture_start_ms > kCaptureMs) {
-			end   = true;
-			phase = 0;
-			++captures_done;
-			return;
 		}
 		if (present_marker) {
 			++present_markers;
 		}
-		if (lane < 0) {
+		// Record board-lane draws and composite/present screen
+		// draws only; other screen draws are scene volume the
+		// #334 dump proved useless (277 MB, board=0).
+		if (!board && !(lane == 3 && present_marker)) {
 			return;
 		}
 		if (ordinal >= kMaxDraws) {
@@ -2590,7 +2587,7 @@ struct FrameWitnessState {
 		}
 		ordinal_out = ordinal++;
 		record      = true;
-		if (FrameWitnessBoardLane(lane)) {
+		if (board) {
 			++board_draws;
 		} else {
 			++screen_draws;
@@ -2621,7 +2618,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix334):
+// Board-episode-forced g62 bind_draw witness (#315 outfix335):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -2691,7 +2688,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix334): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix335): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -2772,7 +2769,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix334; content witness core below the census):
+// outfix335; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -2972,7 +2969,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix334):
+// Descriptor-buffer content witness (#317 outfix335):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -3165,7 +3162,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix334):
+// PS/sampler/RT state witness (#318 outfix335):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -3335,7 +3332,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix334):
+// Big descriptor-buffer content witness (#320 outfix335):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -3577,7 +3574,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix334): #320 verdict
+// GPU-side v0.4 witness (#321 outfix335): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -4617,7 +4614,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix334):
+// Exact-extent scene/mid discriminator (#327 outfix335):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

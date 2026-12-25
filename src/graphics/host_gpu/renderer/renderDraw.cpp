@@ -7071,6 +7071,20 @@ static void PanelCensusDraw(uint64_t ps_hash, uint64_t vs_hash,
 	key.instance_count = instance_count;
 	key.color_count    = color_count;
 	key.ps_active      = ps_active;
+	key.vp_x = static_cast<int32_t>(draw_state.viewport_x);
+	key.vp_y = static_cast<int32_t>(draw_state.viewport_y);
+	key.vp_w = static_cast<int32_t>(draw_state.viewport_w);
+	key.vp_h = static_cast<int32_t>(draw_state.viewport_h);
+	key.sc_l = draw_state.scissor_left;
+	key.sc_t = draw_state.scissor_top;
+	key.sc_r = draw_state.scissor_right;
+	key.sc_b = draw_state.scissor_bottom;
+	key.blend_enable = draw_state.blend_enable;
+	key.blend_src    = draw_state.blend_src;
+	key.blend_dst    = draw_state.blend_dst;
+	key.blend_comb   = draw_state.blend_comb;
+	key.cull_front   = draw_state.cull_front;
+	key.cull_back    = draw_state.cull_back;
 	uint32_t bindings_total = 0;
 	const auto add_binding = [&](uint32_t lane, uint32_t slot, int64_t root,
 	                             const TextureBinding* binding) {

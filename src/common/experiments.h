@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <initializer_list>
 
 namespace Common::Experiments {
@@ -306,7 +307,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix332;
+// Board-composite g71/g62 registries (#311 outfix333;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -412,7 +413,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix332):
+// Board-composite g62 draw-request witness (#312 outfix333):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -538,7 +539,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix332): boards 196
+// Force-magenta per-draw bisect (#329 outfix333): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -563,6 +564,11 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // panel census: every draw into the 1440x1232 panel, any PS/VS,
 // distinct-signature first-sight over ALL ps_img + table_images
 // bindings; log-only, arm runs MODE=0 so nothing paints).
+// KYTY_MAGENTA_WRITERCENSUS 0=off (default) 1=on (#333 widened
+// writer census: every writer to 1440x1232/832x112/1440x112/
+// 196x100 from session start -- draws, depth-copy, resolve,
+// cache copy/clear/upload/materialize/refresh/storage/gpu-mark,
+// refused lanes; rings dumped on episode publish; log-only).
 // Code defaults
 // keep the #328 icon-strip selector (ps ed2e822d, exact 832x112,
 // index 6) except the gate; the arm sets its selector explicitly.
@@ -582,6 +588,7 @@ struct MagentaConfig {
 	uint32_t census      = 1;
 	uint32_t witness     = 1;
 	uint32_t panel_census = 0;    // #332, default off
+	uint32_t writer_census = 0;   // #333, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -641,7 +648,8 @@ struct MagentaConfig {
                                                       const char* witness_s = nullptr,
                                                       const char* sample_format_s = nullptr,
                                                       const char* sample_size_s = nullptr,
-                                                      const char* panelcensus_s = nullptr) noexcept {
+                                                      const char* panelcensus_s = nullptr,
+                                                      const char* writercensus_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -781,6 +789,13 @@ struct MagentaConfig {
 			cfg.panel_census = static_cast<uint32_t>(value);
 		}
 	}
+	if (writercensus_s != nullptr) {
+		if (!MagentaParseU64(writercensus_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.writer_census = static_cast<uint32_t>(value);
+		}
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -796,7 +811,8 @@ struct MagentaConfig {
 		cfg.mode         = 0;
 		cfg.census       = 0;
 		cfg.witness      = 0;
-		cfg.panel_census = 0;
+		cfg.panel_census  = 0;
+		cfg.writer_census = 0;
 	}
 	return cfg;
 }
@@ -1100,7 +1116,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix332): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix333): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -1404,7 +1420,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix332): #331 proved the g182
+// Widened panel census (#332 outfix333): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -1802,7 +1818,515 @@ struct PanelCellLogState {
 	}
 };
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix332):
+// Widened writer census (#333 outfix333): #332 panel census saw
+// only shared layers (246 distinct, no crest candidate, no
+// table_images lane, null/z1 none) and its 962 overflow accrued
+// entirely pre-episode -- pre-episode construction of the strip
+// surfaces was the hole. This core records EVERY writer to the
+// four board extents (1440x1232 panel, 832x112, 1440x112,
+// 196x100) from session start, before any episode trigger:
+// draws (all ps_img + table_images bindings, geometry, indirect
+// args), depth-copy, resolve, cache copy/copy-mip/clear/upload/
+// initialize/materialize/refresh/storage-bind/gpu-mark, and
+// refused draw lanes reachable in the draw TU. Signature table
+// is lane-partitioned (panel 512 / 832 384 / 1440x112 320 /
+// 196x100 192 / non-draw+refused 128 = 1536) with NO pre-episode
+// sub-cap, so menus cannot burn a sparse lane's table and the
+// #332 overflow mode cannot recur silently: overflow is counted
+// per partition. First-sight immediate logging is partitioned
+// (256/192/160/96/64 = 768, pre-episode at most 256); every
+// first sight (logged or not) is retained in a first-sight ring
+// and refused/non-draw/overflow events in an event ring, both
+// dumped oldest-first on board-episode publish (<=384 lines per
+// episode, <=768/session, truncation counted, pending entries
+// stay for the next dump). Per-episode detail: first 8 draws
+// per lane, session cap 128. Summary <=1/60 s. Content hash is
+// NOT in the signature; the draw TU hashes bindings (<=16 KiB
+// prefix) only on logged lines, as #332. storage_bind/gpu_mark
+// are write INTENT, not proof of write. Compute dispatch, the
+// blit helper, guest CPU/DMA writes and CP-predicated draws have
+// no hook in the staged files: silence there acquits nothing.
+enum WriterKind : uint32_t {
+	WriterDraw         = 0,
+	WriterDepthCopy    = 1,
+	WriterResolve      = 2,
+	WriterCopy         = 3,
+	WriterCopyMip      = 4,
+	WriterClear        = 5,
+	WriterUpload       = 6,
+	WriterInitialize   = 7,
+	WriterMaterialize  = 8,
+	WriterRefresh      = 9,
+	WriterStorageBind  = 10,
+	WriterGpuMark      = 11,
+	WriterRefused      = 12,
+	WriterKindCount    = 13,
+};
+[[nodiscard]] inline const char* WriterKindName(uint32_t kind) noexcept {
+	static const char* names[WriterKindCount] = {
+	    "draw",     "depth_copy", "resolve",  "copy",    "copy_mip",
+	    "clear",    "upload",     "initialize", "materialize", "refresh",
+	    "storage_bind", "gpu_mark", "refused"};
+	return kind < WriterKindCount ? names[kind] : "?";
+}
+// Refused subkinds (WriterRefused subkind field).
+enum WriterRefusedSub : uint32_t {
+	WriterRefusedZeroIndex        = 0,
+	WriterRefusedZeroAuto         = 1,
+	WriterRefusedMeshZero         = 2,
+	WriterRefusedDbgSkip          = 3,
+	WriterRefusedInvalidVs        = 4,
+	WriterRefusedTopology         = 5,
+	WriterRefusedPrepareFail      = 6,
+	WriterRefusedRectList         = 7,
+	WriterRefusedMetadataConsumed = 8,
+	WriterRefusedDepthCopyConsumed = 9,
+	WriterRefusedEmitNull         = 10,
+	WriterRefusedIndirect         = 11,
+};
+[[nodiscard]] inline const char* WriterRefusedName(uint32_t sub) noexcept {
+	static const char* names[] = {
+	    "zero_index", "zero_auto", "mesh_zero", "dbg_skip",
+	    "invalid_vs", "topology", "prepare_fail", "rect_list",
+	    "metadata_consumed", "depthcopy_consumed", "emit_null",
+	    "indirect_refused"};
+	return sub < 12 ? names[sub] : "?";
+}
+// Extent lane: 0 panel, 1 832x112, 2 1440x112, 3 196x100, -1 other.
+[[nodiscard]] inline constexpr int32_t WriterExtentLane(uint32_t w,
+                                                        uint32_t h) noexcept {
+	if (w == 1440 && h == 1232) {
+		return 0;
+	}
+	if (w == 832 && h == 112) {
+		return 1;
+	}
+	if (w == 1440 && h == 112) {
+		return 2;
+	}
+	if (w == 196 && h == 100) {
+		return 3;
+	}
+	return -1;
+}
+struct WriterCensusKey {
+	static constexpr uint32_t kMaxBindings = 32;
+	uint32_t kind    = 0;
+	uint32_t subkind = 0; // refused sub / copy_out=1 / resolve_same=1
+	int32_t  lane    = -1;
+	uint64_t dst_addr = 0;
+	uint64_t dst_size = 0;
+	uint32_t dst_fmt  = 0;
+	uint32_t dst_w    = 0;
+	uint32_t dst_h    = 0;
+	uint64_t src_addr = 0;
+	uint64_t src_size = 0;
+	uint32_t src_fmt  = 0;
+	uint32_t src_w    = 0;
+	uint32_t src_h    = 0;
+	uint32_t mip = 0, layer = 0;
+	uint64_t clear_class = 0;
+	uint64_t path        = 0;
+	uint64_t ps_hash = 0;
+	uint64_t vs_hash = 0;
+	uint32_t index_count    = 0;
+	uint32_t instance_count = 0;
+	uint32_t first_instance = 0;
+	int32_t  vertex_offset  = 0;
+	uint32_t first_vertex   = 0;
+	bool     indexed        = false;
+	bool     indirect       = false;
+	uint64_t indirect_args  = 0;
+	uint64_t indirect_count_addr = 0;
+	uint32_t indirect_stride     = 0;
+	uint32_t indirect_max_count  = 0;
+	bool     indirect_indexed    = false;
+	uint32_t color_count = 0;
+	bool     ps_active   = false;
+	int32_t  vp_x = 0, vp_y = 0, vp_w = 0, vp_h = 0;
+	int32_t  sc_l = 0, sc_t = 0, sc_r = 0, sc_b = 0;
+	bool     blend_enable = false;
+	uint32_t blend_src = 0, blend_dst = 0, blend_comb = 0;
+	bool     cull_front = false, cull_back = false;
+	uint32_t binding_count  = 0;
+	bool     bindings_trunc = false;
+	uint64_t bindings_hash  = 0;
+	PanelCensusBinding bindings[kMaxBindings] {};
+	[[nodiscard]] bool operator==(const WriterCensusKey& o) const noexcept {
+		if (kind != o.kind || subkind != o.subkind || lane != o.lane ||
+		    dst_addr != o.dst_addr || dst_size != o.dst_size ||
+		    dst_fmt != o.dst_fmt || dst_w != o.dst_w || dst_h != o.dst_h ||
+		    src_addr != o.src_addr || src_size != o.src_size ||
+		    src_fmt != o.src_fmt || src_w != o.src_w || src_h != o.src_h ||
+		    mip != o.mip || layer != o.layer ||
+		    clear_class != o.clear_class || path != o.path ||
+		    ps_hash != o.ps_hash || vs_hash != o.vs_hash ||
+		    index_count != o.index_count ||
+		    instance_count != o.instance_count ||
+		    first_instance != o.first_instance ||
+		    vertex_offset != o.vertex_offset ||
+		    first_vertex != o.first_vertex || indexed != o.indexed ||
+		    indirect != o.indirect || indirect_args != o.indirect_args ||
+		    indirect_count_addr != o.indirect_count_addr ||
+		    indirect_stride != o.indirect_stride ||
+		    indirect_max_count != o.indirect_max_count ||
+		    indirect_indexed != o.indirect_indexed ||
+		    color_count != o.color_count || ps_active != o.ps_active ||
+		    vp_x != o.vp_x || vp_y != o.vp_y || vp_w != o.vp_w ||
+		    vp_h != o.vp_h || sc_l != o.sc_l || sc_t != o.sc_t ||
+		    sc_r != o.sc_r || sc_b != o.sc_b ||
+		    blend_enable != o.blend_enable || blend_src != o.blend_src ||
+		    blend_dst != o.blend_dst || blend_comb != o.blend_comb ||
+		    cull_front != o.cull_front || cull_back != o.cull_back ||
+		    binding_count != o.binding_count ||
+		    bindings_trunc != o.bindings_trunc ||
+		    bindings_hash != o.bindings_hash) {
+			return false;
+		}
+		for (uint32_t i = 0; i < binding_count; i++) {
+			if (!(bindings[i] == o.bindings[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+struct WriterRingEntry {
+	uint64_t seq       = 0;
+	uint64_t tick      = 0;
+	uint64_t episode   = 0;
+	uint64_t sig_count = 0;
+	bool     logged    = false; // already printed immediately
+	WriterCensusKey key {};
+};
+// Bounded ring, oldest-first dump cursor by seq. Wrap eviction of
+// an undumped, unlogged entry is counted (evicted_undumped),
+// never silent.
+template <uint32_t Cap>
+struct WriterRing {
+	WriterRingEntry entries[Cap] {};
+	uint32_t head  = 0; // next write slot
+	uint32_t count = 0;
+	uint64_t pushed           = 0;
+	uint64_t wrapped          = 0;
+	uint64_t evicted_undumped = 0;
+	uint64_t dump_cursor_seq  = 0;
+	uint64_t dumped           = 0;
+	uint64_t skipped_logged   = 0;
+	void Push(const WriterRingEntry& entry) noexcept {
+		if (count == Cap) {
+			const WriterRingEntry& old = entries[head];
+			if (old.seq > dump_cursor_seq && !old.logged) {
+				++evicted_undumped;
+			}
+			++wrapped;
+		} else {
+			++count;
+		}
+		entries[head] = entry;
+		head          = (head + 1) % Cap;
+		++pushed;
+	}
+	[[nodiscard]] const WriterRingEntry* OldestPending() const noexcept {
+		const uint32_t start = (head + Cap - count) % Cap;
+		for (uint32_t i = 0; i < count; i++) {
+			const WriterRingEntry& e = entries[(start + i) % Cap];
+			if (e.seq > dump_cursor_seq) {
+				return &e;
+			}
+		}
+		return nullptr;
+	}
+	// Advance cursor past logged entries (counted as skipped);
+	// returns the next unlogged pending entry or nullptr.
+	const WriterRingEntry* NextUnlogged() noexcept {
+		for (;;) {
+			const WriterRingEntry* e = OldestPending();
+			if (e == nullptr) {
+				return nullptr;
+			}
+			if (!e->logged) {
+				return e;
+			}
+			dump_cursor_seq = e->seq;
+			++skipped_logged;
+		}
+	}
+	void MarkDumped(uint64_t seq) noexcept {
+		dump_cursor_seq = seq;
+		++dumped;
+	}
+	[[nodiscard]] uint64_t PendingUnlogged() const noexcept {
+		uint64_t n        = 0;
+		const uint32_t start = (head + Cap - count) % Cap;
+		for (uint32_t i = 0; i < count; i++) {
+			const WriterRingEntry& e = entries[(start + i) % Cap];
+			if (e.seq > dump_cursor_seq && !e.logged) {
+				++n;
+			}
+		}
+		return n;
+	}
+};
+struct WriterCensusState {
+	static constexpr uint32_t kSigCap       = 1536;
+	static constexpr uint32_t kPartCount    = 5; // 4 lanes + non-draw
+	static constexpr uint32_t kPartCap[kPartCount]     = {512, 384, 320, 192, 128};
+	static constexpr uint32_t kFirstLogPart[kPartCount] = {256, 192, 160, 96, 64};
+	static constexpr uint32_t kFirstLogCap  = 768;
+	static constexpr uint32_t kPreFirstLogCap = 256;
+	static constexpr uint32_t kDetailPerLaneEpisode = 8;
+	static constexpr uint32_t kDetailCap    = 128;
+	static constexpr uint32_t kDumpPerEpisode = 384;
+	static constexpr uint32_t kDumpCap      = 768;
+	static constexpr uint32_t kRtCap        = 256;
+	static constexpr uint32_t kOverflowRingPerPart = 32;
+	static constexpr uint64_t kHashCapBytes = 16384;
+	WriterCensusKey keys[kSigCap] {};
+	uint64_t        counts[kSigCap] {};
+	uint64_t        last_episode_seen[kSigCap] {};
+	uint32_t        key_count = 0;
+	uint32_t        part_count[kPartCount] {};
+	uint64_t        part_overflow[kPartCount] {};
+	uint32_t        first_logged_part[kPartCount] {};
+	uint32_t        overflow_ring_pushed[kPartCount] {};
+	uint64_t        total = 0;
+	uint64_t        seq_counter = 0;
+	uint64_t        lane_total[4] {};
+	uint64_t        kind_total[WriterKindCount] {};
+	uint64_t        refused_total   = 0;
+	uint64_t        refused_unknown = 0; // lane unknown (addr unseen)
+	uint32_t        first_logged    = 0;
+	uint32_t        pre_first_logged = 0;
+	uint32_t        detail_logged   = 0;
+	uint64_t        detail_episode  = 0;
+	uint32_t        ep_lane_pos[4] {};
+	bool            armed           = false;
+	uint64_t        last_episode    = 0;
+	uint64_t        dump_episode    = 0;
+	uint32_t        dump_budget     = 0;
+	uint64_t        dump_trunc      = 0; // pending beyond per-episode cap
+	uint64_t        rt_addrs[kRtCap] {};
+	int32_t         rt_lanes[kRtCap] {};
+	uint32_t        rt_count    = 0;
+	uint64_t        rt_overflow = 0;
+	int64_t         last_summary_ms = -1;
+	WriterRing<1664> first_ring; // every first sight, logged or not
+	WriterRing<512>  event_ring; // refused/non-draw/overflow events
+	static constexpr uint32_t Partition(const WriterCensusKey& key) noexcept {
+		return key.kind == WriterDraw && key.lane >= 0
+		           ? static_cast<uint32_t>(key.lane)
+		           : 4u;
+	}
+	void RegisterRt(uint64_t addr, int32_t lane) noexcept {
+		if (addr == 0 || lane < 0 || RtLane(addr) >= 0) {
+			return;
+		}
+		if (rt_count < kRtCap) {
+			rt_addrs[rt_count] = addr;
+			rt_lanes[rt_count] = lane;
+			++rt_count;
+		} else {
+			++rt_overflow;
+		}
+	}
+	[[nodiscard]] int32_t RtLane(uint64_t addr) const noexcept {
+		for (uint32_t i = 0; i < rt_count; i++) {
+			if (rt_addrs[i] == addr) {
+				return rt_lanes[i];
+			}
+		}
+		return -1;
+	}
+	// Episode publish: arm the ring dump for this episode.
+	// Returns true once per new nonzero episode.
+	bool BeginDump(uint64_t episode) noexcept {
+		if (episode == 0 || episode == dump_episode) {
+			return false;
+		}
+		dump_episode = episode;
+		armed        = true;
+		const uint64_t dumped_total =
+		    first_ring.dumped + event_ring.dumped;
+		const uint32_t session_left =
+		    dumped_total < kDumpCap
+		        ? static_cast<uint32_t>(kDumpCap - dumped_total)
+		        : 0;
+		dump_budget = session_left < kDumpPerEpisode ? session_left
+		                                             : kDumpPerEpisode;
+		const uint64_t pending = first_ring.PendingUnlogged() +
+		                         event_ring.PendingUnlogged();
+		if (pending > dump_budget) {
+			dump_trunc += pending - dump_budget;
+		}
+		return true;
+	}
+	// Next ring entry to print (oldest seq across both rings),
+	// within the episode dump budget. Advances the cursor.
+	bool NextDump(WriterRingEntry& out) noexcept {
+		if (dump_budget == 0) {
+			return false;
+		}
+		const WriterRingEntry* a = first_ring.NextUnlogged();
+		const WriterRingEntry* b = event_ring.NextUnlogged();
+		if (a == nullptr && b == nullptr) {
+			return false;
+		}
+		if (b == nullptr || (a != nullptr && a->seq < b->seq)) {
+			out = *a;
+			first_ring.MarkDumped(a->seq);
+		} else {
+			out = *b;
+			event_ring.MarkDumped(b->seq);
+		}
+		--dump_budget;
+		return true;
+	}
+	// Returns 1 = first sight stored, 0 = known, 2 = overflow.
+	// log_out: print first-sight line now. detail_out: print
+	// per-episode detail line. seq_out: this offer's seq.
+	int Offer(const WriterCensusKey& key, uint64_t episode,
+	          uint64_t tick, uint64_t& count_out, bool& log_out,
+	          bool& detail_out, uint64_t& seq_out) noexcept {
+		++total;
+		seq_out = ++seq_counter;
+		log_out = false;
+		detail_out = false;
+		count_out = 0;
+		if (key.lane >= 0 && key.lane < 4) {
+			++lane_total[key.lane];
+		}
+		if (key.kind < WriterKindCount) {
+			++kind_total[key.kind];
+		}
+		if (key.kind == WriterRefused) {
+			++refused_total;
+			if (key.lane < 0) {
+				++refused_unknown;
+			}
+		}
+		if (episode != 0) {
+			armed = true;
+		}
+		if (episode != detail_episode) {
+			detail_episode = episode;
+			for (uint32_t& pos : ep_lane_pos) {
+				pos = 0;
+			}
+		}
+		uint32_t lane_pos = 0xffffffffu;
+		if (key.kind == WriterDraw && episode != 0 && key.lane >= 0 &&
+		    key.lane < 4) {
+			lane_pos = ep_lane_pos[key.lane]++;
+		}
+		const uint32_t part = Partition(key);
+		int            result = 2;
+		uint32_t       found  = kSigCap;
+		for (uint32_t i = 0; i < key_count; i++) {
+			if (keys[i] == key) {
+				found = i;
+				break;
+			}
+		}
+		if (found != kSigCap) {
+			count_out = ++counts[found];
+			result    = 0;
+		} else if (part_count[part] < kPartCap[part] &&
+		           key_count < kSigCap) {
+			keys[key_count]   = key;
+			counts[key_count] = 1;
+			found             = key_count;
+			++key_count;
+			++part_count[part];
+			count_out = 1;
+			result    = 1;
+			if (first_logged_part[part] < kFirstLogPart[part] &&
+			    first_logged < kFirstLogCap &&
+			    (episode != 0 || pre_first_logged < kPreFirstLogCap)) {
+				log_out = true;
+				++first_logged_part[part];
+				++first_logged;
+				if (episode == 0) {
+					++pre_first_logged;
+				}
+			}
+			WriterRingEntry entry;
+			entry.seq = seq_out;
+			entry.tick = tick;
+			entry.episode = episode;
+			entry.sig_count = 1;
+			entry.logged = log_out;
+			entry.key = key;
+			first_ring.Push(entry);
+		} else {
+			++part_overflow[part];
+			if (overflow_ring_pushed[part] < kOverflowRingPerPart) {
+				++overflow_ring_pushed[part];
+				WriterRingEntry entry;
+				entry.seq = seq_out;
+				entry.tick = tick;
+				entry.episode = episode;
+				entry.sig_count = 0;
+				entry.logged = false;
+				entry.key = key;
+				event_ring.Push(entry);
+			}
+		}
+		const bool first_in_episode =
+		    found != kSigCap && episode != 0 &&
+		    last_episode_seen[found] != episode;
+		if (found != kSigCap && episode != 0) {
+			last_episode_seen[found] = episode;
+		}
+		// Event ring: refused occurrences, non-draw first-in-
+		// episode occurrences. First sights already in first_ring.
+		if (result != 1 &&
+		    (key.kind == WriterRefused ||
+		     (key.kind != WriterDraw && first_in_episode))) {
+			WriterRingEntry entry;
+			entry.seq = seq_out;
+			entry.tick = tick;
+			entry.episode = episode;
+			entry.sig_count = count_out;
+			entry.logged = false;
+			entry.key = key;
+			event_ring.Push(entry);
+		}
+		detail_out = result != 1 && lane_pos < kDetailPerLaneEpisode &&
+		             detail_logged < kDetailCap;
+		if (detail_out) {
+			++detail_logged;
+		}
+		if (episode != 0) {
+			last_episode = episode;
+		}
+		return result;
+	}
+	[[nodiscard]] uint64_t OverflowTotal() const noexcept {
+		uint64_t n = 0;
+		for (uint64_t v : part_overflow) {
+			n += v;
+		}
+		return n;
+	}
+	bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			return false;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			return true;
+		}
+		return false;
+	}
+};
+// Shared by draw TU + cache TU; both lock the mutex around
+// Offer + printing so lines never interleave.
+inline WriterCensusState g_writer_census;
+inline std::mutex        g_writer_census_mutex;
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix333):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -1872,7 +2396,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix332): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix333): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -1953,7 +2477,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix332; content witness core below the census):
+// outfix333; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -2153,7 +2677,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix332):
+// Descriptor-buffer content witness (#317 outfix333):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -2346,7 +2870,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix332):
+// PS/sampler/RT state witness (#318 outfix333):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -2516,7 +3040,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix332):
+// Big descriptor-buffer content witness (#320 outfix333):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -2758,7 +3282,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix332): #320 verdict
+// GPU-side v0.4 witness (#321 outfix333): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -3798,7 +4322,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix332):
+// Exact-extent scene/mid discriminator (#327 outfix333):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

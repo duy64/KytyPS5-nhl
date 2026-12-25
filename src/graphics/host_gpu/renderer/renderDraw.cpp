@@ -1039,7 +1039,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw outfix332-register "
+				std::printf("NHL27PANELTRACE: src=draw outfix333-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1131,7 +1131,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw outfix332-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw outfix333-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1228,7 +1228,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 							++audit_lines;
 						}
 						std::printf(
-						    "NHL27PANELTRACE: src=draw outfix332-drawaudit "
+						    "NHL27PANELTRACE: src=draw outfix333-drawaudit "
 						    "tick=%llu occ=%llu requests=%llu surface=%s "
 						    "addr=0x%llx extent=%ux%u guestfmt=%u "
 						    "pixfmt=%u slot=%lld image_id=%u:%u "
@@ -1351,7 +1351,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "outfix332=1 "
+		            "outfix333=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3227,7 +3227,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 
 // Buffer census lane (#316, control) + descriptor
 // content witness (#317, control in #318) + PS state
-// witness (#318 outfix332):
+// witness (#318 outfix333):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3968,8 +3968,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				hex.push_back(kHex[bytes[b] & 0xfu]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-dump "
-			    "outfix332=1 wit_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw outfix333-dump "
+			    "outfix333=1 wit_seq=%llu episode=%llu "
 			    "range=v0.%u addr=0x%llx size=%llu "
 			    "index_count=%u reason=%s hash=0x%016llx "
 			    "ms=%lld matching=%llu hex=%s\n",
@@ -4087,8 +4087,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				        .target_output_mode[color.target_slot]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-psdump "
-			    "outfix332=1 ps_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw outfix333-psdump "
+			    "outfix333=1 ps_seq=%llu episode=%llu "
 			    "index_count=%u reason=%s ms=%lld matching=%llu "
 			    "tuple=0x%016llx tex_hash=0x%016llx "
 			    "desc_hash=0x%016llx blend_hash=0x%016llx "
@@ -4204,7 +4204,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    entry.addr == 0) {
 				++outfix_big.oversize;
 				std::printf(
-				    "NHL27PANELTRACE: src=draw outfix332-bigskip "
+				    "NHL27PANELTRACE: src=draw outfix333-bigskip "
 				    "episode=%llu eval=%lld range=%s "
 				    "addr=0x%llx size=%llu reason=oversize "
 				    "ms=%lld matching=%llu\n",
@@ -4341,8 +4341,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			outfix_big.read_fail_chunks += read_fail_chunks;
 			++outfix_big.summaries;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-bigsum "
-			    "outfix332=1 episode=%llu eval=%lld range=%s "
+			    "NHL27PANELTRACE: src=draw outfix333-bigsum "
+			    "outfix333=1 episode=%llu eval=%lld range=%s "
 			    "addr=0x%llx size=%llu index_count=%u ms=%lld "
 			    "matching=%llu chunks=%llu nonzero_chunks=%llu "
 			    "zero_chunks=%llu nonzero_words=%llu "
@@ -4425,8 +4425,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					}
 				}
 				std::printf(
-				    "NHL27PANELTRACE: src=draw outfix332-bigchunk "
-				    "outfix332=1 episode=%llu eval=%lld "
+				    "NHL27PANELTRACE: src=draw outfix333-bigchunk "
+				    "outfix333=1 episode=%llu eval=%lld "
 				    "range=%s chunk=%llu offset=%llu "
 				    "chunk_len=%llu hash=0x%016llx "
 				    "scan_hash=0x%016llx hash_match=%u "
@@ -4470,7 +4470,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			}
 			++outfix_big.missing;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-bigskip "
+			    "NHL27PANELTRACE: src=draw outfix333-bigskip "
 			    "episode=%llu eval=%lld range=%s "
 			    "reason=missing ms=%lld matching=%llu\n",
 			    static_cast<unsigned long long>(episode),
@@ -4546,8 +4546,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				    1, std::memory_order_relaxed);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-gpuskip "
-			    "outfix332=1 episode=%llu eval=%lld "
+			    "NHL27PANELTRACE: src=draw outfix333-gpuskip "
+			    "outfix333=1 episode=%llu eval=%lld "
 			    "reason=%s addr=0x%llx size=%llu "
 			    "host_offset=%llu host_range=%llu "
 			    "host_present=%u dst_size=%llu ms=%lld "
@@ -4616,8 +4616,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			const bool cpu_match =
 			    cpu_v04_valid && big_eval == gpu_eval;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-gpurecord "
-			    "outfix332=1 episode=%llu eval=%lld "
+			    "NHL27PANELTRACE: src=draw outfix333-gpurecord "
+			    "outfix333=1 episode=%llu eval=%lld "
 			    "addr=0x%llx size=%llu host_handle=0x%llx "
 			    "host_offset=%llu host_range=%llu "
 			    "key_hash=0x%016llx index_count=%u ms=%lld "
@@ -4698,7 +4698,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					        1, std::memory_order_relaxed);
 					    std::printf(
 					        "NHL27PANELTRACE: src=draw "
-					        "outfix332-gpusum outfix332=1 "
+					        "outfix333-gpusum outfix333=1 "
 					        "episode=%llu eval=%lld "
 					        "addr=0x%llx read_ok=0 "
 					        "read_fail_chunks=%llu\n",
@@ -4812,7 +4812,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				                std::memory_order_relaxed));
 				    std::printf(
 				        "NHL27PANELTRACE: src=draw "
-				        "outfix332-gpusum outfix332=1 "
+				        "outfix333-gpusum outfix333=1 "
 				        "episode=%llu eval=%lld addr=0x%llx "
 				        "size=%llu key_hash=0x%016llx "
 				        "index_count=%u matching=%llu "
@@ -4922,7 +4922,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					        1, std::memory_order_relaxed);
 					    std::printf(
 					        "NHL27PANELTRACE: src=draw "
-					        "outfix332-gpuchunk outfix332=1 "
+					        "outfix333-gpuchunk outfix333=1 "
 					        "episode=%llu eval=%lld "
 					        "chunk=%llu offset=%llu "
 					        "chunk_len=%llu "
@@ -4972,7 +4972,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix332-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix333-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
@@ -5055,7 +5055,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix332-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix333-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
@@ -5115,7 +5115,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix332 outfix332=1 "
+	    "NHL27PANELTRACE: src=draw outfix333 outfix333=1 "
 	    "outfix_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
@@ -5196,7 +5196,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 }
 
 // Outside census control + exact-extent discriminator
-// (#327 outfix332; pure core in experiments.h). Called for
+// (#327 outfix333; pure core in experiments.h). Called for
 // EVERY draw at the ExecutePreparedDraw hook, before the
 // composite census/witness function, after PrepareBindings
 // + PrepareGraphicsBindings. #326 verdict branch 2 in
@@ -5279,8 +5279,8 @@ static void Out332Bypass(uint64_t kind, uint64_t tick,
 		return;
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix332-bypass "
-	    "outfix332=1 episode=%llu ms=%lld tick=%llu kind=%s "
+	    "NHL27PANELTRACE: src=draw outfix333-bypass "
+	    "outfix333=1 episode=%llu ms=%lld tick=%llu kind=%s "
 	    "src=0x%llx:%ux%u:g%u dst=0x%llx:%ux%u:g%u "
 	    "src_lane=%lld dst_lane=%lld sig=0x%016llx occ=%llu "
 	    "copydepth_ep=%llu resolve_ep=%llu exact_ep=%llu "
@@ -5378,8 +5378,8 @@ static void LogOut332Summary(
 		bypass_resolve_session = g_out332_bypass.resolve_session;
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix332-outsummary "
-	    "outfix332=1 episode=%llu eval=%lld ms=%lld tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix333-outsummary "
+	    "outfix333=1 episode=%llu eval=%lld ms=%lld tick=%llu "
 	    "frame=%lld total_ep=%llu matching_ep=%llu outside_ep=%llu "
 	    "relevant_ep=%llu counteronly_ep=%llu rel_rt_addr=%llu "
 	    "rel_rt_extent=%llu rel_after=%llu rel_rt_logo=%llu "
@@ -5703,8 +5703,8 @@ static void Out332TakePending(uint64_t lane, uint64_t episode,
 	    state.pending_rt_addr, state.pending_rt_size, hash,
 	    nonzero, sample_bytes, nullptr);
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix332-%s-candafter "
-	    "outfix332=1 episode=%llu tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix333-%s-candafter "
+	    "outfix333=1 episode=%llu tick=%llu "
 	    "pshash=0x%016llx cand_order=%llu order=%llu "
 	    "draws_between=%llu rt_addr=0x%llx rt_size=%llu "
 	    "before_ok=%u before_hash=0x%016llx "
@@ -5741,7 +5741,7 @@ static void Out332TakePending(uint64_t lane, uint64_t episode,
 }
 // One exact-extent offer (#327): partition/registry/caps
 // in the pure core; first distinct signature per episode
-// logs outfix332-scene|mid, repeats never log, distinct
+// logs outfix333-scene|mid, repeats never log, distinct
 // beyond the caps counts exact overflow_distinct.
 // Logo-plausible small writers also get the stratified
 // CPU-backing cand witness (zero/stale backing =
@@ -5788,8 +5788,8 @@ static void Out332OfferDraw(
 	                  Exp::kPanelOut332LaneDistinctCap,
 	                  Exp::kPanelOut332LaneTableSize>::Offer::Log) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix332-%s "
-		    "outfix332=1 episode=%llu ms=%lld tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix333-%s "
+		    "outfix333=1 episode=%llu ms=%lld tick=%llu "
 		    "frame=%lld order=%llu order_delta=%lld "
 		    "partition=%llu bits=0x%llx pshash=0x%016llx "
 		    "vshash=0x%016llx draw=%u,%u,%u rt_count=%llu "
@@ -5858,8 +5858,8 @@ static void Out332OfferDraw(
 	    rt_addr, rt_size, rt_hash, rt_nonzero, rt_sample,
 	    &rt_chunk_list);
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix332-%s-cand "
-	    "outfix332=1 episode=%llu ms=%lld tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix333-%s-cand "
+	    "outfix333=1 episode=%llu ms=%lld tick=%llu "
 	    "frame=%lld order=%llu order_delta=%lld "
 	    "partition=%llu pshash=0x%016llx "
 	    "vshash=0x%016llx draw=%u,%u,%u rt_count=%llu "
@@ -5935,8 +5935,8 @@ static void LogOutFix332Outside(
 		    cand_state.pending_rt_size, hash, nonzero,
 		    sample_bytes, nullptr);
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix332-candafter "
-		    "outfix332=1 episode=%llu tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix333-candafter "
+		    "outfix333=1 episode=%llu tick=%llu "
 		    "pshash=0x%016llx cand_order=%llu order=%llu "
 		    "draws_between=%llu rt_addr=0x%llx rt_size=%llu "
 		    "before_ok=%u before_hash=0x%016llx "
@@ -6456,8 +6456,8 @@ static void LogOutFix332Outside(
 		    out_state.OfferRelevant(episode, bits, tier, sig, occ);
 		if (result == Exp::PanelTraceOut332State::Offer::Log) {
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix332-outdraw "
-			    "outfix332=1 episode=%llu ms=%lld tick=%llu "
+			    "NHL27PANELTRACE: src=draw outfix333-outdraw "
+			    "outfix333=1 episode=%llu ms=%lld tick=%llu "
 			    "frame=%lld order=%llu order_delta=%lld "
 			    "last_composite_frame=%lld "
 			    "last_composite_order=%llu tier=%llu "
@@ -6536,8 +6536,8 @@ static void LogOutFix332Outside(
 		    static_cast<unsigned long long>(sample));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix332-cand "
-	    "outfix332=1 episode=%llu ms=%lld tick=%llu frame=%lld "
+	    "NHL27PANELTRACE: src=draw outfix333-cand "
+	    "outfix333=1 episode=%llu ms=%lld tick=%llu frame=%lld "
 	    "order=%llu order_delta=%lld tier=%llu bits=0x%llx "
 	    "pshash=0x%016llx vshash=0x%016llx draw=%u,%u,%u "
 	    "rt_count=%llu rt=[%s] tex_count=%llu tex=[%s] "
@@ -6706,7 +6706,7 @@ bool RenderExecutor::CopyDepthToColor(CommandBuffer& buffer, const DrawCallInfo&
 
 
 
-// Force-magenta per-draw bisect (#329 outfix332): selector +
+// Force-magenta per-draw bisect (#329 outfix333): selector +
 // near-miss census at the ExecutePreparedDraw hook. Config from
 // env once (variants need no rebuild). Ungated by default
 // (KYTY_MAGENTA_GATE=1 restores the #328 episode window); census
@@ -6728,12 +6728,13 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 		    std::getenv("KYTY_MAGENTA_WITNESS"),
 		    std::getenv("KYTY_MAGENTA_SAMPLE_FORMAT"),
 		    std::getenv("KYTY_MAGENTA_SAMPLE_SIZE"),
-		    std::getenv("KYTY_MAGENTA_PANELCENSUS"));
-		std::printf("NHL27MAGENTA config outfix332=1 mode=%u ps=0x%016llx "
+		    std::getenv("KYTY_MAGENTA_PANELCENSUS"),
+	    std::getenv("KYTY_MAGENTA_WRITERCENSUS"));
+		std::printf("NHL27MAGENTA config outfix333=1 mode=%u ps=0x%016llx "
 		            "ps_any=%u rt=%ux%u rt_kind=%s index_exact=%lld "
 		            "index_min=%lld ordinal=%lld gate=%u census=%u "
 		            "witness=%u sample_format=%lld sample_size=%ux%u "
-		            "panelcensus=%u parse_error=%d\n",
+		            "panelcensus=%u writercensus=%u parse_error=%d\n",
 		            parsed.mode,
 		            static_cast<unsigned long long>(parsed.ps_hash),
 		            parsed.ps_any ? 1u : 0u, parsed.rt_width,
@@ -6746,7 +6747,8 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 		            parsed.census, parsed.witness,
 		            static_cast<long long>(parsed.sample_format),
 		            parsed.sample_width, parsed.sample_height,
-		            parsed.panel_census, parsed.parse_error ? 1 : 0);
+		            parsed.panel_census, parsed.writer_census,
+	            parsed.parse_error ? 1 : 0);
 		std::fflush(stdout);
 		return parsed;
 	}();
@@ -7011,7 +7013,7 @@ static uint32_t MagentaSelectDraw(uint64_t ps_hash, uint32_t rt_width,
 }
 
 
-// Widened panel census (#332 outfix332): every draw whose RT
+// Widened panel census (#332 outfix333): every draw whose RT
 // extent is exactly 1440x1232, any PS/VS (ps_active=0 draws
 // included, bindings then none -- a stale pixel binding set is
 // never attributed to a PS-less draw). Distinct-signature
@@ -7252,7 +7254,382 @@ static void PanelCensusDraw(uint64_t ps_hash, uint64_t vs_hash,
 	}
 }
 
-// Icon-quad witness (#330 outfix332): called for every draw at
+// Widened writer census (#333 outfix333): every writer to
+// 1440x1232/832x112/1440x112/196x100 from session start. Draws
+// hook ExecutePreparedDraw (bindings prepared, PS-less included,
+// bindings then none); depth-copy/resolve/refused lanes hook
+// their return points; cache-TU writers feed the same state via
+// WriterCensusCacheEvent in textureCache.cpp. Shared state +
+// mutex in experiments.h; Offer + printing under the lock.
+// Binding content hash (<=16 KiB prefix) only on printed lines.
+static std::string WriterCensusBinds(
+    const Common::Experiments::WriterCensusKey& key) {
+	namespace Exp = Common::Experiments;
+	std::string binds;
+	char        buf[320];
+	for (uint32_t i = 0; i < key.binding_count; i++) {
+		const auto& b = key.bindings[i];
+		if (!b.bound) {
+			std::snprintf(buf, sizeof(buf), "%s%c%u:null",
+			              binds.empty() ? "" : " ",
+			              b.lane == 0 ? 'i' : 't', b.slot);
+			binds += buf;
+			continue;
+		}
+		static thread_local uint8_t hash_buf
+		    [Exp::WriterCensusState::kHashCapBytes];
+		const uint64_t hash_bytes =
+		    b.size < Exp::WriterCensusState::kHashCapBytes
+		        ? b.size
+		        : Exp::WriterCensusState::kHashCapBytes;
+		const bool hash_ok =
+		    b.addr != 0 && hash_bytes != 0 &&
+		    LibKernel::Memory::TryReadBacking(b.addr, hash_buf,
+		                                      hash_bytes);
+		bool           all_zero = false;
+		const uint64_t hash =
+		    hash_ok ? Exp::PanelCensusBytesHashZero(hash_buf, hash_bytes,
+		                                           all_zero)
+		            : 0;
+		const uint32_t z = !hash_ok || !all_zero ? 0u
+		                   : b.size > hash_bytes ? 2u
+		                                         : 1u;
+		const bool rt_overlap =
+		    Exp::g_writer_census.RtLane(b.addr) >= 0 ||
+		    Exp::MagentaStripKnown(b.addr);
+		if (b.lane == 0) {
+			std::snprintf(
+			    buf, sizeof(buf),
+			    "%si%u:0x%llx:g%u:%ux%u:L%u/l%u:sz%llu:h%016llx:"
+			    "hok%u:z%u:rt%u%s",
+			    binds.empty() ? "" : " ", b.slot,
+			    static_cast<unsigned long long>(b.addr), b.fmt,
+			    b.width, b.height, b.layer, b.level,
+			    static_cast<unsigned long long>(b.size),
+			    static_cast<unsigned long long>(hash),
+			    hash_ok ? 1u : 0u, z, rt_overlap ? 1u : 0u,
+			    b.addr == 0 ? ":nulladdr" : "");
+		} else {
+			std::snprintf(
+			    buf, sizeof(buf),
+			    "%st%ur%lld:0x%llx:g%u:%ux%u:L%u/l%u:sz%llu:"
+			    "h%016llx:hok%u:z%u:rt%u%s",
+			    binds.empty() ? "" : " ", b.slot,
+			    static_cast<long long>(b.root),
+			    static_cast<unsigned long long>(b.addr), b.fmt,
+			    b.width, b.height, b.layer, b.level,
+			    static_cast<unsigned long long>(b.size),
+			    static_cast<unsigned long long>(hash),
+			    hash_ok ? 1u : 0u, z, rt_overlap ? 1u : 0u,
+			    b.addr == 0 ? ":nulladdr" : "");
+		}
+		binds += buf;
+	}
+	return binds;
+}
+static void WriterCensusPrintLine(
+    const char* tag,
+    const Common::Experiments::WriterCensusKey& key, uint64_t episode,
+    uint64_t seq, uint64_t tick, uint64_t sig_count) {
+	namespace Exp = Common::Experiments;
+	const std::string binds = WriterCensusBinds(key);
+	std::printf(
+	    "NHL27WRITERCENSUS %s kind=%s sub=%s subkind=%u lane=%d "
+	    "episode=%llu seq=%llu tick=%llu ps=0x%016llx vs=0x%016llx "
+	    "ps_active=%u dst=0x%llx:%ux%u:g%u dst_size=%llu "
+	    "src=0x%llx:%ux%u:g%u src_size=%llu mip=%u layer=%u "
+	    "clear=%llu path=%llu index=%u instances=%u "
+	    "first_instance=%u vertex_offset=%d first_vertex=%u "
+	    "indexed=%u indirect=%u indirect_args=0x%llx "
+	    "indirect_count=0x%llx indirect_stride=%u "
+	    "indirect_max=%u indirect_indexed=%u colors=%u "
+	    "sig_count=%llu distinct=%u overflow=%llu "
+	    "viewport=%d,%d,%d,%d scissor=%d,%d,%d,%d blend=%u "
+	    "src_blend=%u dst_blend=%u comb=%u cull_front=%u "
+	    "cull_back=%u bindings=%u trunc=%u binds=[%s]\n",
+	    tag, Exp::WriterKindName(key.kind),
+	    key.kind == Exp::WriterRefused
+	        ? Exp::WriterRefusedName(key.subkind)
+	        : "-",
+	    key.subkind, key.lane,
+	    static_cast<unsigned long long>(episode),
+	    static_cast<unsigned long long>(seq),
+	    static_cast<unsigned long long>(tick),
+	    static_cast<unsigned long long>(key.ps_hash),
+	    static_cast<unsigned long long>(key.vs_hash),
+	    key.ps_active ? 1u : 0u,
+	    static_cast<unsigned long long>(key.dst_addr), key.dst_w,
+	    key.dst_h, key.dst_fmt,
+	    static_cast<unsigned long long>(key.dst_size),
+	    static_cast<unsigned long long>(key.src_addr), key.src_w,
+	    key.src_h, key.src_fmt,
+	    static_cast<unsigned long long>(key.src_size), key.mip,
+	    key.layer, static_cast<unsigned long long>(key.clear_class),
+	    static_cast<unsigned long long>(key.path), key.index_count,
+	    key.instance_count, key.first_instance, key.vertex_offset,
+	    key.first_vertex, key.indexed ? 1u : 0u,
+	    key.indirect ? 1u : 0u,
+	    static_cast<unsigned long long>(key.indirect_args),
+	    static_cast<unsigned long long>(key.indirect_count_addr),
+	    key.indirect_stride, key.indirect_max_count,
+	    key.indirect_indexed ? 1u : 0u, key.color_count,
+	    static_cast<unsigned long long>(sig_count),
+	    Exp::g_writer_census.key_count,
+	    static_cast<unsigned long long>(
+	        Exp::g_writer_census.OverflowTotal()),
+	    key.vp_x, key.vp_y, key.vp_w, key.vp_h, key.sc_l, key.sc_t,
+	    key.sc_r, key.sc_b, key.blend_enable ? 1u : 0u, key.blend_src,
+	    key.blend_dst, key.blend_comb, key.cull_front ? 1u : 0u,
+	    key.cull_back ? 1u : 0u, key.binding_count,
+	    key.bindings_trunc ? 1u : 0u, binds.c_str());
+	std::fflush(stdout);
+}
+// Offer + dump + summary, caller holds g_writer_census_mutex.
+static void WriterCensusOfferLocked(
+    Common::Experiments::WriterCensusKey key, uint64_t episode,
+    uint64_t tick) {
+	namespace Exp = Common::Experiments;
+	auto& state   = Exp::g_writer_census;
+	if (key.lane < 0 && key.dst_addr != 0) {
+		key.lane = state.RtLane(key.dst_addr);
+	}
+	if (key.lane >= 0) {
+		state.RegisterRt(key.dst_addr, key.lane);
+	}
+	if (state.BeginDump(episode)) {
+		Exp::WriterRingEntry entry;
+		while (state.NextDump(entry)) {
+			WriterCensusPrintLine("ring", entry.key, entry.episode,
+			                      entry.seq, entry.tick,
+			                      entry.sig_count);
+		}
+	}
+	uint64_t count = 0;
+	uint64_t seq   = 0;
+	bool     log   = false;
+	bool     detail = false;
+	state.Offer(key, episode, tick, count, log, detail, seq);
+	if (log || detail) {
+		WriterCensusPrintLine(log ? "first" : "detail", key, episode,
+		                      seq, tick, count);
+	}
+	const int64_t now_ms = static_cast<int64_t>(
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count());
+	if (state.SummaryDue(now_ms)) {
+		std::printf(
+		    "NHL27WRITERCENSUS summary total=%llu distinct=%u "
+		    "overflow=%llu first_logged=%u pre_first_logged=%u "
+		    "detail_logged=%u refused=%llu refused_unknown=%llu "
+		    "lane_total=%llu,%llu,%llu,%llu "
+		    "kind_total=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
+		    "%llu,%llu,%llu,%llu,%llu part_overflow=%llu,%llu,"
+		    "%llu,%llu,%llu ring_first=%llu/%llu ring_event=%llu/%llu "
+		    "evicted_undumped=%llu dumped=%llu dump_trunc=%llu "
+		    "rt_addrs=%u rt_overflow=%llu episode=%llu tick=%llu\n",
+		    static_cast<unsigned long long>(state.total),
+		    state.key_count,
+		    static_cast<unsigned long long>(state.OverflowTotal()),
+		    state.first_logged, state.pre_first_logged,
+		    state.detail_logged,
+		    static_cast<unsigned long long>(state.refused_total),
+		    static_cast<unsigned long long>(state.refused_unknown),
+		    static_cast<unsigned long long>(state.lane_total[0]),
+		    static_cast<unsigned long long>(state.lane_total[1]),
+		    static_cast<unsigned long long>(state.lane_total[2]),
+		    static_cast<unsigned long long>(state.lane_total[3]),
+		    static_cast<unsigned long long>(state.kind_total[0]),
+		    static_cast<unsigned long long>(state.kind_total[1]),
+		    static_cast<unsigned long long>(state.kind_total[2]),
+		    static_cast<unsigned long long>(state.kind_total[3]),
+		    static_cast<unsigned long long>(state.kind_total[4]),
+		    static_cast<unsigned long long>(state.kind_total[5]),
+		    static_cast<unsigned long long>(state.kind_total[6]),
+		    static_cast<unsigned long long>(state.kind_total[7]),
+		    static_cast<unsigned long long>(state.kind_total[8]),
+		    static_cast<unsigned long long>(state.kind_total[9]),
+		    static_cast<unsigned long long>(state.kind_total[10]),
+		    static_cast<unsigned long long>(state.kind_total[11]),
+		    static_cast<unsigned long long>(state.kind_total[12]),
+		    static_cast<unsigned long long>(state.part_overflow[0]),
+		    static_cast<unsigned long long>(state.part_overflow[1]),
+		    static_cast<unsigned long long>(state.part_overflow[2]),
+		    static_cast<unsigned long long>(state.part_overflow[3]),
+		    static_cast<unsigned long long>(state.part_overflow[4]),
+		    static_cast<unsigned long long>(state.first_ring.pushed),
+		    static_cast<unsigned long long>(state.first_ring.wrapped),
+		    static_cast<unsigned long long>(state.event_ring.pushed),
+		    static_cast<unsigned long long>(state.event_ring.wrapped),
+		    static_cast<unsigned long long>(
+		        state.first_ring.evicted_undumped +
+		        state.event_ring.evicted_undumped),
+		    static_cast<unsigned long long>(state.first_ring.dumped +
+		                                   state.event_ring.dumped),
+		    static_cast<unsigned long long>(state.dump_trunc),
+		    state.rt_count,
+		    static_cast<unsigned long long>(state.rt_overflow),
+		    static_cast<unsigned long long>(episode),
+		    static_cast<unsigned long long>(tick));
+		std::fflush(stdout);
+	}
+}
+static bool WriterCensusEnabled() {
+	const auto& cfg = MagentaConfigOnce();
+	return cfg.writer_census != 0 && !cfg.parse_error;
+}
+// Non-draw / refused event with scalar fields (draw TU lanes).
+static void WriterCensusSimple(uint32_t kind, uint32_t subkind,
+                               uint64_t ps_hash, uint64_t vs_hash,
+                               uint32_t index_count,
+                               uint32_t instance_count, uint64_t tick,
+                               uint64_t dst_addr, uint32_t dst_w,
+                               uint32_t dst_h, uint32_t dst_fmt,
+                               uint64_t dst_size, uint64_t src_addr,
+                               uint32_t src_w, uint32_t src_h,
+                               uint32_t src_fmt, uint64_t src_size,
+                               uint64_t path) {
+	namespace Exp = Common::Experiments;
+	if (!WriterCensusEnabled()) {
+		return;
+	}
+	Exp::WriterCensusKey key;
+	key.kind           = kind;
+	key.subkind        = subkind;
+	key.lane           = Exp::WriterExtentLane(dst_w, dst_h);
+	key.dst_addr       = dst_addr;
+	key.dst_size       = dst_size;
+	key.dst_fmt        = dst_fmt;
+	key.dst_w          = dst_w;
+	key.dst_h          = dst_h;
+	key.src_addr       = src_addr;
+	key.src_size       = src_size;
+	key.src_fmt        = src_fmt;
+	key.src_w          = src_w;
+	key.src_h          = src_h;
+	key.path           = path;
+	key.ps_hash        = ps_hash;
+	key.vs_hash        = vs_hash;
+	key.index_count    = index_count;
+	key.instance_count = instance_count;
+	uint64_t episode   = 0;
+	int64_t  accept_ms = -1;
+	Exp::PanelTraceEpisodeSnapshot(episode, accept_ms);
+	std::lock_guard lock {Exp::g_writer_census_mutex};
+	WriterCensusOfferLocked(key, episode, tick);
+}
+static void WriterCensusRefused(uint32_t subkind, uint64_t ps_hash,
+                                uint64_t vs_hash, uint32_t index_count,
+                                uint32_t instance_count, uint64_t tick,
+                                uint64_t dst_addr, uint32_t dst_w,
+                                uint32_t dst_h, uint64_t path) {
+	WriterCensusSimple(Common::Experiments::WriterRefused, subkind,
+	                   ps_hash, vs_hash, index_count, instance_count,
+	                   tick, dst_addr, dst_w, dst_h, 0, 0, 0, 0, 0, 0,
+	                   0, path);
+}
+static void WriterCensusDraw(
+    uint64_t ps_hash, uint64_t vs_hash, bool ps_active,
+    uint32_t rt_width, uint32_t rt_height, uint32_t index_count,
+    uint32_t instance_count, uint32_t first_instance,
+    int32_t vertex_offset, uint32_t first_vertex, bool indexed,
+    bool indirect, uint64_t indirect_args,
+    uint64_t indirect_count_addr, uint32_t indirect_stride,
+    uint32_t indirect_max_count, bool indirect_indexed,
+    uint32_t color_count, uint64_t tick,
+    const PreparedBindings* pixel,
+    const Common::Experiments::MagentaDrawState& draw_state) {
+	namespace Exp = Common::Experiments;
+	if (!WriterCensusEnabled()) {
+		return;
+	}
+	const int32_t lane = Exp::WriterExtentLane(rt_width, rt_height);
+	if (lane < 0) {
+		return;
+	}
+	Exp::WriterCensusKey key;
+	key.kind           = Exp::WriterDraw;
+	key.lane           = lane;
+	key.dst_addr       = draw_state.rt_addr;
+	key.dst_size       = draw_state.rt_size;
+	key.dst_fmt        = draw_state.rt_format;
+	key.dst_w          = rt_width;
+	key.dst_h          = rt_height;
+	key.ps_hash        = ps_hash;
+	key.vs_hash        = vs_hash;
+	key.index_count    = index_count;
+	key.instance_count = instance_count;
+	key.first_instance = first_instance;
+	key.vertex_offset  = vertex_offset;
+	key.first_vertex   = first_vertex;
+	key.indexed        = indexed;
+	key.indirect       = indirect;
+	key.indirect_args  = indirect_args;
+	key.indirect_count_addr = indirect_count_addr;
+	key.indirect_stride     = indirect_stride;
+	key.indirect_max_count  = indirect_max_count;
+	key.indirect_indexed    = indirect_indexed;
+	key.color_count    = color_count;
+	key.ps_active      = ps_active;
+	key.vp_x = static_cast<int32_t>(draw_state.viewport_x);
+	key.vp_y = static_cast<int32_t>(draw_state.viewport_y);
+	key.vp_w = static_cast<int32_t>(draw_state.viewport_w);
+	key.vp_h = static_cast<int32_t>(draw_state.viewport_h);
+	key.sc_l = draw_state.scissor_left;
+	key.sc_t = draw_state.scissor_top;
+	key.sc_r = draw_state.scissor_right;
+	key.sc_b = draw_state.scissor_bottom;
+	key.blend_enable = draw_state.blend_enable;
+	key.blend_src    = draw_state.blend_src;
+	key.blend_dst    = draw_state.blend_dst;
+	key.blend_comb   = draw_state.blend_comb;
+	key.cull_front   = draw_state.cull_front;
+	key.cull_back    = draw_state.cull_back;
+	const auto add_binding = [&](uint32_t lane_id, uint32_t slot,
+	                             int64_t root,
+	                             const TextureBinding* binding) {
+		Exp::PanelCensusBinding b;
+		b.lane = lane_id;
+		b.slot = slot;
+		b.root = root;
+		if (binding != nullptr && binding->image_id) {
+			const auto& info = binding->desc.info;
+			b.bound  = true;
+			b.addr   = info.data.address;
+			b.size   = info.data.size;
+			b.fmt    = static_cast<uint32_t>(info.guest_format);
+			b.width  = info.extent.width;
+			b.height = info.extent.height;
+			b.layer  = binding->desc.view_info.base_layer;
+			b.level  = binding->desc.view_info.base_level;
+		}
+		key.bindings_hash = Exp::PanelCensusHashBinding(key.bindings_hash, b);
+		if (key.binding_count < Exp::WriterCensusKey::kMaxBindings) {
+			key.bindings[key.binding_count++] = b;
+		} else {
+			key.bindings_trunc = true;
+		}
+	};
+	if (pixel != nullptr) {
+		for (size_t i = 0; i < pixel->images.size(); i++) {
+			add_binding(0, static_cast<uint32_t>(i), -1, &pixel->images[i]);
+		}
+		for (size_t k = 0; k < pixel->table_images.size(); k++) {
+			add_binding(1, static_cast<uint32_t>(k),
+			            k < pixel->table_roots.size()
+			                ? static_cast<int64_t>(pixel->table_roots[k])
+			                : -1,
+			            &pixel->table_images[k]);
+		}
+	}
+	uint64_t episode   = 0;
+	int64_t  accept_ms = -1;
+	Exp::PanelTraceEpisodeSnapshot(episode, accept_ms);
+	std::lock_guard lock {Exp::g_writer_census_mutex};
+	WriterCensusOfferLocked(key, episode, tick);
+}
+
+// Icon-quad witness (#330 outfix333): called for every draw at
 // the ExecutePreparedDraw hook (after PrepareBindings +
 // PrepareGraphicsBindings + vertex/index acquire, before pipeline
 // creation). Predicate-first: exact icon draw (ps ed2e822d,
@@ -7634,6 +8011,28 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		    state.color_info[0].desc.info.extent.width,
 		    state.color_info[0].desc.info.extent.height,
 		    state.color_info[0].desc.info.data.address);
+		WriterCensusSimple(
+		    Common::Experiments::WriterDepthCopy, 0,
+		    state.ps_active && state.ps_input_info.stage
+		        ? state.ps_input_info.stage.program->shader_hash
+		        : 0,
+		    state.vertex_info[0].stage
+		        ? state.vertex_info[0].stage.program->shader_hash
+		        : 0,
+		    draw.index_count, draw.instance_count,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    state.color_info[0].desc.info.data.address,
+		    state.color_info[0].desc.info.extent.width,
+		    state.color_info[0].desc.info.extent.height,
+		    static_cast<uint32_t>(
+		        state.color_info[0].desc.info.guest_format),
+		    state.color_info[0].desc.info.data.size,
+		    state.depth_info.desc.info.data.address,
+		    state.depth_info.desc.info.extent.width,
+		    state.depth_info.desc.info.extent.height,
+		    static_cast<uint32_t>(
+		        state.depth_info.desc.info.guest_format),
+		    state.depth_info.desc.info.data.size, 0);
 		return;
 	}
 	const auto vertex_stages =
@@ -7675,6 +8074,26 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			    state.color_count != 0
 			        ? state.colors[0].desc.info.data.address
 			        : 0);
+			WriterCensusRefused(
+			    Common::Experiments::WriterRefusedMeshZero,
+			    state.ps_active && state.ps_input_info.stage
+			        ? state.ps_input_info.stage.program->shader_hash
+			        : 0,
+			    state.vertex_info[0].stage
+			        ? state.vertex_info[0].stage.program->shader_hash
+			        : 0,
+			    draw.index_count, draw.instance_count,
+			    m_context.GetCommandScheduler().CurrentTick(),
+			    state.color_count != 0
+			        ? state.colors[0].desc.info.data.address
+			        : 0,
+			    state.color_count != 0
+			        ? state.colors[0].Extent().width
+			        : 0,
+			    state.color_count != 0
+			        ? state.colors[0].Extent().height
+			        : 0,
+			    0);
 			return;
 		}
 		mesh_groups        = (primitives - 1u) / mesh.primitives_per_group + 1u;
@@ -7858,7 +8277,11 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		     (magenta_cfg.panel_census != 0 &&
 		      Common::Experiments::PanelCensusRtMatches(
 		          state.colors[0].Extent().width,
-		          state.colors[0].Extent().height)))) {
+		          state.colors[0].Extent().height)) ||
+		     (magenta_cfg.writer_census != 0 &&
+		      Common::Experiments::WriterExtentLane(
+		          state.colors[0].Extent().width,
+		          state.colors[0].Extent().height) >= 0))) {
 			const auto& regs = buffer.GetRegisters();
 			const auto& svp  = regs.GetScreenViewport();
 			const auto& vp   = svp.viewports[0];
@@ -7913,6 +8336,40 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		    state.ps_active, state.colors[0].Extent().width,
 		    state.colors[0].Extent().height, draw.index_count,
 		    draw.instance_count, state.color_count,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    state.ps_active && bindings.pixel ? &*bindings.pixel
+		                                      : nullptr,
+		    magenta_draw_state);
+	}
+	// #333 widened writer census: all four board extents.
+	if (state.color_count != 0) {
+		WriterCensusDraw(
+		    state.ps_active && state.ps_input_info.stage
+		        ? state.ps_input_info.stage.program->shader_hash
+		        : 0,
+		    vertex_stages.empty() || !state.vertex_info[0].stage
+		        ? 0
+		        : state.vertex_info[0].stage.program->shader_hash,
+		    state.ps_active, state.colors[0].Extent().width,
+		    state.colors[0].Extent().height, draw.index_count,
+		    draw.instance_count, draw.first_instance,
+		    emit.vertex_offset, emit.first_vertex, draw.IsIndexed(),
+		    emit.indirect_stage != nullptr,
+		    emit.indirect_stage != nullptr
+		        ? emit.indirect_stage->args_addr
+		        : 0,
+		    emit.indirect_stage != nullptr
+		        ? emit.indirect_stage->count_addr
+		        : 0,
+		    emit.indirect_stage != nullptr
+		        ? emit.indirect_stage->stride
+		        : 0,
+		    emit.indirect_stage != nullptr
+		        ? emit.indirect_stage->max_count
+		        : 0,
+		    emit.indirect_stage != nullptr &&
+		        emit.indirect_stage->indexed,
+		    state.color_count,
 		    m_context.GetCommandScheduler().CurrentTick(),
 		    state.ps_active && bindings.pixel ? &*bindings.pixel
 		                                      : nullptr,
@@ -8164,7 +8621,19 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		                       : 0,
 		                   state.color_count != 0
 		                       ? state.colors[0].desc.info.data.address
-		                       : 0);
+	                       : 0);
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedDbgSkip, crumb_ps,
+		    crumb_vs, draw.index_count, draw.instance_count,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    state.color_count != 0
+		        ? state.colors[0].desc.info.data.address
+		        : 0,
+		    state.color_count != 0 ? state.colors[0].Extent().width
+		                           : 0,
+		    state.color_count != 0 ? state.colors[0].Extent().height
+		                           : 0,
+		    0);
 	} else {
 		const auto crumb =
 		    BreadcrumbBegin(m_context.GetGraphics(), vk_buffer, mesh_active ? "draw-mesh" : "draw",
@@ -8312,6 +8781,13 @@ static void LogZeroInstanceDraw(const char* kind, uint64_t submit_id, CommandBuf
 	// not in the registers here; RT address identity decides).
 	PanelCensusSkipLog(kind, 0, 0, count, submit_id, 0, 0,
 	                   buffer.GetRegisters().GetRenderTarget(0).base.addr);
+	WriterCensusRefused(
+	    kind[0] == 'i'
+	        ? Common::Experiments::WriterRefusedZeroIndex
+	        : Common::Experiments::WriterRefusedZeroAuto,
+	    0, 0, count, instance_count, submit_id,
+	    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+	    instance_args_addr);
 	if (!InstanceZeroDiag::Enabled() || !InstanceZeroDiag::TakeLine()) {
 		return;
 	}
@@ -8439,15 +8915,38 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 		return true;
 	}
 
-	if (ConsumeMetadataColorOperation(buffer, args.render_target_slice_offset) ||
-	    DepthStencilCopy(buffer) ||
-	    ResolveColorTargets(buffer, args.render_target_slice_offset)) {
+	if (ConsumeMetadataColorOperation(buffer, args.render_target_slice_offset)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedMetadataConsumed, 0, 0,
+		    0, 0, m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
+		InvalidateRenderTargetMemo();
+		ResetBindings();
+		return true;
+	}
+	if (DepthStencilCopy(buffer)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedDepthCopyConsumed, 0, 0,
+		    0, 0, m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
+		InvalidateRenderTargetMemo();
+		ResetBindings();
+		return true;
+	}
+	if (ResolveColorTargets(buffer, args.render_target_slice_offset)) {
 		InvalidateRenderTargetMemo();
 		ResetBindings();
 		return true;
 	}
 
 	if (!DrawHasValidVertexShader(sh_ctx)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedInvalidVs, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		return true;
 	}
 
@@ -8479,6 +8978,12 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 
 	vk::PrimitiveTopology topology = vk::PrimitiveTopology::ePointList;
 	if (!GetDrawTopology(ucfg, topology)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedTopology, 0, 0,
+		    args.index_count, args.instance_count,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		return true;
 	}
 
@@ -8520,6 +9025,11 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 	                                     shaders_resolved);
 	if (!PrepareDrawRenderState(buffer, shaders_resolved, draw, args.render_target_slice_offset,
 	                            state)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedPrepareFail, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		ResetBindings();
 		return true;
 	}
@@ -8531,6 +9041,13 @@ bool RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 	if (emit) {
 		ExecutePreparedDraw(submit_id, buffer, draw, state, topology, *emit, index_source,
 		                    primitive_restart);
+	}
+	if (!emit) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedEmitNull, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    args.indirect.address);
 	}
 	ResetBindings();
 	return emit.has_value();
@@ -8557,15 +9074,38 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 		return true;
 	}
 
-	if (ConsumeMetadataColorOperation(buffer, args.render_target_slice_offset) ||
-	    DepthStencilCopy(buffer) ||
-	    ResolveColorTargets(buffer, args.render_target_slice_offset)) {
+	if (ConsumeMetadataColorOperation(buffer, args.render_target_slice_offset)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedMetadataConsumed, 0, 0,
+		    0, 0, m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
+		InvalidateRenderTargetMemo();
+		ResetBindings();
+		return true;
+	}
+	if (DepthStencilCopy(buffer)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedDepthCopyConsumed, 0, 0,
+		    0, 0, m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
+		InvalidateRenderTargetMemo();
+		ResetBindings();
+		return true;
+	}
+	if (ResolveColorTargets(buffer, args.render_target_slice_offset)) {
 		InvalidateRenderTargetMemo();
 		ResetBindings();
 		return true;
 	}
 
 	if (!DrawHasValidVertexShader(sh_ctx)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedInvalidVs, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		return true;
 	}
 
@@ -8596,6 +9136,12 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 
 	vk::PrimitiveTopology topology = vk::PrimitiveTopology::ePointList;
 	if (!GetDrawTopology(ucfg, topology)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedTopology, 0, 0,
+		    args.vertex_count, args.instance_count,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		ResetBindings();
 		return true;
 	}
@@ -8604,6 +9150,11 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 	                                     shaders_resolved);
 	if (!PrepareDrawRenderState(buffer, shaders_resolved, draw, args.render_target_slice_offset,
 	                            state)) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedPrepareFail, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		ResetBindings();
 		return true;
 	}
@@ -8618,6 +9169,12 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 			     state.ps_input_info.input_num, sh_ctx.GetPs().ps_regs.data_addr,
 			     sh_ctx.GetVs().es_regs.data_addr, sh_ctx.GetVs().gs_regs.data_addr);
 		}
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedRectList, 0, 0,
+		    args.vertex_count, args.instance_count,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    0);
 		ResetBindings();
 		return true;
 	}
@@ -8629,25 +9186,40 @@ bool RenderExecutor::DrawAuto(uint64_t submit_id, CommandBuffer& buffer, const D
 	if (emit) {
 		ExecutePreparedDraw(submit_id, buffer, draw, state, topology, *emit, {}, false);
 	}
+	if (!emit) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedEmitNull, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    args.indirect.address);
+	}
 	ResetBindings();
 	return emit.has_value();
 }
 
 bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
                                       NativeIndirectDraw& source) {
+	const auto writer_refused = [&](uint64_t site) {
+		WriterCensusRefused(
+		    Common::Experiments::WriterRefusedIndirect, 0, 0,
+		    source.max_count, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    buffer.GetRegisters().GetRenderTarget(0).base.addr, 0, 0,
+		    site);
+	};
 	const auto& graphics = m_context.GetGraphics();
 	const bool patched = std::ranges::any_of(source.shader_regs, [](uint32_t reg) { return reg != Pm4::SH_NOP; });
 	if (patched && (!graphics.native_draw_parameters_enabled || source.ArgsSize() > UINT32_MAX ||
 	    !std::ranges::all_of(source.shader_regs, [](uint32_t reg) { return reg == Pm4::SH_NOP ||
-	        (reg >= Pm4::SPI_SHADER_USER_DATA_GS_0 && reg <= Pm4::SPI_SHADER_USER_DATA_GS_31); }))) return false;
+	        (reg >= Pm4::SPI_SHADER_USER_DATA_GS_0 && reg <= Pm4::SPI_SHADER_USER_DATA_GS_31); }))) { writer_refused(1); return false; }
 	if (source.indexed && (static_cast<uint64_t>(source.max_count) + 63u) / 64u >
-	    graphics.GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]) return false;
+	    graphics.GetPhysicalDeviceProperties().limits.maxComputeWorkGroupCount[0]) { writer_refused(2); return false; }
 	if (!graphics.native_indirect_enabled || source.max_count == 0 ||
 	    source.max_count > graphics.GetPhysicalDeviceProperties().limits.maxDrawIndirectCount ||
 	    source.stride < source.RecordSize() || (source.stride & 3u) != 0 ||
 	    (source.args_addr & 3u) != 0 || (source.count_addr & 3u) != 0 ||
 	    !m_context.IsMapped(source.args_addr, source.ArgsSize()) ||
-	    (source.count_addr != 0 && !m_context.IsMapped(source.count_addr, sizeof(uint32_t)))) return false;
+	    (source.count_addr != 0 && !m_context.IsMapped(source.count_addr, sizeof(uint32_t)))) { writer_refused(3); return false; }
 	m_context.GetCommandScheduler().PopPendingOperations();
 	Common::LockGuard lock(m_context.GetMutex());
 	auto& ucfg = buffer.GetUserConfig();
@@ -8656,28 +9228,28 @@ bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	const auto color_mode = ctx.GetColorControl().mode;
 	if (color_mode != 1 || ucfg.GetPrimType() == Prospero::PrimitiveType::kQuadListLegacy ||
 	    ucfg.GetPrimType() == Prospero::PrimitiveType::kPatch ||
-	    !DrawHasValidVertexShader(buffer.GetShaders())) return false;
+	    !DrawHasValidVertexShader(buffer.GetShaders())) { writer_refused(4); return false; }
 	vk::PrimitiveTopology topology {};
-	if (!GetDrawTopology(ucfg, topology)) return false;
+	if (!GetDrawTopology(ucfg, topology)) { writer_refused(5); return false; }
 	DrawIndexBufferSource index_source {};
 	bool restart = false;
 	if (source.indexed) {
-		if (source.index_type > 1 || source.index_count_limit == 0 || source.index_base == 0) return false;
+		if (source.index_type > 1 || source.index_count_limit == 0 || source.index_base == 0) { writer_refused(6); return false; }
 		index_source.guest_element_size = source.index_type == 0 ? 2u : 4u;
-		if ((source.index_base & (index_source.guest_element_size - 1u)) != 0) return false;
+		if ((source.index_base & (index_source.guest_element_size - 1u)) != 0) { writer_refused(7); return false; }
 		index_source.type = source.index_type == 0 ? vk::IndexType::eUint16 : vk::IndexType::eUint32;
 		index_source.address = source.index_base;
 		index_source.size = static_cast<uint64_t>(source.index_count_limit) * index_source.guest_element_size;
-		if (!m_context.IsMapped(index_source.address, index_source.size)) return false;
+		if (!m_context.IsMapped(index_source.address, index_source.size)) { writer_refused(8); return false; }
 		const auto control = ucfg.GetPrimitiveResetControl();
-		if ((control & ~3u) != 0) return false;
+		if ((control & ~3u) != 0) { writer_refused(9); return false; }
 		if ((control & 1u) != 0) {
 			const auto primitive = ucfg.GetPrimType();
 			if (primitive == Prospero::PrimitiveType::kTriStrip || primitive == Prospero::PrimitiveType::kTriFan || primitive == Prospero::PrimitiveType::kLineStrip) {
 				const uint32_t mask = source.index_type == 0 ? 0xffffu : UINT32_MAX;
 				const auto reset = ctx.GetPrimitiveResetIndex();
-				if ((control & 2u) != 0 && (reset & ~mask) != 0) return false;
-				if ((reset & mask) != mask) return false;
+				if ((control & 2u) != 0 && (reset & ~mask) != 0) { writer_refused(10); return false; }
+				if ((reset & mask) != mask) { writer_refused(11); return false; }
 				restart = true;
 			}
 		}
@@ -8686,13 +9258,13 @@ bool RenderExecutor::DrawAutoIndirect(uint64_t submit_id, CommandBuffer& buffer,
 	DrawCallInfo draw {debug_op, UINT32_MAX, UINT32_MAX, 0, &source};
 	DrawRenderState state {};
 	ResetDrawRenderState(state, false);
-	if (!PrepareDrawRenderState(buffer, false, draw, 0, state)) { ResetBindings(); return false; }
+	if (!PrepareDrawRenderState(buffer, false, draw, 0, state)) { writer_refused(12); ResetBindings(); return false; }
 	if (state.programs.VertexStageCount() != 1 ||
 	    state.vertex_info[0].logical_stage != ShaderType::Vertex ||
 	    state.depth->depth_clear_enable || state.depth->stencil_clear_enable ||
 	    (Prospero::IsRectList(ucfg.GetPrimType()) && state.vertex_info[0].buffers_num == 0 &&
 	     state.vertex_info[0].stage.program->param_export_mask == 0 &&
-	     state.ps_input_info.input_num != 0)) { ResetBindings(); return false; }
+	     state.ps_input_info.input_num != 0)) { writer_refused(13); ResetBindings(); return false; }
 	auto& scheduler = m_context.GetCommandScheduler();
 	// The snapshot needs a device address whenever the draw path below reads it through one: indexed
 	// draws (NativeIndirectPrep) and vertex programs built with native draw parameters. The program can
@@ -8746,6 +9318,16 @@ bool RenderExecutor::ResolveColorTargets(CommandBuffer& buffer, uint32_t render_
 	if (src.desc.info.data.address == dst.desc.info.data.address &&
 	    src.guest_mip_level == dst.guest_mip_level &&
 	    src.guest_array_layer == dst.guest_array_layer) {
+		WriterCensusSimple(
+		    Common::Experiments::WriterResolve, 1, 0, 0, 0, 0,
+		    m_context.GetCommandScheduler().CurrentTick(),
+		    dst.desc.info.data.address, dst.desc.info.extent.width,
+		    dst.desc.info.extent.height,
+		    static_cast<uint32_t>(dst.desc.info.guest_format),
+		    dst.desc.info.data.size, src.desc.info.data.address,
+		    src.desc.info.extent.width, src.desc.info.extent.height,
+		    static_cast<uint32_t>(src.desc.info.guest_format),
+		    src.desc.info.data.size, 0);
 		return true;
 	}
 
@@ -8761,6 +9343,16 @@ bool RenderExecutor::ResolveColorTargets(CommandBuffer& buffer, uint32_t render_
 	    dst.desc.info.data.address, dst.desc.info.extent.width,
 	    dst.desc.info.extent.height,
 	    static_cast<uint32_t>(dst.desc.info.guest_format));
+	WriterCensusSimple(
+	    Common::Experiments::WriterResolve, 0, 0, 0, 0, 0,
+	    m_context.GetCommandScheduler().CurrentTick(),
+	    dst.desc.info.data.address, dst.desc.info.extent.width,
+	    dst.desc.info.extent.height,
+	    static_cast<uint32_t>(dst.desc.info.guest_format),
+	    dst.desc.info.data.size, src.desc.info.data.address,
+	    src.desc.info.extent.width, src.desc.info.extent.height,
+	    static_cast<uint32_t>(src.desc.info.guest_format),
+	    src.desc.info.data.size, 0);
 	auto& source      = cache.GetImage(src.image_id);
 	auto& destination = cache.GetImage(dst.image_id);
 	destination.Resolve(source, {src.guest_mip_level, 1, src.guest_array_layer, 1},

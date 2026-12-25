@@ -2347,12 +2347,9 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	    Common::Experiments::MagentaStripKnown(info.data.address)) {
 		namespace Exp = Common::Experiments;
 		static Exp::MagentaWitnessState hash_state;
-		static uint64_t seen_addrs[64] = {}; // #331 Claude Dec25 (was 8)
-		static uint64_t seen_overflow = 0;
-		bool first_for_addr = true;
-		for (uint64_t seen: seen_addrs) {
-			first_for_addr = first_for_addr && seen != info.data.address;
-		}
+		static Exp::SeenAddrSet<64> seen_set; // claudefix332
+		const bool first_for_addr =
+		    seen_set.FirstForAddr(info.data.address);
 		const int64_t now_ms = static_cast<int64_t>(
 		    std::chrono::duration_cast<std::chrono::milliseconds>(
 		        std::chrono::steady_clock::now().time_since_epoch())
@@ -2389,14 +2386,8 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			return;
 		}
 		if (first_for_addr) {
-			bool recorded = false;
-			for (uint64_t& seen: seen_addrs) {
-				if (seen == 0) {
-					seen     = info.data.address;
-					recorded = true;
-					break;
-				}
-			}
+			const bool recorded = seen_set.Record(info.data.address);
+			static uint64_t seen_overflow = 0;
 			if (!recorded) {
 				// #331: visible, never silent -- this address gets
 				// first_for_addr treatment every hash offer.
@@ -2541,12 +2532,15 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		}();
 		if (panelcensus_on) {
 			static Exp::PanelCellLogState cell_log;
-			static uint64_t seen_addrs[Exp::PanelCellWatch::kAddrCap] = {};
-			bool first_for_addr = true;
-			for (uint64_t seen: seen_addrs) {
-				first_for_addr =
-				    first_for_addr && seen != info.data.address;
-			}
+			static Exp::SeenAddrSet<Exp::PanelCellWatch::kAddrCap>
+			    seen_set; // claudefix332 known/has_free
+			const bool first_for_addr =
+			    seen_set.FirstForAddr(info.data.address);
+			uint64_t cell_episode = 0;
+			int64_t  cell_accept_ms = -1;
+			Exp::PanelTraceEpisodeSnapshot(cell_episode,
+			                               cell_accept_ms);
+			const bool cell_armed = cell_episode != 0;
 			const int64_t now_ms = static_cast<int64_t>(
 			    std::chrono::duration_cast<std::chrono::milliseconds>(
 			        std::chrono::steady_clock::now().time_since_epoch())
@@ -2581,16 +2575,11 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 				}
 				return;
 			}
-			if (!cell_log.Offer(now_ms, first_for_addr)) {
+			if (!cell_log.Offer(now_ms, first_for_addr, cell_armed)) {
 				return;
 			}
 			if (first_for_addr) {
-				for (uint64_t& seen: seen_addrs) {
-					if (seen == 0) {
-						seen = info.data.address;
-						break;
-					}
-				}
+				(void)seen_set.Record(info.data.address);
 			}
 			auto& download =
 			    m_buffer_cache.GetUtilityBuffer(MemoryUsage::Download);

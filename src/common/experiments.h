@@ -1461,6 +1461,47 @@ PanelCensusHashBinding(uint64_t hash, const PanelCensusBinding& b) noexcept {
 	hash = PanelCensusHashStep(hash, b.level);
 	return hash;
 }
+// claudefix332 seen-address set: first_for_addr only when the
+// address is unknown AND a free slot can record it. A full set
+// must not grant first treatment forever (500 ms gap bypass,
+// cap burn -- Claude Dec25, cell cap 4 / strip cap 64).
+template <uint32_t Cap>
+struct SeenAddrSet {
+	uint64_t addrs[Cap] {};
+	uint64_t overflow = 0;
+	[[nodiscard]] bool Known(uint64_t addr) const noexcept {
+		for (uint64_t seen: addrs) {
+			if (seen == addr && addr != 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+	[[nodiscard]] bool HasFree() const noexcept {
+		for (uint64_t seen: addrs) {
+			if (seen == 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+	[[nodiscard]] bool FirstForAddr(uint64_t addr) const noexcept {
+		return addr != 0 && !Known(addr) && HasFree();
+	}
+	bool Record(uint64_t addr) noexcept {
+		if (Known(addr)) {
+			return true;
+		}
+		for (uint64_t& seen: addrs) {
+			if (seen == 0) {
+				seen = addr;
+				return true;
+			}
+		}
+		++overflow;
+		return false;
+	}
+};
 struct PanelCensusKey {
 	static constexpr uint32_t kMaxBindings = 32;
 	uint64_t ps_hash       = 0;
@@ -1469,6 +1510,14 @@ struct PanelCensusKey {
 	uint32_t instance_count = 0;
 	uint32_t color_count   = 0;
 	bool     ps_active     = false;
+	// Geometry (claudefix332): quantized viewport, scissor,
+	// blend, cull -- same bindings at a different placement /
+	// state are a different signature, not a dedup merge.
+	int32_t  vp_x = 0, vp_y = 0, vp_w = 0, vp_h = 0;
+	int32_t  sc_l = 0, sc_t = 0, sc_r = 0, sc_b = 0;
+	bool     blend_enable = false;
+	uint32_t blend_src = 0, blend_dst = 0, blend_comb = 0;
+	bool     cull_front = false, cull_back = false;
 	uint32_t binding_count = 0; // stored, <= kMaxBindings
 	bool     bindings_trunc = false;
 	uint64_t bindings_hash = 0; // over ALL bindings, stored or not
@@ -1478,6 +1527,12 @@ struct PanelCensusKey {
 		    index_count != o.index_count ||
 		    instance_count != o.instance_count ||
 		    color_count != o.color_count || ps_active != o.ps_active ||
+		    vp_x != o.vp_x || vp_y != o.vp_y || vp_w != o.vp_w ||
+		    vp_h != o.vp_h || sc_l != o.sc_l || sc_t != o.sc_t ||
+		    sc_r != o.sc_r || sc_b != o.sc_b ||
+		    blend_enable != o.blend_enable || blend_src != o.blend_src ||
+		    blend_dst != o.blend_dst || blend_comb != o.blend_comb ||
+		    cull_front != o.cull_front || cull_back != o.cull_back ||
 		    binding_count != o.binding_count ||
 		    bindings_trunc != o.bindings_trunc ||
 		    bindings_hash != o.bindings_hash) {
@@ -1515,6 +1570,12 @@ struct PanelCensusKey {
 }
 struct PanelCensusState {
 	static constexpr uint32_t kSigCap           = 512;
+	// claudefix332 budget reserve: menus must not burn the caps
+	// before the first board episode. Pre-episode (episode==0,
+	// none published yet) only a baseline slice is spendable;
+	// full caps unlock once an episode exists.
+	static constexpr uint32_t kPreSigCap        = 64;
+	static constexpr uint32_t kPreSkipLogCap    = 8;
 	static constexpr uint32_t kDetailPerEpisode = 32;
 	static constexpr uint32_t kDetailCap        = 384;
 	static constexpr uint32_t kSkipLogCap       = 32;
@@ -1529,6 +1590,8 @@ struct PanelCensusState {
 	uint64_t       last_episode   = 0;
 	uint64_t       episode_pos    = 0;
 	uint64_t       skipped_total  = 0;
+	uint64_t       pre_episode    = 0; // draws before first episode
+	bool           armed          = false; // an episode has published
 	uint32_t       skip_logged    = 0;
 	uint64_t       rt_addrs[kRtCap] {};
 	uint32_t       rt_count       = 0;
@@ -1542,6 +1605,11 @@ struct PanelCensusState {
 	int Offer(const PanelCensusKey& key, uint64_t episode,
 	          uint64_t& count_out, bool& detail_out) noexcept {
 		++total;
+		if (episode != 0) {
+			armed = true;
+		} else {
+			++pre_episode;
+		}
 		if (episode != last_episode) {
 			last_episode = episode;
 			episode_pos  = 0;
@@ -1556,7 +1624,8 @@ struct PanelCensusState {
 				break;
 			}
 		}
-		if (result == 2 && key_count < kSigCap) {
+		if (result == 2 &&
+		    key_count < (armed ? kSigCap : kPreSigCap)) {
 			keys[key_count]   = key;
 			counts[key_count] = 1;
 			++key_count;
@@ -1565,7 +1634,10 @@ struct PanelCensusState {
 		} else if (result == 2) {
 			++overflow;
 		}
-		detail_out = result != 1 && pos < kDetailPerEpisode &&
+		// Detail budget is episode-only (claudefix332): menu draws
+		// (episode 0) never spend it.
+		detail_out = armed && episode != 0 && result != 1 &&
+		             pos < kDetailPerEpisode &&
 		             detail_logged < kDetailCap;
 		if (detail_out) {
 			++detail_logged;
@@ -1597,7 +1669,7 @@ struct PanelCensusState {
 	// counted, first kSkipLogCap logged.
 	bool NoteSkip() noexcept {
 		++skipped_total;
-		if (skip_logged < kSkipLogCap) {
+		if (skip_logged < (armed ? kSkipLogCap : kPreSkipLogCap)) {
 			++skip_logged;
 			return true;
 		}
@@ -1713,10 +1785,12 @@ struct PanelCellWatch {
 // panel download (7.1 MB) in the cache TU, deferred hash.
 struct PanelCellLogState {
 	static constexpr uint32_t kCap = 96;
+	static constexpr uint32_t kPreCap = 16; // claudefix332 reserve
 	uint32_t logged  = 0;
 	int64_t  last_ms = -1;
-	bool Offer(int64_t now_ms, bool first_for_addr) noexcept {
-		if (logged >= kCap) {
+	bool Offer(int64_t now_ms, bool first_for_addr,
+	           bool armed = true) noexcept {
+		if (logged >= (armed ? kCap : kPreCap)) {
 			return false;
 		}
 		if (!first_for_addr && last_ms >= 0 && now_ms - last_ms < 500) {

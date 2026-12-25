@@ -668,7 +668,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "outfix333=1 "
+		            "outfix334=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -733,7 +733,7 @@ static const char* Out332CacheOpName(uint64_t op) {
 // exact src with non-exact dst counts copy_out/copy_mip
 // on the src lane, exact dst counts copy_in/copy_mip on
 // the dst lane, both exact counts both lanes.
-// Widened writer census (#333 outfix333), cache side: copy /
+// Widened writer census (#333 outfix334), cache side: copy /
 // copy-mip / clear / upload / initialize / materialize /
 // refresh / storage-bind / gpu-mark writers to the four board
 // extents, feeding the shared state in experiments.h. Env exact
@@ -929,8 +929,8 @@ static void Out332CacheCensus(
 			continue;
 		}
 		std::printf(
-		    "NHL27PANELTRACE: src=cache outfix333-cache "
-		    "outfix333=1 episode=%llu ms=%lld tick=%llu "
+		    "NHL27PANELTRACE: src=cache outfix334-cache "
+		    "outfix334=1 episode=%llu ms=%lld tick=%llu "
 		    "lane=%s op=%s "
 		    "src=0x%llx:%llu:%ux%u:g%u:p%u "
 		    "dst=0x%llx:%llu:%ux%u:g%u:p%u mip=%u "
@@ -1453,7 +1453,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix333-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "outfix334-%s-%llu-tick%llu.%s",
 	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1637,7 +1637,7 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
                                        uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix333-%s-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "outfix334-%s-e%llu-b%llu-tick%llu.%s",
 	              surface,
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
@@ -1766,7 +1766,7 @@ struct HashDumpState {
 inline std::string HashDumpFileName(const char* surface, uint64_t index,
                                     uint64_t tick, const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix333-%s-h%llu-tick%llu.%s", surface,
+	std::snprintf(buf, sizeof(buf), "outfix334-%s-h%llu-tick%llu.%s", surface,
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -2439,10 +2439,54 @@ HashDumpState        g_g62_hash_state {.first_cap = 16};
 // barriers; the next compose/sample transits back. A missing-barrier /
 // layout race could therefore be masked on hashed cycles -- boards
 // going clean only in this session is itself a branch (REPORT.md).
+// #334 frame-witness readback band line (strip/panel host copy).
+static bool FrameWitnessCacheOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_MAGENTA_FRAMEWITNESS");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return on;
+}
+static void FrameWitnessReadbackLine(const char* surface, int point,
+                                     uint64_t address, uint64_t tick,
+                                     const uint8_t* host,
+                                     uint64_t size, uint32_t width) {
+	namespace Exp = Common::Experiments;
+	if (!FrameWitnessCacheOn()) {
+		return;
+	}
+	uint64_t bands[Exp::kFrameBandCount] = {};
+	uint64_t nonzero = 0;
+	int32_t  bx0 = -1, by0 = -1, bx1 = -1, by1 = -1;
+	Exp::FrameWitnessBandCensus(host, size, width, bands, nonzero,
+	                            bx0, by0, bx1, by1);
+	std::printf(
+	    "NHL27FRAMEWITNESS readback surface=%s point=%s addr=0x%llx "
+	    "tick=%llu nonzero=%llu bbox=%d,%d,%d,%d "
+	    "bands=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,"
+	    "%llu,%llu\n",
+	    surface, PanelContentPointName(point),
+	    static_cast<unsigned long long>(address),
+	    static_cast<unsigned long long>(tick),
+	    static_cast<unsigned long long>(nonzero), bx0, by0, bx1, by1,
+	    static_cast<unsigned long long>(bands[0]),
+	    static_cast<unsigned long long>(bands[1]),
+	    static_cast<unsigned long long>(bands[2]),
+	    static_cast<unsigned long long>(bands[3]),
+	    static_cast<unsigned long long>(bands[4]),
+	    static_cast<unsigned long long>(bands[5]),
+	    static_cast<unsigned long long>(bands[6]),
+	    static_cast<unsigned long long>(bands[7]),
+	    static_cast<unsigned long long>(bands[8]),
+	    static_cast<unsigned long long>(bands[9]),
+	    static_cast<unsigned long long>(bands[10]),
+	    static_cast<unsigned long long>(bands[11]));
+	std::fflush(stdout);
+}
 void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	auto&       image = m_slot_images[id];
 	const auto& info  = image.info;
-	// Strip content witness (#330 outfix333): a registered
+	// Strip content witness (#330 outfix334): a registered
 	// 832x112 strip at the composite bind_tex point (copy ordered
 	// after compose, before sample) or pre_clear. Linear mip0
 	// copy of every layer (cap 4) into the Download utility
@@ -2616,11 +2660,13 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        static_cast<unsigned long long>(
 			            Common::Experiments::MagentaBytesHash(host,
 			                                                 total_size)));
+			    FrameWitnessReadbackLine("strip", point, address, tick,
+			                             host, layer_size, 832);
 			    std::fflush(stdout);
 		    });
 		return;
 	}
-	// Panel cell-grid readback (#332 outfix333): 1440x1232 panel
+	// Panel cell-grid readback (#332 outfix334): 1440x1232 panel
 	// at bind_tex (after compose, before composite sample),
 	// pre_clear, or bind_rt, only when KYTY_MAGENTA_PANELCENSUS=1
 	// exactly (malformed env never enables it here either).
@@ -2643,7 +2689,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			const char* v = std::getenv("KYTY_MAGENTA_PANELCENSUS");
 			return v != nullptr && v[0] == '1' && v[1] == '\0';
 		}();
-		if (panelcensus_on) {
+		if (panelcensus_on || FrameWitnessCacheOn()) {
 			static Exp::PanelCellLogState cell_log;
 			static Exp::SeenAddrSet<Exp::PanelCellWatch::kAddrCap>
 			    seen_set; // claudefix332 known/has_free
@@ -2808,6 +2854,9 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 				        static_cast<unsigned long long>(
 				            Exp::MagentaBytesHash(host, layer_size)),
 				        cells);
+				    FrameWitnessReadbackLine("panel", point, address,
+				                             tick, host, layer_size,
+				                             1440);
 				    std::fflush(stdout);
 			    });
 			return;
@@ -2892,7 +2941,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_bindtype_audit;
 		static PanelAuditCap g62_bindtype_audit;
 		if ((g71_shape ? g71_bindtype_audit : g62_bindtype_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix333-bindtype "
+			std::printf("NHL27PANELTRACE: src=cache outfix334-bindtype "
 			            "surface=%s addr=0x%llx bindtype=%s point=%s "
 			            "registered=%u extent=%ux%u guestfmt=%u pixfmt=%u "
 			            "fmtcode=%d state=%u size=%llu idmatch=%u\n",
@@ -2938,7 +2987,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			static PanelAuditCap g71_skip_audit;
 			static PanelAuditCap g62_skip_audit;
 			if ((g71_shape ? g71_skip_audit : g62_skip_audit).Offer()) {
-				std::printf("NHL27PANELTRACE: src=cache outfix333-skip "
+				std::printf("NHL27PANELTRACE: src=cache outfix334-skip "
 				            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "pixfmt=%u fmtcode=%d state=%u registered=%llu "
 				            "reason=unregistered\n",
@@ -3064,7 +3113,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		// host format keeps reason=format below.
 		static PanelAuditCap g62_idmatch_audit;
 		if (g62_idmatch_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix333-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix334-skip "
 			            "surface=g62 addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u size=%llu "
 			            "samples=%u reason=g62_idmatch_shape\n",
@@ -3083,7 +3132,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_format_audit;
 		static PanelAuditCap g62_format_audit;
 		if ((g71 ? g71_format_audit : g62_format_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix333-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix334-skip "
 			            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -3114,7 +3163,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	if (boardtex && !boardtex_eligible) {
 		static PanelAuditCap boardtex_format_audit;
 		if (boardtex_format_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix333-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix334-skip "
 			            "surface=boardtex addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -3275,7 +3324,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			            "addr=0x%llx extent=%ux%u guestfmt=%u fmtcode=%d "
 			            "state=%u size=%llu backing=%llu download_safe=%u "
 			            "reason=episode_gate\n",
-			            boardtex || g71 || g62 ? "outfix333"
+			            boardtex || g71 || g62 ? "outfix334"
 			            : g177 ? "g177dump308" : "companion305",
 			            static_cast<unsigned long long>(info.data.address),
 			            info.extent.width, info.extent.height, guest_fmt,
@@ -3453,7 +3502,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "outfix333";
+			                                                      : "outfix334";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
@@ -3666,7 +3715,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        "NHL27PANELTRACE: src=cache %s tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
-			        boardtex || g71 || g62 ? "outfix333"
+			        boardtex || g71 || g62 ? "outfix334"
 			        : g177 ? "g177dump308" : "companion305",
 			        static_cast<unsigned long long>(tick),
 			        action == HashDumpState::kCapRefused ? "cap_refused"
@@ -6289,7 +6338,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			    g62_draw_audit.lines < G62DrawpollAuditGate::kCap;
 			if (g62_draw_audit.Offer(found, census.n_id)) {
 				std::printf(
-				    "NHL27PANELTRACE: src=cache outfix333-drawpoll "
+				    "NHL27PANELTRACE: src=cache outfix334-drawpoll "
 				    "served=%llu requests=%llu found=%u found_via=%s "
 				    "addr=0x%llx image_id=%u:%u state=%u registered=%u "
 				    "want_id=%u:%u n_slots=%llu n_id=%llu n_addr=%llu "
@@ -6389,7 +6438,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 				if (*serve.lines < 16) {
 					++*serve.lines;
 					std::printf(
-					    "NHL27PANELTRACE: src=cache outfix333-drawpoll "
+					    "NHL27PANELTRACE: src=cache outfix334-drawpoll "
 					    "surface=%s served=%llu requests=%llu found=%u "
 					    "usable=%u addr=0x%llx image_id=%u:%u state=%u "
 					    "want_id=%u:%u\n",
@@ -6714,7 +6763,7 @@ void TextureCache::CommitGpuWrite(Image& image) {
 }
 
 
-// Strip overwrite witness (#330 outfix333): ClearImage /
+// Strip overwrite witness (#330 outfix334): ClearImage /
 // UploadImage into a strip guest address registered by the draw
 // TU (witness on only; registry empty otherwise, hooks inert).
 // Bounded by MagentaWitnessState clear cap; totals in the line.

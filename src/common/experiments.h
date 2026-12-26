@@ -2,7 +2,10 @@
 #define EMULATOR_SRC_COMMON_EXPERIMENTS_H_
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <initializer_list>
 
@@ -307,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix338;
+// Board-composite g71/g62 registries (#311 outfix339;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -413,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix338):
+// Board-composite g62 draw-request witness (#312 outfix339):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -539,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix338): boards 196
+// Force-magenta per-draw bisect (#329 outfix339): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -574,6 +577,11 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // 1440x112 / 1440x1232 / 196x100 / screen RT for one full frame
 // per board episode, up to 3; compact records + raw buffer bytes
 // to KYTY_MAGENTA_FRAMEWITNESS_FILE; log/dump only, MODE=0).
+// KYTY_MAGENTA_IOCENSUS 0=off (default) 1=on (#339 passive
+// I/O + completion census: AMPR resolve/read/event failures,
+// short reads, KernelOpen/KernelStat failures, submit
+// queued/completed, plate-slot non-placeholder binds; capped
+// printf detail + 60 s summary; log-only, nothing paints).
 // KYTY_MAGENTA_PLATESUB 0=off (default) 1=on (#337 plate
 // substitution + g173 origin ledger: panel draws binding the
 // g173 4x4 placeholder get opaque-magenta BC3 pattern bytes
@@ -1131,6 +1139,499 @@ struct PlateHostReadbackState {
 	       samples == 1 && backing_samples == 1 && !cpu_dirty &&
 	       !buffer_modified;
 }
+// #339 passive I/O + completion census core (pure state,
+// fixture-pinned; printing entry points below share one mutex
+// across the AMPR, filesystem and draw TUs). #338 proved the
+// plate path carries an opaque texture to the logo column, so
+// the fault is upstream of the host image. An asset that never
+// loads would explain the permanent placeholder: in libAmpr
+// failures only reach LOGF and short reads are silent
+// (ReadHostFileToGuest returns OK when the offset is past EOF
+// or fewer bytes than requested were read). This census makes
+// every such failure visible from boot, capped: resolve/read/
+// open detail 200 each, event 50, slot 32 (missing sub-cap 8
+// so a flood of plate-less panel draws cannot starve a later
+// non-placeholder line). Paths dedup on a 127-char truncation
+// (longer paths sharing that prefix count as one). Slot rule:
+// first g173 4x4 base on a plate-selector draw is the
+// placeholder candidate; a different base, or a plate draw
+// with no g173 4x4 binding, is a detail line. GPU-dirty T#
+// state is not accessible at the draw hook in the staged
+// source, so summaries print slot_dirty=na, never a guess.
+// Env gate is exact "1" only; anything else is off.
+[[nodiscard]] inline constexpr bool IoCensusEnvOn(
+    const char* s) noexcept {
+	return s != nullptr && s[0] == '1' && s[1] == '\0';
+}
+[[nodiscard]] inline bool IoCensusOn() noexcept {
+	static const bool on =
+	    IoCensusEnvOn(std::getenv("KYTY_MAGENTA_IOCENSUS"));
+	return on;
+}
+[[nodiscard]] inline int64_t IoCensusNowMs() noexcept {
+	return static_cast<int64_t>(
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count());
+}
+enum IoCensusReadClass : uint32_t {
+	IoReadOk    = 0,
+	IoReadFail  = 1,
+	IoReadShort = 2,
+};
+// Fail outranks short; size 0 / got 0 is ok; offset past EOF
+// surfaces as result ok with got 0 < size, i.e. short.
+[[nodiscard]] inline constexpr uint32_t IoCensusClassifyRead(
+    int32_t result, uint64_t size, uint64_t got) noexcept {
+	if (result != 0) {
+		return IoReadFail;
+	}
+	return got < size ? IoReadShort : IoReadOk;
+}
+[[nodiscard]] inline constexpr bool IoCensusPlateDraw(
+    uint64_t ps_hash, uint32_t rt_width,
+    uint32_t rt_height) noexcept {
+	return ps_hash == kPlateSubPsHash &&
+	       rt_width == kPlateSubRtWidth &&
+	       rt_height == kPlateSubRtHeight;
+}
+struct IoCensusState {
+	static constexpr uint32_t kResolveDetailCap = 200;
+	static constexpr uint32_t kReadDetailCap    = 200;
+	static constexpr uint32_t kOpenDetailCap    = 200;
+	static constexpr uint32_t kEventDetailCap   = 50;
+	static constexpr uint32_t kSlotDetailCap    = 32;
+	static constexpr uint32_t kSlotMissingCap   = 8;
+	static constexpr uint32_t kPathCap          = 200;
+	static constexpr uint32_t kPathLen          = 128;
+	static constexpr uint32_t kSlotAddrCap      = 32;
+	uint64_t resolve_ok          = 0;
+	uint64_t resolve_fail        = 0;
+	uint64_t submits_queued      = 0;
+	uint64_t submits_completed   = 0;
+	uint64_t submits_rejected    = 0;
+	uint64_t reads_ok            = 0;
+	uint64_t reads_fail          = 0;
+	uint64_t reads_short         = 0;
+	uint64_t open_ok             = 0;
+	uint64_t open_fail           = 0;
+	uint64_t event_ok            = 0;
+	uint64_t event_fail          = 0;
+	uint64_t slot_seen           = 0;
+	uint64_t slot_binds          = 0;
+	uint64_t slot_nonplaceholder = 0;
+	uint64_t slot_missing        = 0;
+	uint64_t slot_placeholder    = 0;
+	uint64_t path_overflow       = 0;
+	uint64_t slot_addr_overflow  = 0;
+	uint64_t summaries           = 0;
+	uint32_t resolve_logged      = 0;
+	uint32_t read_logged         = 0;
+	uint32_t open_logged         = 0;
+	uint32_t event_logged        = 0;
+	uint32_t slot_logged         = 0;
+	uint32_t slot_missing_logged = 0;
+	uint32_t resolve_path_count  = 0;
+	uint32_t open_path_count     = 0;
+	uint32_t slot_addr_count     = 0;
+	int64_t  last_summary_ms     = -1;
+	char     resolve_paths[kPathCap][kPathLen] {};
+	char     open_paths[kPathCap][kPathLen] {};
+	uint64_t slot_addrs[kSlotAddrCap] {};
+	// Truncated compare: stored holds at most kPathLen-1 chars.
+	static bool PathEq(const char* stored,
+	                   const char* path) noexcept {
+		if (path == nullptr) {
+			path = "<null>";
+		}
+		uint32_t i = 0;
+		for (; i + 1 < kPathLen && stored[i] != '\0' &&
+		       path[i] != '\0';
+		     i++) {
+			if (stored[i] != path[i]) {
+				return false;
+			}
+		}
+		return stored[i] == '\0' &&
+		       (path[i] == '\0' || i + 1 >= kPathLen);
+	}
+	static void PathCopy(char* dst, const char* path) noexcept {
+		if (path == nullptr) {
+			path = "<null>";
+		}
+		uint32_t i = 0;
+		for (; i + 1 < kPathLen && path[i] != '\0'; i++) {
+			dst[i] = path[i];
+		}
+		dst[i] = '\0';
+	}
+	// True = first sight, stored. False = duplicate or full.
+	bool OfferPath(char table[][kPathLen], uint32_t& count,
+	               const char* path) noexcept {
+		for (uint32_t i = 0; i < count; i++) {
+			if (PathEq(table[i], path)) {
+				return false;
+			}
+		}
+		if (count >= kPathCap) {
+			++path_overflow;
+			return false;
+		}
+		PathCopy(table[count++], path);
+		return true;
+	}
+	// Note* return true when the caller should print detail.
+	bool NoteResolve(bool ok, const char* path) noexcept {
+		if (ok) {
+			++resolve_ok;
+			return false;
+		}
+		++resolve_fail;
+		if (resolve_logged >= kResolveDetailCap ||
+		    !OfferPath(resolve_paths, resolve_path_count, path)) {
+			return false;
+		}
+		++resolve_logged;
+		return true;
+	}
+	bool NoteRead(int32_t result, uint64_t size,
+	              uint64_t got) noexcept {
+		const uint32_t cls =
+		    IoCensusClassifyRead(result, size, got);
+		if (cls == IoReadOk) {
+			++reads_ok;
+			return false;
+		}
+		if (cls == IoReadFail) {
+			++reads_fail;
+		} else {
+			++reads_short;
+		}
+		if (read_logged >= kReadDetailCap) {
+			return false;
+		}
+		++read_logged;
+		return true;
+	}
+	// key carries the lane ("open:<path>" / "stat:<path>") so
+	// the same path failing both lanes logs twice.
+	bool NoteOpen(bool ok, const char* key) noexcept {
+		if (ok) {
+			++open_ok;
+			return false;
+		}
+		++open_fail;
+		if (open_logged >= kOpenDetailCap ||
+		    !OfferPath(open_paths, open_path_count, key)) {
+			return false;
+		}
+		++open_logged;
+		return true;
+	}
+	bool NoteEvent(bool ok) noexcept {
+		if (ok) {
+			++event_ok;
+			return false;
+		}
+		++event_fail;
+		if (event_logged >= kEventDetailCap) {
+			return false;
+		}
+		++event_logged;
+		return true;
+	}
+	void NoteSubmitQueued() noexcept { ++submits_queued; }
+	void NoteSubmitCompleted() noexcept { ++submits_completed; }
+	void NoteSubmitRejected() noexcept { ++submits_rejected; }
+	// 0 = silent, 1 = first placeholder, 2 = non-placeholder,
+	// 3 = plate draw with no g173 4x4 binding.
+	uint32_t NoteSlot(bool has_plate, uint64_t addr) noexcept {
+		++slot_seen;
+		if (!has_plate) {
+			++slot_missing;
+			if (slot_logged >= kSlotDetailCap ||
+			    slot_missing_logged >= kSlotMissingCap) {
+				return 0;
+			}
+			++slot_logged;
+			++slot_missing_logged;
+			return 3;
+		}
+		++slot_binds;
+		if (slot_placeholder == 0) {
+			slot_placeholder = addr;
+			if (slot_logged >= kSlotDetailCap) {
+				return 0;
+			}
+			++slot_logged;
+			return 1;
+		}
+		if (addr == slot_placeholder) {
+			return 0;
+		}
+		++slot_nonplaceholder;
+		for (uint32_t i = 0; i < slot_addr_count; i++) {
+			if (slot_addrs[i] == addr) {
+				return 0;
+			}
+		}
+		if (slot_addr_count >= kSlotAddrCap) {
+			++slot_addr_overflow;
+		} else {
+			slot_addrs[slot_addr_count++] = addr;
+		}
+		if (slot_logged >= kSlotDetailCap) {
+			return 0;
+		}
+		++slot_logged;
+		return 2;
+	}
+	[[nodiscard]] uint32_t DetailTotal() const noexcept {
+		return resolve_logged + read_logged + open_logged +
+		       event_logged + slot_logged;
+	}
+	// First call prints at once (gate-check), then every 60 s.
+	[[nodiscard]] bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			++summaries;
+			return true;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			++summaries;
+			return true;
+		}
+		return false;
+	}
+};
+inline IoCensusState g_io_census;
+inline std::mutex    g_io_census_mutex;
+// Caller holds g_io_census_mutex.
+inline bool IoCensusMaybeSummaryLocked(int64_t now_ms) {
+	if (!g_io_census.SummaryDue(now_ms)) {
+		return false;
+	}
+	const auto& s = g_io_census;
+	std::printf(
+	    "NHL27MAGENTA io-summary t_ms=%lld resolve_ok=%llu "
+	    "resolve_fail=%llu submits_queued=%llu "
+	    "submits_completed=%llu submits_rejected=%llu "
+	    "reads_ok=%llu reads_fail=%llu reads_short=%llu "
+	    "open_ok=%llu open_fail=%llu event_ok=%llu "
+	    "event_fail=%llu slot_seen=%llu slot_binds=%llu "
+	    "slot_nonplaceholder=%llu slot_missing=%llu "
+	    "slot_dirty=na placeholder=0x%llx detail=%u "
+	    "summaries=%llu\n",
+	    static_cast<long long>(now_ms),
+	    static_cast<unsigned long long>(s.resolve_ok),
+	    static_cast<unsigned long long>(s.resolve_fail),
+	    static_cast<unsigned long long>(s.submits_queued),
+	    static_cast<unsigned long long>(s.submits_completed),
+	    static_cast<unsigned long long>(s.submits_rejected),
+	    static_cast<unsigned long long>(s.reads_ok),
+	    static_cast<unsigned long long>(s.reads_fail),
+	    static_cast<unsigned long long>(s.reads_short),
+	    static_cast<unsigned long long>(s.open_ok),
+	    static_cast<unsigned long long>(s.open_fail),
+	    static_cast<unsigned long long>(s.event_ok),
+	    static_cast<unsigned long long>(s.event_fail),
+	    static_cast<unsigned long long>(s.slot_seen),
+	    static_cast<unsigned long long>(s.slot_binds),
+	    static_cast<unsigned long long>(s.slot_nonplaceholder),
+	    static_cast<unsigned long long>(s.slot_missing),
+	    static_cast<unsigned long long>(s.slot_placeholder),
+	    s.DetailTotal(),
+	    static_cast<unsigned long long>(s.summaries));
+	return true;
+}
+inline void IoCensusResolve(bool ok, const char* path,
+                            int32_t code) {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	bool printed = false;
+	if (g_io_census.NoteResolve(ok, path)) {
+		std::printf(
+		    "NHL27MAGENTA io-resolve t_ms=%lld path=%s "
+		    "code=%d resolve_ok=%llu resolve_fail=%llu\n",
+		    static_cast<long long>(now_ms),
+		    path != nullptr ? path : "<null>", code,
+		    static_cast<unsigned long long>(
+		        g_io_census.resolve_ok),
+		    static_cast<unsigned long long>(
+		        g_io_census.resolve_fail));
+		printed = true;
+	}
+	printed = IoCensusMaybeSummaryLocked(now_ms) || printed;
+	if (printed) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusRead(const char* path, uint32_t file_id,
+                         uint64_t offset, uint64_t size,
+                         uint64_t got, int32_t result) {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	bool printed = false;
+	if (g_io_census.NoteRead(result, size, got)) {
+		std::printf(
+		    "NHL27MAGENTA io-read t_ms=%lld path=%s "
+		    "file_id=0x%08x offset=%llu size=%llu got=%llu "
+		    "code=%d class=%s reads_ok=%llu reads_fail=%llu "
+		    "reads_short=%llu\n",
+		    static_cast<long long>(now_ms),
+		    path != nullptr ? path : "<null>", file_id,
+		    static_cast<unsigned long long>(offset),
+		    static_cast<unsigned long long>(size),
+		    static_cast<unsigned long long>(got), result,
+		    result != 0 ? "fail" : "short",
+		    static_cast<unsigned long long>(
+		        g_io_census.reads_ok),
+		    static_cast<unsigned long long>(
+		        g_io_census.reads_fail),
+		    static_cast<unsigned long long>(
+		        g_io_census.reads_short));
+		printed = true;
+	}
+	printed = IoCensusMaybeSummaryLocked(now_ms) || printed;
+	if (printed) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusOpenStat(const char* kind, bool ok,
+                             const char* path, int32_t code) {
+	if (!IoCensusOn()) {
+		return;
+	}
+	char key[IoCensusState::kPathLen] {};
+	std::snprintf(key, sizeof(key), "%s:%s",
+	              kind != nullptr ? kind : "?",
+	              path != nullptr ? path : "<null>");
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	bool printed = false;
+	if (g_io_census.NoteOpen(ok, key)) {
+		std::printf(
+		    "NHL27MAGENTA io-open t_ms=%lld kind=%s path=%s "
+		    "code=%d open_ok=%llu open_fail=%llu\n",
+		    static_cast<long long>(now_ms),
+		    kind != nullptr ? kind : "?",
+		    path != nullptr ? path : "<null>", code,
+		    static_cast<unsigned long long>(
+		        g_io_census.open_ok),
+		    static_cast<unsigned long long>(
+		        g_io_census.open_fail));
+		printed = true;
+	}
+	printed = IoCensusMaybeSummaryLocked(now_ms) || printed;
+	if (printed) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusEvent(bool ok, uint64_t eq, int32_t id,
+                          int32_t code) {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	bool printed = false;
+	if (g_io_census.NoteEvent(ok)) {
+		std::printf(
+		    "NHL27MAGENTA io-event t_ms=%lld eq=0x%llx "
+		    "id=%d code=%d event_ok=%llu event_fail=%llu\n",
+		    static_cast<long long>(now_ms),
+		    static_cast<unsigned long long>(eq), id, code,
+		    static_cast<unsigned long long>(
+		        g_io_census.event_ok),
+		    static_cast<unsigned long long>(
+		        g_io_census.event_fail));
+		printed = true;
+	}
+	printed = IoCensusMaybeSummaryLocked(now_ms) || printed;
+	if (printed) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusSubmitQueued() {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	g_io_census.NoteSubmitQueued();
+	if (IoCensusMaybeSummaryLocked(now_ms)) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusSubmitCompleted() {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	g_io_census.NoteSubmitCompleted();
+	if (IoCensusMaybeSummaryLocked(now_ms)) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusSubmitRejected() {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	g_io_census.NoteSubmitRejected();
+	if (IoCensusMaybeSummaryLocked(now_ms)) {
+		std::fflush(stdout);
+	}
+}
+inline void IoCensusSlot(bool has_plate, uint64_t addr,
+                         uint64_t slot, uint32_t guest_format,
+                         uint32_t width, uint32_t height,
+                         uint64_t tick) {
+	if (!IoCensusOn()) {
+		return;
+	}
+	const int64_t now_ms = IoCensusNowMs();
+	std::scoped_lock lock(g_io_census_mutex);
+	const uint32_t verdict = g_io_census.NoteSlot(has_plate, addr);
+	bool printed = false;
+	if (verdict != 0) {
+		std::printf(
+		    "NHL27MAGENTA io-slot-%s t_ms=%lld addr=0x%llx "
+		    "slot=%llu format=%u extent=%ux%u tick=%llu "
+		    "placeholder=0x%llx slot_seen=%llu "
+		    "slot_nonplaceholder=%llu slot_missing=%llu\n",
+		    verdict == 1   ? "first"
+		    : verdict == 2 ? "nonplaceholder"
+		                   : "missing",
+		    static_cast<long long>(now_ms),
+		    static_cast<unsigned long long>(addr),
+		    static_cast<unsigned long long>(slot),
+		    guest_format, width, height,
+		    static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(
+		        g_io_census.slot_placeholder),
+		    static_cast<unsigned long long>(
+		        g_io_census.slot_seen),
+		    static_cast<unsigned long long>(
+		        g_io_census.slot_nonplaceholder),
+		    static_cast<unsigned long long>(
+		        g_io_census.slot_missing));
+		printed = true;
+	}
+	printed = IoCensusMaybeSummaryLocked(now_ms) || printed;
+	if (printed) {
+		std::fflush(stdout);
+	}
+}
 [[nodiscard]] inline MagentaMatchResult
 MagentaMatch(const MagentaConfig& cfg, uint64_t ps_hash, uint32_t rt_width,
              uint32_t rt_height, uint32_t index_count,
@@ -1389,7 +1890,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix338): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix339): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -1693,7 +2194,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix338): #331 proved the g182
+// Widened panel census (#332 outfix339): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2091,7 +2592,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix338): #332 panel census saw
+// Widened writer census (#333 outfix339): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -2599,7 +3100,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix338, supersedes the
+// Burst-triggered frame witness (#335 outfix339, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -2933,7 +3434,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix338):
+// Board-episode-forced g62 bind_draw witness (#315 outfix339):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -3003,7 +3504,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix338): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix339): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -3084,7 +3585,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix338; content witness core below the census):
+// outfix339; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -3284,7 +3785,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix338):
+// Descriptor-buffer content witness (#317 outfix339):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -3477,7 +3978,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix338):
+// PS/sampler/RT state witness (#318 outfix339):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -3647,7 +4148,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix338):
+// Big descriptor-buffer content witness (#320 outfix339):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -3889,7 +4390,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix338): #320 verdict
+// GPU-side v0.4 witness (#321 outfix339): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -4929,7 +5430,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix338):
+// Exact-extent scene/mid discriminator (#327 outfix339):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

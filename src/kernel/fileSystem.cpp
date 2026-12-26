@@ -6,6 +6,7 @@
 #include "common/dateTime.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
+#include "common/experiments.h"
 #include "common/file.h"
 #include "common/hash.h"
 #include "common/logging/log.h"
@@ -570,6 +571,7 @@ static int KernelOpenImpl(const char* path, int flags, uint16_t mode) {
 
 int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 	const int r = KernelOpenImpl(path, flags, mode);
+	Common::Experiments::IoCensusOpenStat("open", r >= 0, path, r);
 	if (GameTrace::Enabled() && path != nullptr) {
 		GameTrace::Line("open %s flags=%x -> %d", path, static_cast<unsigned>(flags), r);
 	}
@@ -1233,6 +1235,7 @@ static int KernelStatImpl(const char* path, FileStat* sb) {
 
 int KYTY_SYSV_ABI KernelStat(const char* path, FileStat* sb) {
 	const int r = KernelStatImpl(path, sb);
+	Common::Experiments::IoCensusOpenStat("stat", r == OK, path, r);
 	if (GameTrace::Enabled() && path != nullptr) {
 		GameTrace::Line("stat %s -> %d", path, r);
 	}

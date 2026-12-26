@@ -1,6 +1,7 @@
 #include "common/abi.h"
 #include "common/assert.h"
 #include "common/dateTime.h"
+#include "common/experiments.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
@@ -190,6 +191,8 @@ void InvalidateFailedResolves() {
 
 static int ResolveOnePath(const char* guest_path, uint32_t* id, uint64_t* size) {
 	if (guest_path == nullptr || guest_path[0] == '\0') {
+		Common::Experiments::IoCensusResolve(
+		    false, guest_path, LibKernel::KERNEL_ERROR_EINVAL);
 		return LibKernel::KERNEL_ERROR_EINVAL;
 	}
 
@@ -251,11 +254,16 @@ static int ResolveOnePath(const char* guest_path, uint32_t* id, uint64_t* size) 
 	}
 
 	if (info.result != OK) {
+		Common::Experiments::IoCensusResolve(false, guest_path,
+		                                     info.result);
 		return info.result;
 	}
 
 	if (id != nullptr) {
 		if (!AprShared::IsValidGuestRange(reinterpret_cast<uint64_t>(id), sizeof(*id), true)) {
+			Common::Experiments::IoCensusResolve(
+			    false, guest_path,
+			    LibKernel::KERNEL_ERROR_EFAULT);
 			return LibKernel::KERNEL_ERROR_EFAULT;
 		}
 		*id = info.file_id;
@@ -263,11 +271,15 @@ static int ResolveOnePath(const char* guest_path, uint32_t* id, uint64_t* size) 
 
 	if (size != nullptr) {
 		if (!AprShared::IsValidGuestRange(reinterpret_cast<uint64_t>(size), sizeof(*size), true)) {
+			Common::Experiments::IoCensusResolve(
+			    false, guest_path,
+			    LibKernel::KERNEL_ERROR_EFAULT);
 			return LibKernel::KERNEL_ERROR_EFAULT;
 		}
 		*size = info.file_size;
 	}
 
+	Common::Experiments::IoCensusResolve(true, guest_path, OK);
 	return OK;
 }
 
@@ -1196,12 +1208,23 @@ static int ExecuteCommand(const CommandBufferState::Command& entry) {
 		std::filesystem::path host_path;
 		if (!AprShared::TryGetHostPath(command.file_id, &host_path)) {
 			LOGF("\tAPR submit failed for unknown file id: 0x%08" PRIx32 "\n", command.file_id);
+			Common::Experiments::IoCensusRead(
+			    "<unknown-id>", command.file_id,
+			    command.file_offset, command.size, 0,
+			    LibKernel::KERNEL_ERROR_ENOENT);
 			return LibKernel::KERNEL_ERROR_ENOENT;
 		}
 
 		uint64_t bytes_read = 0;
 		auto     result = ReadHostFileToGuest(host_path, command.file_offset, command.destination,
 		                                      command.size, &bytes_read);
+		// #339: short reads return OK from ReadHostFileToGuest
+		// (offset past EOF / fewer bytes than requested), so
+		// classify on bytes_read, not only on result.
+		Common::Experiments::IoCensusRead(
+		    Common::PathToString(host_path).c_str(),
+		    command.file_id, command.file_offset, command.size,
+		    bytes_read, result);
 		static std::atomic<uint32_t> s_logged_dlc_reads {0};
 		if (host_path.filename() == "re_dlc_000.pak" && s_logged_dlc_reads.fetch_add(1) < 32) {
 			LOGF("\tAPR read dlc: id=0x%08" PRIx32 ", offset=0x%016" PRIx64 ", size=0x%016" PRIx64
@@ -1221,6 +1244,9 @@ static int ExecuteCommand(const CommandBufferState::Command& entry) {
 		auto        result  = LibKernel::EventQueue::KernelTriggerEvent(
 		    eq, static_cast<uintptr_t>(command.id), LibKernel::EventQueue::KERNEL_EVFILT_AMPR,
 		    reinterpret_cast<void*>(command.data));
+		Common::Experiments::IoCensusEvent(result == OK,
+		                                   command.eq,
+		                                   command.id, result);
 		if (result != OK) {
 			LOGF("\tAPR submit event failed: eq=0x%016" PRIx64 ", id=%" PRId32
 			     ", result=0x%08" PRIx32 "\n",
@@ -1354,6 +1380,7 @@ private:
 				}
 			}
 			if (complete) {
+				Common::Experiments::IoCensusSubmitCompleted();
 				AprShared::WriteResult(submission.result, result, error_offset);
 				AprShared::SetSubmissionComplete(submission.id);
 			}
@@ -1374,6 +1401,7 @@ static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t b
                               uint32_t priority, void* result, uint32_t* out_submission_id) {
 	const bool amm = engine == Engine::Amm;
 	if (command_buffer == 0 || priority > (amm ? 2u : 6u)) {
+		Common::Experiments::IoCensusSubmitRejected();
 		return LibKernel::KERNEL_ERROR_EINVAL;
 	}
 	if ((result != nullptr &&
@@ -1382,14 +1410,17 @@ static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t b
 	    (out_submission_id != nullptr &&
 	     !AprShared::IsValidGuestRange(reinterpret_cast<uint64_t>(out_submission_id),
 	                                   sizeof(uint32_t), true))) {
+		Common::Experiments::IoCensusSubmitRejected();
 		return LibKernel::KERNEL_ERROR_EFAULT;
 	}
 	CommandBufferState state {};
 	if (!TryGetCommandBufferState(command_buffer, &state)) {
+		Common::Experiments::IoCensusSubmitRejected();
 		return LibKernel::KERNEL_ERROR_EFAULT;
 	}
 	const uint64_t end = amm ? bytes : state.write_offset;
 	if (end == 0 || end > state.write_offset) {
+		Common::Experiments::IoCensusSubmitRejected();
 		return LibKernel::KERNEL_ERROR_EINVAL;
 	}
 	state.commands.erase(std::lower_bound(state.commands.begin(), state.commands.end(), end,
@@ -1414,6 +1445,7 @@ static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t b
 	}
 	static CommandEngine apr_engine(7);
 	static CommandEngine amm_engine(3);
+	Common::Experiments::IoCensusSubmitQueued();
 	(amm ? amm_engine : apr_engine)
 	    .Submit(priority, {std::move(state.commands), 0, result, id});
 	return OK;

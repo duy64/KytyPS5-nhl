@@ -307,7 +307,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix337;
+// Board-composite g71/g62 registries (#311 outfix338;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -413,7 +413,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix337):
+// Board-composite g62 draw-request witness (#312 outfix338):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -539,7 +539,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix337): boards 196
+// Force-magenta per-draw bisect (#329 outfix338): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -1007,6 +1007,130 @@ struct PlateSubState {
 		return false;
 	}
 };
+// #338 plate force-upload + host readback core (pure,
+// fixture-pinned). #337 was inconclusive: guest backing held
+// the pattern all session, but the upload source
+// (BufferCache::ObtainBufferForImage) may have served stale
+// cached Buffer bytes -- already= proved guest memory only.
+// Force predicate: env on, g173 4x4, LinearSize holding at
+// least one BC3 block and at most kPlateForceMaxBytes (a 4x4
+// BC3 linear image is 16 B per layer/level slice; 64 KiB is
+// far above any sane plate shape and bounds the staging
+// allocation). Pattern fill repeats the 16 B block over the
+// whole staging buffer, partial tail included.
+inline constexpr uint64_t kPlateForceMaxBytes = 65536;
+[[nodiscard]] inline constexpr bool PlateForceUploadMatches(
+    bool env_on, uint32_t guest_format, uint32_t width,
+    uint32_t height, uint64_t linear_size) noexcept {
+	return env_on && guest_format == kPlateSubFormat &&
+	       width == 4 && height == 4 &&
+	       linear_size >= kPlateSubBytes &&
+	       linear_size <= kPlateForceMaxBytes;
+}
+inline bool PlateFillPattern(uint8_t* dst, uint64_t size) noexcept {
+	if (dst == nullptr || size == 0) {
+		return false;
+	}
+	for (uint64_t i = 0; i < size; i++) {
+		dst[i] = kPlateSubPattern[i % kPlateSubBytes];
+	}
+	return true;
+}
+// Forced-upload ledger: counters always, detail capped.
+// forced_uploads = uploads whose bytes were replaced by the
+// pattern (gate needs >0); refused = g173 4x4 shape matches
+// whose LinearSize was out of bounds (normal upload ran;
+// instrument fault if it dominates). First 16 detail lines
+// per class + 60 s summary.
+struct PlateForceState {
+	static constexpr uint32_t kDetailCap = 16;
+	uint64_t forced_uploads = 0;
+	uint64_t refused        = 0;
+	uint32_t detail_logged  = 0;
+	uint32_t refused_logged = 0;
+	int64_t  last_summary_ms = -1;
+	void NoteForced() noexcept { ++forced_uploads; }
+	bool OfferDetail() noexcept {
+		if (detail_logged >= kDetailCap) {
+			return false;
+		}
+		++detail_logged;
+		return true;
+	}
+	bool NoteRefused() noexcept {
+		++refused;
+		if (refused_logged >= kDetailCap) {
+			return false;
+		}
+		++refused_logged;
+		return true;
+	}
+	[[nodiscard]] bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			return false;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			return true;
+		}
+		return false;
+	}
+};
+// Host readback witness at the texture-bind point: first
+// kFirstCap plate binds are read, then every kStride-th bind
+// (change detection needs a read; logging is first-cap +
+// on-hash-change, decided in the deferred host op via
+// ShouldLog). #337 seen=12672 plate binds/session bounds
+// reads at 8 + 12672/1024 = 21. Refusals (msaa, dirty,
+// base_level != 0, map fail) are counted, never silent.
+struct PlateHostReadbackState {
+	static constexpr uint64_t kFirstCap = 8;
+	static constexpr uint64_t kStride   = 1024;
+	static constexpr uint32_t kSkipCap  = 16;
+	uint64_t offers    = 0;
+	uint64_t enqueued  = 0;
+	uint64_t read_fail = 0;
+	uint64_t refused   = 0;
+	uint32_t skip_logged = 0;
+	// True = enqueue a readback for this bind; enqueued is the
+	// 1-based readback sequence number when true.
+	bool Offer() noexcept {
+		++offers;
+		if (offers <= kFirstCap || offers % kStride == 0) {
+			++enqueued;
+			return true;
+		}
+		return false;
+	}
+	bool NoteSkip(bool is_read_fail) noexcept {
+		if (is_read_fail) {
+			++read_fail;
+		} else {
+			++refused;
+		}
+		if (skip_logged >= kSkipCap) {
+			return false;
+		}
+		++skip_logged;
+		return true;
+	}
+	[[nodiscard]] static constexpr bool ShouldLog(
+	    uint64_t seq, uint64_t hash, uint64_t last_hash,
+	    bool has_last) noexcept {
+		return seq <= kFirstCap || !has_last || hash != last_hash;
+	}
+};
+[[nodiscard]] inline constexpr bool PlateReadbackMatches(
+    bool env_on, uint32_t guest_format, uint32_t width,
+    uint32_t height, uint32_t base_level, uint32_t samples,
+    uint32_t backing_samples, bool cpu_dirty,
+    bool buffer_modified) noexcept {
+	return env_on && guest_format == kPlateSubFormat &&
+	       width == 4 && height == 4 && base_level == 0 &&
+	       samples == 1 && backing_samples == 1 && !cpu_dirty &&
+	       !buffer_modified;
+}
 [[nodiscard]] inline MagentaMatchResult
 MagentaMatch(const MagentaConfig& cfg, uint64_t ps_hash, uint32_t rt_width,
              uint32_t rt_height, uint32_t index_count,
@@ -1265,7 +1389,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix337): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix338): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -1569,7 +1693,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix337): #331 proved the g182
+// Widened panel census (#332 outfix338): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -1967,7 +2091,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix337): #332 panel census saw
+// Widened writer census (#333 outfix338): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -2475,7 +2599,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix337, supersedes the
+// Burst-triggered frame witness (#335 outfix338, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -2809,7 +2933,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix337):
+// Board-episode-forced g62 bind_draw witness (#315 outfix338):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -2879,7 +3003,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix337): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix338): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -2960,7 +3084,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix337; content witness core below the census):
+// outfix338; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -3160,7 +3284,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix337):
+// Descriptor-buffer content witness (#317 outfix338):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -3353,7 +3477,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix337):
+// PS/sampler/RT state witness (#318 outfix338):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -3523,7 +3647,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix337):
+// Big descriptor-buffer content witness (#320 outfix338):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -3765,7 +3889,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix337): #320 verdict
+// GPU-side v0.4 witness (#321 outfix338): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -4805,7 +4929,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix337):
+// Exact-extent scene/mid discriminator (#327 outfix338):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

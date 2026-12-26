@@ -668,7 +668,7 @@ void PanelTraceCacheEvent(int cls, const char* event, const Image& image, ImageI
 		            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "outfix337=1 "
+		            "outfix338=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 		            static_cast<unsigned long long>(dedup.seq),
@@ -733,7 +733,7 @@ static const char* Out332CacheOpName(uint64_t op) {
 // exact src with non-exact dst counts copy_out/copy_mip
 // on the src lane, exact dst counts copy_in/copy_mip on
 // the dst lane, both exact counts both lanes.
-// Widened writer census (#333 outfix337), cache side: copy /
+// Widened writer census (#333 outfix338), cache side: copy /
 // copy-mip / clear / upload / initialize / materialize /
 // refresh / storage-bind / gpu-mark writers to the four board
 // extents, feeding the shared state in experiments.h. Env exact
@@ -929,8 +929,8 @@ static void Out332CacheCensus(
 			continue;
 		}
 		std::printf(
-		    "NHL27PANELTRACE: src=cache outfix337-cache "
-		    "outfix337=1 episode=%llu ms=%lld tick=%llu "
+		    "NHL27PANELTRACE: src=cache outfix338-cache "
+		    "outfix338=1 episode=%llu ms=%lld tick=%llu "
 		    "lane=%s op=%s "
 		    "src=0x%llx:%llu:%ux%u:g%u:p%u "
 		    "dst=0x%llx:%llu:%ux%u:g%u:p%u mip=%u "
@@ -1453,7 +1453,7 @@ inline std::vector<uint8_t> PanelDumpLinearToRgb(const uint8_t* data, uint64_t s
 inline std::string PanelDumpFileName(bool board, uint64_t index, uint64_t tick,
                                      const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix337-%s-%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "outfix338-%s-%llu-tick%llu.%s",
 	              board ? "companion" : "hub",
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
@@ -1637,7 +1637,7 @@ inline std::string EpisodeDumpFileName(const char* surface, uint64_t episode,
                                        uint64_t burst, uint64_t tick,
                                        const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix337-%s-e%llu-b%llu-tick%llu.%s",
+	std::snprintf(buf, sizeof(buf), "outfix338-%s-e%llu-b%llu-tick%llu.%s",
 	              surface,
 	              static_cast<unsigned long long>(episode),
 	              static_cast<unsigned long long>(burst),
@@ -1766,7 +1766,7 @@ struct HashDumpState {
 inline std::string HashDumpFileName(const char* surface, uint64_t index,
                                     uint64_t tick, const char* ext) {
 	char buf[128];
-	std::snprintf(buf, sizeof(buf), "outfix337-%s-h%llu-tick%llu.%s", surface,
+	std::snprintf(buf, sizeof(buf), "outfix338-%s-h%llu-tick%llu.%s", surface,
 	              static_cast<unsigned long long>(index),
 	              static_cast<unsigned long long>(tick), ext);
 	return buf;
@@ -2486,7 +2486,7 @@ static void FrameWitnessReadbackLine(const char* surface, int point,
 void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	auto&       image = m_slot_images[id];
 	const auto& info  = image.info;
-	// Strip content witness (#330 outfix337): a registered
+	// Strip content witness (#330 outfix338): a registered
 	// 832x112 strip at the composite bind_tex point (copy ordered
 	// after compose, before sample) or pre_clear. Linear mip0
 	// copy of every layer (cap 4) into the Download utility
@@ -2666,7 +2666,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		    });
 		return;
 	}
-	// Panel cell-grid readback (#332 outfix337): 1440x1232 panel
+	// Panel cell-grid readback (#332 outfix338): 1440x1232 panel
 	// at bind_tex (after compose, before composite sample),
 	// pre_clear, or bind_rt, only when KYTY_MAGENTA_PANELCENSUS=1
 	// exactly (malformed env never enables it here either).
@@ -2941,7 +2941,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_bindtype_audit;
 		static PanelAuditCap g62_bindtype_audit;
 		if ((g71_shape ? g71_bindtype_audit : g62_bindtype_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix337-bindtype "
+			std::printf("NHL27PANELTRACE: src=cache outfix338-bindtype "
 			            "surface=%s addr=0x%llx bindtype=%s point=%s "
 			            "registered=%u extent=%ux%u guestfmt=%u pixfmt=%u "
 			            "fmtcode=%d state=%u size=%llu idmatch=%u\n",
@@ -2987,7 +2987,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			static PanelAuditCap g71_skip_audit;
 			static PanelAuditCap g62_skip_audit;
 			if ((g71_shape ? g71_skip_audit : g62_skip_audit).Offer()) {
-				std::printf("NHL27PANELTRACE: src=cache outfix337-skip "
+				std::printf("NHL27PANELTRACE: src=cache outfix338-skip "
 				            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 				            "pixfmt=%u fmtcode=%d state=%u registered=%llu "
 				            "reason=unregistered\n",
@@ -3113,7 +3113,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		// host format keeps reason=format below.
 		static PanelAuditCap g62_idmatch_audit;
 		if (g62_idmatch_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix337-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix338-skip "
 			            "surface=g62 addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u size=%llu "
 			            "samples=%u reason=g62_idmatch_shape\n",
@@ -3132,7 +3132,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 		static PanelAuditCap g71_format_audit;
 		static PanelAuditCap g62_format_audit;
 		if ((g71 ? g71_format_audit : g62_format_audit).Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix337-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix338-skip "
 			            "surface=%s addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -3163,7 +3163,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 	if (boardtex && !boardtex_eligible) {
 		static PanelAuditCap boardtex_format_audit;
 		if (boardtex_format_audit.Offer()) {
-			std::printf("NHL27PANELTRACE: src=cache outfix337-skip "
+			std::printf("NHL27PANELTRACE: src=cache outfix338-skip "
 			            "surface=boardtex addr=0x%llx extent=%ux%u guestfmt=%u "
 			            "pixfmt=%u fmtcode=%d state=%u samples=%u "
 			            "reason=format\n",
@@ -3324,7 +3324,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			            "addr=0x%llx extent=%ux%u guestfmt=%u fmtcode=%d "
 			            "state=%u size=%llu backing=%llu download_safe=%u "
 			            "reason=episode_gate\n",
-			            boardtex || g71 || g62 ? "outfix337"
+			            boardtex || g71 || g62 ? "outfix338"
 			            : g177 ? "g177dump308" : "companion305",
 			            static_cast<unsigned long long>(info.data.address),
 			            info.extent.width, info.extent.height, guest_fmt,
@@ -3502,7 +3502,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			download.Commit();
 			const char* env_dir = std::getenv("KYTY_PANELDUMP_DIR");
 			dump_dir = env_dir != nullptr && env_dir[0] != '\0' ? env_dir
-			                                                      : "outfix337";
+			                                                      : "outfix338";
 		}
 	}
 	std::printf("NHL27PANELTRACE: src=cache contenthash-enqueue seq=%llu tick=%llu "
@@ -3715,7 +3715,7 @@ void TextureCache::PanelContentHashMaybe(ImageId id, int point) {
 			        "NHL27PANELTRACE: src=cache %s tick=%llu "
 			        "action=%s content_hash=0x%llx unseen=%llu "
 			        "stride_dumps=%llu episode_dumps=%llu\n",
-			        boardtex || g71 || g62 ? "outfix337"
+			        boardtex || g71 || g62 ? "outfix338"
 			        : g177 ? "g177dump308" : "companion305",
 			        static_cast<unsigned long long>(tick),
 			        action == HashDumpState::kCapRefused ? "cap_refused"
@@ -5303,6 +5303,185 @@ static void MagentaWitnessClearLog(const char* kind, uint64_t addr,
                                    uint32_t width, uint32_t height,
                                    uint32_t guest_format, uint64_t extra);
 
+// #338 plate force-upload + host readback witness. Env gate is
+// the cache-side exact-"1" check (FrameWitnessCacheOn
+// precedent): malformed KYTY_MAGENTA_PLATESUB never enables
+// either lane here, matching the draw TU fail-safe.
+static bool PlateSubCacheOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_MAGENTA_PLATESUB");
+		return v != nullptr && v[0] == '1' && v[1] == '\0';
+	}();
+	return on;
+}
+static Common::Experiments::PlateForceState        g_plate_force;
+static Common::Experiments::PlateHostReadbackState g_plate_readback;
+static std::atomic<uint64_t> g_plate_readback_last_hash {0};
+static std::atomic<bool>     g_plate_readback_has_last {false};
+
+// Host readback of the 16 B plate block at the texture-bind
+// point (FindTexture, after RefreshImage): the host image as
+// the draw about to be recorded will sample it. Placed in the
+// cache TU, not the renderDraw hook: renderDraw has no host
+// image access (m_slot_images is cache-owned, no public
+// download-by-id in the staged headers), while this point has
+// image_id + desc.view_info and reuses the proven
+// PanelContentHashMaybe download machinery (Download utility
+// buffer, Image::Download, host barrier, DeferHostOperation).
+// View format/levels/layers/type are logged; swizzle/blend/
+// write-mask/depth-stencil are draw state, not accessible at
+// this hook. Perturbation: Image::Download ends rendering
+// (panel-hash precedent); reads bounded by
+// PlateHostReadbackState (first 8 binds, then every 1024th;
+// result logged first 8 + on hash change).
+static void PlateHostReadbackMaybe(Image& image, ImageId id,
+                                   const TextureCache::ImageDesc& desc,
+                                   BufferCache& buffer_cache,
+                                   CommandScheduler& scheduler) {
+	namespace Exp = Common::Experiments;
+	const auto& info = image.info;
+	if (!PlateSubCacheOn() ||
+	    static_cast<uint32_t>(info.guest_format) !=
+	        Exp::kPlateSubFormat ||
+	    info.extent.width != 4 || info.extent.height != 4) {
+		return;
+	}
+	const char* refuse = nullptr;
+	if (desc.view_info.base_level != 0) {
+		refuse = "base_level";
+	} else if (info.samples != 1 || image.backing.samples != 1) {
+		refuse = "msaa";
+	} else if (image.IsCpuDirty() || image.IsBufferModified()) {
+		refuse = "cpu_or_buffer_dirty";
+	}
+	if (refuse != nullptr) {
+		if (g_plate_readback.NoteSkip(false)) {
+			std::printf(
+			    "NHL27MAGENTA plate-readback-skip addr=0x%llx "
+			    "image_id=%u:%u reason=%s base_level=%u samples=%u "
+			    "refused=%llu tick=%llu\n",
+			    static_cast<unsigned long long>(info.data.address),
+			    id.index, id.generation, refuse,
+			    desc.view_info.base_level, info.samples,
+			    static_cast<unsigned long long>(
+			        g_plate_readback.refused),
+			    static_cast<unsigned long long>(
+			        scheduler.CurrentTick()));
+			std::fflush(stdout);
+		}
+		return;
+	}
+	if (!g_plate_readback.Offer()) {
+		return;
+	}
+	const uint64_t seq    = g_plate_readback.enqueued;
+	const uint64_t offers = g_plate_readback.offers;
+	auto& download =
+	    buffer_cache.GetUtilityBuffer(MemoryUsage::Download);
+	auto [mapped, offset] = download.Map(Exp::kPlateSubBytes, 4);
+	if (mapped == nullptr) {
+		if (g_plate_readback.NoteSkip(true)) {
+			std::printf(
+			    "NHL27MAGENTA plate-readback-skip addr=0x%llx "
+			    "image_id=%u:%u reason=map_fail seq=%llu "
+			    "read_fail=%llu tick=%llu\n",
+			    static_cast<unsigned long long>(info.data.address),
+			    id.index, id.generation,
+			    static_cast<unsigned long long>(seq),
+			    static_cast<unsigned long long>(
+			        g_plate_readback.read_fail),
+			    static_cast<unsigned long long>(
+			        scheduler.CurrentTick()));
+			std::fflush(stdout);
+		}
+		return;
+	}
+	download.Commit();
+	const vk::BufferImageCopy copy {
+	    offset, 4, 4,
+	    {vk::ImageAspectFlagBits::eColor, 0,
+	     desc.view_info.base_layer, 1},
+	    {}, {4, 4, 1}};
+	image.Download(std::span<const vk::BufferImageCopy>(&copy, 1),
+	               download.Handle(), offset, Exp::kPlateSubBytes);
+	vk::BufferMemoryBarrier barrier {};
+	barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite |
+	                        vk::AccessFlagBits::eTransferWrite |
+	                        vk::AccessFlagBits::eShaderWrite;
+	barrier.dstAccessMask = vk::AccessFlagBits::eHostRead;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer = download.Handle();
+	barrier.offset = offset;
+	barrier.size   = Exp::kPlateSubBytes;
+	scheduler.EndRendering();
+	scheduler.Current().Handle().pipelineBarrier(
+	    vk::PipelineStageFlagBits::eAllCommands,
+	    vk::PipelineStageFlagBits::eHost, {}, 0, nullptr, 1,
+	    &barrier, 0, nullptr);
+	const uint64_t address     = info.data.address;
+	const uint64_t tick        = scheduler.CurrentTick();
+	const uint32_t view_format =
+	    static_cast<uint32_t>(desc.view_info.format);
+	const uint32_t base_layer  = desc.view_info.base_layer;
+	const uint32_t level_count = desc.view_info.level_count;
+	const uint32_t layer_count = desc.view_info.layer_count;
+	const uint32_t view_type =
+	    static_cast<uint32_t>(desc.view_info.type);
+	if (seq <= Exp::PlateHostReadbackState::kFirstCap) {
+		std::printf(
+		    "NHL27MAGENTA plate-readback-enqueue seq=%llu "
+		    "addr=0x%llx image_id=%u:%u tick=%llu offers=%llu\n",
+		    static_cast<unsigned long long>(seq),
+		    static_cast<unsigned long long>(address), id.index,
+		    id.generation, static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(offers));
+		std::fflush(stdout);
+	}
+	scheduler.DeferHostOperation(
+	    [&download, mapped, offset, seq, offers, address, tick,
+	     id, view_format, base_layer, level_count, layer_count,
+	     view_type] {
+		    namespace Exp = Common::Experiments;
+		    download.Invalidate(offset, Exp::kPlateSubBytes);
+		    const auto* host = static_cast<const uint8_t*>(mapped);
+		    const uint64_t hash =
+		        Exp::MagentaBytesHash(host, Exp::kPlateSubBytes);
+		    const bool magenta = Exp::PlateSubPatternMatches(host);
+		    if (!Exp::PlateHostReadbackState::ShouldLog(
+		            seq, hash,
+		            g_plate_readback_last_hash.load(
+		                std::memory_order_relaxed),
+		            g_plate_readback_has_last.load(
+		                std::memory_order_relaxed))) {
+			    return;
+		    }
+		    g_plate_readback_last_hash.store(
+		        hash, std::memory_order_relaxed);
+		    g_plate_readback_has_last.store(
+		        true, std::memory_order_relaxed);
+		    char hex[33] = {};
+		    for (uint64_t i = 0; i < Exp::kPlateSubBytes; i++) {
+			    std::snprintf(hex + i * 2, 3, "%02x", host[i]);
+		    }
+		    std::printf(
+		        "NHL27MAGENTA plate-readback seq=%llu addr=0x%llx "
+		        "image_id=%u:%u tick=%llu offers=%llu magenta=%u "
+		        "hash=0x%016llx bytes=%s view_format=%u "
+		        "base_level=0 level_count=%u base_layer=%u "
+		        "layer_count=%u view_type=%u\n",
+		        static_cast<unsigned long long>(seq),
+		        static_cast<unsigned long long>(address), id.index,
+		        id.generation, static_cast<unsigned long long>(tick),
+		        static_cast<unsigned long long>(offers),
+		        magenta ? 1u : 0u,
+		        static_cast<unsigned long long>(hash), hex,
+		        view_format, level_count, base_layer, layer_count,
+		        view_type);
+		    std::fflush(stdout);
+	    });
+}
+
 void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_offset) {
 	BufferCache::PerfCount(BufferCache::PerfEvent::ImageUpload);
 	MagentaWitnessClearLog(
@@ -5339,6 +5518,90 @@ void TextureCache::UploadImage(Image& image, Buffer& source, uint64_t source_off
 		if (binding == BindingType::VideoOut &&
 		    info.metadata.compression != VideoOutCompression::Uncompressed) {
 			EXIT("TextureCache: invalid video-out upload\n");
+		}
+		// #338 plate force-upload: g173 4x4 uploads carry the
+		// magenta pattern regardless of guest/BufferCache bytes
+		// (skip Detile; staging = repeated pattern over
+		// LinearSize, staged via the Stream utility buffer --
+		// Buffer::Copy host staging, PrepareIndexBuffer pattern;
+		// Stream is the tiler/upload-source buffer). Works from
+		// the first upload. Shape match with out-of-bounds
+		// LinearSize is counted refused and falls through to the
+		// normal upload (instrument fault if it dominates).
+		namespace Exp = Common::Experiments;
+		if (Exp::PlateForceUploadMatches(
+		        PlateSubCacheOn(),
+		        static_cast<uint32_t>(info.guest_format),
+		        info.extent.width, info.extent.height,
+		        info.LinearSize())) {
+			const uint64_t size = info.LinearSize();
+			std::vector<uint8_t> staging(
+			    static_cast<size_t>(size));
+			(void)Exp::PlateFillPattern(staging.data(), size);
+			auto& stream = m_buffer_cache.GetUtilityBuffer(
+			    MemoryUsage::Stream);
+			const uint64_t offset =
+			    stream.Copy(staging.data(), size, 16);
+			destination.Upload(info.BufferCopies(offset),
+			                   stream.Handle(), offset, size);
+			Common::DebugCounters::Add(
+			    Common::DebugCounters::Counter::TextureUploadBytes,
+			    size);
+			g_plate_force.NoteForced();
+			const int64_t now_ms = static_cast<int64_t>(
+			    std::chrono::duration_cast<
+			        std::chrono::milliseconds>(
+			        std::chrono::steady_clock::now()
+			            .time_since_epoch())
+			        .count());
+			if (g_plate_force.OfferDetail()) {
+				std::printf(
+				    "NHL27MAGENTA plateforce-upload addr=0x%llx "
+				    "size=%llu forced=%llu refused=%llu tick=%llu\n",
+				    static_cast<unsigned long long>(
+				        info.data.address),
+				    static_cast<unsigned long long>(size),
+				    static_cast<unsigned long long>(
+				        g_plate_force.forced_uploads),
+				    static_cast<unsigned long long>(
+				        g_plate_force.refused),
+				    static_cast<unsigned long long>(
+				        m_scheduler.CurrentTick()));
+				std::fflush(stdout);
+			}
+			if (g_plate_force.SummaryDue(now_ms)) {
+				std::printf(
+				    "NHL27MAGENTA plateforce-summary forced=%llu "
+				    "refused=%llu tick=%llu\n",
+				    static_cast<unsigned long long>(
+				        g_plate_force.forced_uploads),
+				    static_cast<unsigned long long>(
+				        g_plate_force.refused),
+				    static_cast<unsigned long long>(
+				        m_scheduler.CurrentTick()));
+				std::fflush(stdout);
+			}
+			return;
+		}
+		if (PlateSubCacheOn() &&
+		    static_cast<uint32_t>(info.guest_format) ==
+		        Exp::kPlateSubFormat &&
+		    info.extent.width == 4 && info.extent.height == 4 &&
+		    g_plate_force.NoteRefused()) {
+			std::printf(
+			    "NHL27MAGENTA plateforce-refused addr=0x%llx "
+			    "linear_size=%llu forced=%llu refused=%llu "
+			    "tick=%llu\n",
+			    static_cast<unsigned long long>(
+			        info.data.address),
+			    static_cast<unsigned long long>(info.LinearSize()),
+			    static_cast<unsigned long long>(
+			        g_plate_force.forced_uploads),
+			    static_cast<unsigned long long>(
+			        g_plate_force.refused),
+			    static_cast<unsigned long long>(
+			        m_scheduler.CurrentTick()));
+			std::fflush(stdout);
 		}
 		const auto linear = m_tiler.Detile(source.Handle(), source_offset, info);
 		const auto copies = info.BufferCopies(linear.offset);
@@ -6338,7 +6601,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 			    g62_draw_audit.lines < G62DrawpollAuditGate::kCap;
 			if (g62_draw_audit.Offer(found, census.n_id)) {
 				std::printf(
-				    "NHL27PANELTRACE: src=cache outfix337-drawpoll "
+				    "NHL27PANELTRACE: src=cache outfix338-drawpoll "
 				    "served=%llu requests=%llu found=%u found_via=%s "
 				    "addr=0x%llx image_id=%u:%u state=%u registered=%u "
 				    "want_id=%u:%u n_slots=%llu n_id=%llu n_addr=%llu "
@@ -6438,7 +6701,7 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 				if (*serve.lines < 16) {
 					++*serve.lines;
 					std::printf(
-					    "NHL27PANELTRACE: src=cache outfix337-drawpoll "
+					    "NHL27PANELTRACE: src=cache outfix338-drawpoll "
 					    "surface=%s served=%llu requests=%llu found=%u "
 					    "usable=%u addr=0x%llx image_id=%u:%u state=%u "
 					    "want_id=%u:%u\n",
@@ -6519,6 +6782,10 @@ vk::ImageView TextureCache::FindTexture(ImageId id, const ImageDesc& desc) {
 		// Composite-sample point: after RefreshImage, before the composite
 		// draw is recorded; the download copy orders after compose, before sample.
 		PanelContentHashMaybe(id, PanelContentBindTex);
+		// #338 plate host readback (g173 4x4 only, bounded;
+		// self-gates on KYTY_MAGENTA_PLATESUB exact "1").
+		PlateHostReadbackMaybe(image, id, desc, m_buffer_cache,
+		                       m_scheduler);
 	} else if (desc.type == BindingType::Storage &&
 	           ((image.info.guest_format == Prospero::BufferFormat::k16_16_16_16Float &&
 	             image.info.extent.width == 128u && image.info.extent.height == 128u) ||
@@ -6763,7 +7030,7 @@ void TextureCache::CommitGpuWrite(Image& image) {
 }
 
 
-// Strip overwrite witness (#330 outfix337): ClearImage /
+// Strip overwrite witness (#330 outfix338): ClearImage /
 // UploadImage into a strip guest address registered by the draw
 // TU (witness on only; registry empty otherwise, hooks inert).
 // Bounded by MagentaWitnessState clear cap; totals in the line.

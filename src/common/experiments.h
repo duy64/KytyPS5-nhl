@@ -307,7 +307,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix336;
+// Board-composite g71/g62 registries (#311 outfix337;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -413,7 +413,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix336):
+// Board-composite g62 draw-request witness (#312 outfix337):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -539,7 +539,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix336): boards 196
+// Force-magenta per-draw bisect (#329 outfix337): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -574,6 +574,13 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // 1440x112 / 1440x1232 / 196x100 / screen RT for one full frame
 // per board episode, up to 3; compact records + raw buffer bytes
 // to KYTY_MAGENTA_FRAMEWITNESS_FILE; log/dump only, MODE=0).
+// KYTY_MAGENTA_PLATESUB 0=off (default) 1=on (#337 plate
+// substitution + g173 origin ledger: panel draws binding the
+// g173 4x4 placeholder get opaque-magenta BC3 pattern bytes
+// written to guest backing + host invalidate, rewrites
+// counted; #336 proved the guest binds the placeholder into
+// the sampled slot 1968/1968, so this tests whether the plate
+// path reaches the screen at all).
 // Code defaults
 // keep the #328 icon-strip selector (ps ed2e822d, exact 832x112,
 // index 6) except the gate; the arm sets its selector explicitly.
@@ -595,6 +602,7 @@ struct MagentaConfig {
 	uint32_t panel_census = 0;    // #332, default off
 	uint32_t writer_census = 0;   // #333, default off
 	uint32_t frame_witness = 0;   // #334, default off
+	uint32_t plate_sub     = 0;   // #337, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -656,7 +664,8 @@ struct MagentaConfig {
                                                       const char* sample_size_s = nullptr,
                                                       const char* panelcensus_s = nullptr,
                                                       const char* writercensus_s = nullptr,
-                                                      const char* framewitness_s = nullptr) noexcept {
+                                                      const char* framewitness_s = nullptr,
+                                                      const char* platesub_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -810,6 +819,13 @@ struct MagentaConfig {
 			cfg.frame_witness = static_cast<uint32_t>(value);
 		}
 	}
+	if (platesub_s != nullptr) {
+		if (!MagentaParseU64(platesub_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.plate_sub = static_cast<uint32_t>(value);
+		}
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -828,6 +844,7 @@ struct MagentaConfig {
 		cfg.panel_census  = 0;
 		cfg.writer_census = 0;
 		cfg.frame_witness = 0;
+		cfg.plate_sub     = 0;
 	}
 	return cfg;
 }
@@ -875,6 +892,121 @@ MagentaSampleTexMatches(const MagentaConfig& cfg, uint32_t guest_format,
 	}
 	return MagentaSampleActive(cfg);
 }
+// #337 plate substitution core (pure, fixture-pinned). Panel
+// draw = PS ed2e822d43dfbb9c into the 1440x1232 panel RT;
+// plate texture = guest_format 173 (kBc3UNorm, gpu_defs.h) at
+// 4x4. BC3 pattern block (16 B): alpha endpoints FF FF with
+// all-zero 3-bit indices (every texel alpha = endpoint0 =
+// 255), RGB565 endpoints 0xF81F/0xF81F with all-zero 2-bit
+// indices (every texel = endpoint0 = R31 G0 B31 magenta) --
+// all 16 texels opaque magenta, decoder-checked in fixture.
+inline constexpr uint64_t kPlateSubPsHash   = 0xed2e822d43dfbb9cull;
+inline constexpr uint32_t kPlateSubRtWidth  = 1440;
+inline constexpr uint32_t kPlateSubRtHeight = 1232;
+inline constexpr uint32_t kPlateSubFormat   = 173; // kBc3UNorm
+inline constexpr uint64_t kPlateSubBytes    = 16;  // one BC3 block
+inline constexpr uint8_t  kPlateSubPattern[16] = {
+    0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x1f, 0xf8, 0x1f, 0xf8, 0x00, 0x00, 0x00, 0x00};
+[[nodiscard]] inline constexpr bool PlateSubWanted(
+    const MagentaConfig& cfg, uint64_t ps_hash, uint32_t rt_width,
+    uint32_t rt_height) noexcept {
+	return cfg.plate_sub != 0 && !cfg.parse_error &&
+	       ps_hash == kPlateSubPsHash &&
+	       rt_width == kPlateSubRtWidth &&
+	       rt_height == kPlateSubRtHeight;
+}
+[[nodiscard]] inline constexpr bool PlateSubTexMatches(
+    uint32_t guest_format, uint32_t width, uint32_t height,
+    uint64_t size) noexcept {
+	return guest_format == kPlateSubFormat && width == 4 &&
+	       height == 4 && size >= kPlateSubBytes;
+}
+[[nodiscard]] inline constexpr bool PlateSubPatternMatches(
+    const uint8_t* bytes) noexcept {
+	if (bytes == nullptr) {
+		return false;
+	}
+	for (uint64_t i = 0; i < kPlateSubBytes; i++) {
+		if (bytes[i] != kPlateSubPattern[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+// g173 origin ledger: counters always, detail capped. seen =
+// plate bindings on wanted panel draws; substituted = pattern
+// written + readback-verified + invalidated; rewritten =
+// substitutions at an address already substituted once whose
+// guest bytes no longer held the pattern (guest rewrote it
+// between panel draws); already = pattern still in place;
+// read_fail/write_fail/refused name instrument faults, never
+// board evidence. Distinct addresses capped at 64 (overflow
+// counted; substitution itself is never capped).
+struct PlateSubState {
+	static constexpr uint32_t kAddrCap   = 64;
+	static constexpr uint32_t kDetailCap = 64;
+	uint64_t addrs[kAddrCap] {};
+	uint32_t addr_count    = 0;
+	uint64_t addr_overflow = 0;
+	uint64_t seen          = 0;
+	uint64_t substituted   = 0;
+	uint64_t rewritten     = 0;
+	uint64_t already       = 0;
+	uint64_t read_fail     = 0;
+	uint64_t write_fail    = 0;
+	uint64_t refused       = 0;
+	uint32_t detail_logged = 0;
+	int64_t  last_summary_ms = -1;
+	// 1 = newly registered, 0 = already known, 2 = cap full.
+	int RegisterAddr(uint64_t addr) noexcept {
+		for (uint32_t i = 0; i < addr_count; i++) {
+			if (addrs[i] == addr) {
+				return 0;
+			}
+		}
+		if (addr_count >= kAddrCap) {
+			++addr_overflow;
+			return 2;
+		}
+		addrs[addr_count++] = addr;
+		return 1;
+	}
+	[[nodiscard]] bool KnownAddr(uint64_t addr) const noexcept {
+		for (uint32_t i = 0; i < addr_count; i++) {
+			if (addrs[i] == addr) {
+				return true;
+			}
+		}
+		return false;
+	}
+	// Detail line budget: first kDetailCap substitutions.
+	bool OfferDetail() noexcept {
+		if (detail_logged >= kDetailCap) {
+			return false;
+		}
+		++detail_logged;
+		return true;
+	}
+	void NoteSubstituted(bool was_rewrite) noexcept {
+		++substituted;
+		if (was_rewrite) {
+			++rewritten;
+		}
+	}
+	// Summary at most every 60 s; first call arms the clock.
+	[[nodiscard]] bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			return false;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			return true;
+		}
+		return false;
+	}
+};
 [[nodiscard]] inline MagentaMatchResult
 MagentaMatch(const MagentaConfig& cfg, uint64_t ps_hash, uint32_t rt_width,
              uint32_t rt_height, uint32_t index_count,
@@ -1133,7 +1265,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix336): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix337): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -1437,7 +1569,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix336): #331 proved the g182
+// Widened panel census (#332 outfix337): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -1835,7 +1967,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix336): #332 panel census saw
+// Widened writer census (#333 outfix337): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -2343,7 +2475,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix336, supersedes the
+// Burst-triggered frame witness (#335 outfix337, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -2677,7 +2809,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix336):
+// Board-episode-forced g62 bind_draw witness (#315 outfix337):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -2747,7 +2879,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix336): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix337): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -2828,7 +2960,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix336; content witness core below the census):
+// outfix337; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -3028,7 +3160,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix336):
+// Descriptor-buffer content witness (#317 outfix337):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -3221,7 +3353,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix336):
+// PS/sampler/RT state witness (#318 outfix337):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -3391,7 +3523,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix336):
+// Big descriptor-buffer content witness (#320 outfix337):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -3633,7 +3765,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix336): #320 verdict
+// GPU-side v0.4 witness (#321 outfix337): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -4673,7 +4805,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix336):
+// Exact-extent scene/mid discriminator (#327 outfix337):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

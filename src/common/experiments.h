@@ -310,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix340;
+// Board-composite g71/g62 registries (#311 outfix341;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -416,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix340):
+// Board-composite g62 draw-request witness (#312 outfix341):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -542,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix340): boards 196
+// Force-magenta per-draw bisect (#329 outfix341): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -591,6 +591,12 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // counted; #336 proved the guest binds the placeholder into
 // the sampled slot 1968/1968, so this tests whether the plate
 // path reaches the screen at all).
+// KYTY_MAGENTA_TEXSEEN 0=off (default) 1=on (#341 whole-
+// session texture first-seen census: every prepared draw,
+// vertex + pixel images/table_images, each NEW key (tex
+// addr/format/extent, RT extent, ps/vs hash, stage/lane,
+// board_active) to KYTY_MAGENTA_TEXSEEN_FILE; no hex,
+// stdout config + 60 s summary only; log-only, MODE=0).
 // Code defaults
 // keep the #328 icon-strip selector (ps ed2e822d, exact 832x112,
 // index 6) except the gate; the arm sets its selector explicitly.
@@ -613,6 +619,7 @@ struct MagentaConfig {
 	uint32_t writer_census = 0;   // #333, default off
 	uint32_t frame_witness = 0;   // #334, default off
 	uint32_t plate_sub     = 0;   // #337, default off
+	uint32_t tex_seen      = 0;   // #341, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -675,7 +682,8 @@ struct MagentaConfig {
                                                       const char* panelcensus_s = nullptr,
                                                       const char* writercensus_s = nullptr,
                                                       const char* framewitness_s = nullptr,
-                                                      const char* platesub_s = nullptr) noexcept {
+                                                      const char* platesub_s = nullptr,
+                                                      const char* texseen_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -836,6 +844,13 @@ struct MagentaConfig {
 			cfg.plate_sub = static_cast<uint32_t>(value);
 		}
 	}
+	if (texseen_s != nullptr) {
+		if (!MagentaParseU64(texseen_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.tex_seen = static_cast<uint32_t>(value);
+		}
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -855,6 +870,7 @@ struct MagentaConfig {
 		cfg.writer_census = 0;
 		cfg.frame_witness = 0;
 		cfg.plate_sub     = 0;
+		cfg.tex_seen      = 0;
 	}
 	return cfg;
 }
@@ -1892,7 +1908,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix340): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix341): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -2196,7 +2212,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix340): #331 proved the g182
+// Widened panel census (#332 outfix341): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2594,7 +2610,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix340): #332 panel census saw
+// Widened writer census (#333 outfix341): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -3102,7 +3118,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix340, supersedes the
+// Burst-triggered frame witness (#335 outfix341, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -3453,7 +3469,175 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix340):
+// Whole-session texture first-seen census (#341 outfix341):
+// #340's screen lane recorded present-marker draws only
+// (sampling 1440x1232 / 832x112 / 1024x512 in pixel images),
+// so a direct crest overlay sampling none of those was
+// excluded by construction and "only plate" cannot acquit
+// the screen. This census has no lane/marker/episode
+// trigger: the draw TU offers every bound texture of every
+// prepared draw (vertex span + pixel, images + table_images)
+// and each NEW key is logged once to a file. Key = tex
+// addr/format/extent + RT extent (colour target 0) + ps/vs
+// hash + stage (0 vertex, 1 pixel) + lane (0 images,
+// 1 table_images) + board_active; stage/lane/vs are in the
+// key so a vertex/table first sight cannot hide the pixel/
+// images sighting the crest question turns on. Layer/level/
+// slot/root/tex size are provenance on the line, not key
+// fields. board_active: a board-lane RT draw (1440x1232 /
+// 832x112 / 1440x112 / 196x100 on ANY colour target) or a
+// present-marker composite draw (sampling 1440x1232 /
+// 832x112 / 1440x112 / 1024x512 in pixel images OR
+// table_images -- #340's marker omitted 1440x112 and the
+// table lane) refreshed the board clock within
+// kBoardWindowMs. Panel draws repeat every frame during a
+// board burst (#340 captures span 34-37 frames) and the
+// composite repeats every frame the board is on screen, so
+// refresh cadence is far inside the 3000 ms window; the
+// window is far inside hub<->game transition times, and
+// each line carries ms_since_board so decode can re-
+// threshold. The key carries board_active, so one texture
+// logs once inactive and once active. Fixed open-addressing
+// table (no allocation, no <unordered_set> in this header):
+// kTableSlots = 2x kKeyCap bounds load at 1/2. NEVER stack-
+// allocate TexSeenState (the table is ~6 MiB); the draw TU
+// owns the inline global below under g_texseen_mutex (the
+// g_frame_witness pattern: Offer + file write + summary
+// under one lock, one lock per draw). Binding is not
+// sampling: a descriptor the shader never reads still logs;
+// RT/PS on the line is the follow-up discriminator. Address
+// reuse with identical key fields is invisible by design.
+[[nodiscard]] inline constexpr bool TexSeenBoardRt(
+    uint32_t w, uint32_t h) noexcept {
+	return (w == 1440 && h == 1232) || (w == 832 && h == 112) ||
+	       (w == 1440 && h == 112) || (w == 196 && h == 100);
+}
+[[nodiscard]] inline constexpr bool TexSeenPresentMarkerTex(
+    uint32_t w, uint32_t h) noexcept {
+	return (w == 1440 && h == 1232) || (w == 832 && h == 112) ||
+	       (w == 1440 && h == 112) || (w == 1024 && h == 512);
+}
+struct TexSeenKey {
+	uint64_t addr         = 0;
+	uint64_t ps_hash      = 0;
+	uint64_t vs_hash      = 0;
+	uint32_t fmt          = 0;
+	uint32_t width        = 0;
+	uint32_t height       = 0;
+	uint32_t rt_width     = 0;
+	uint32_t rt_height    = 0;
+	uint32_t stage        = 0; // 0 vertex, 1 pixel
+	uint32_t lane         = 0; // 0 images, 1 table_images
+	bool     board_active = false;
+	[[nodiscard]] bool operator==(const TexSeenKey& o) const noexcept {
+		return addr == o.addr && ps_hash == o.ps_hash &&
+		       vs_hash == o.vs_hash && fmt == o.fmt &&
+		       width == o.width && height == o.height &&
+		       rt_width == o.rt_width && rt_height == o.rt_height &&
+		       stage == o.stage && lane == o.lane &&
+		       board_active == o.board_active;
+	}
+};
+struct TexSeenState {
+	static constexpr uint32_t kKeyCap        = 65536;
+	static constexpr uint32_t kTableSlots    = 131072;
+	static constexpr int64_t  kBoardWindowMs = 3000;
+	TexSeenKey slots[kTableSlots] {};
+	bool       occupied[kTableSlots] {};
+	uint32_t   key_count         = 0;
+	uint32_t   board_active_keys = 0;
+	uint64_t   draws             = 0;
+	uint64_t   bindings          = 0;
+	uint64_t   overflow          = 0; // new-key offers past cap
+	uint64_t   null_addr         = 0; // bound, addr == 0 offers
+	uint64_t   refresh_board     = 0;
+	uint64_t   refresh_present   = 0;
+	uint64_t   file_fail         = 0;
+	int64_t    last_board_ms     = -1;
+	int64_t    last_summary_ms   = -1;
+	// Board-clock refresh, called before the draw's bindings
+	// are offered so a board/composite draw's own textures
+	// are board_active=1.
+	void NoteRefresh(int64_t now_ms, bool board_rt,
+	                 bool present_marker) noexcept {
+		if (board_rt) {
+			++refresh_board;
+		}
+		if (present_marker) {
+			++refresh_present;
+		}
+		if (board_rt || present_marker) {
+			last_board_ms = now_ms;
+		}
+	}
+	[[nodiscard]] bool BoardActive(int64_t now_ms) const noexcept {
+		return last_board_ms >= 0 && now_ms >= last_board_ms &&
+		       now_ms - last_board_ms <= kBoardWindowMs;
+	}
+	[[nodiscard]] int64_t MsSinceBoard(int64_t now_ms) const noexcept {
+		return last_board_ms < 0 ? -1 : now_ms - last_board_ms;
+	}
+	[[nodiscard]] static uint64_t Hash(const TexSeenKey& k) noexcept {
+		uint64_t h = 0xcbf29ce484222325ull;
+		const auto mix = [&h](uint64_t v) {
+			h ^= v + 0x9e3779b97f4a7c15ull + (h << 6u) + (h >> 2u);
+		};
+		mix(k.addr);
+		mix(k.ps_hash);
+		mix(k.vs_hash);
+		mix((static_cast<uint64_t>(k.fmt) << 32u) | k.width);
+		mix((static_cast<uint64_t>(k.height) << 32u) | k.rt_width);
+		mix((static_cast<uint64_t>(k.rt_height) << 32u) |
+		    (static_cast<uint64_t>(k.stage) << 8u) |
+		    (static_cast<uint64_t>(k.lane) << 4u) |
+		    (k.board_active ? 1ull : 0ull));
+		return h;
+	}
+	// Returns 1 = new key stored (log it), 0 = known key,
+	// 2 = overflow (cap reached, not stored; every such
+	// offer counted, so overflow>0 voids absence claims).
+	int Offer(const TexSeenKey& key) noexcept {
+		uint32_t idx = static_cast<uint32_t>(Hash(key)) &
+		               (kTableSlots - 1u);
+		for (uint32_t probe = 0; probe < kTableSlots; probe++) {
+			if (!occupied[idx]) {
+				if (key_count >= kKeyCap) {
+					++overflow;
+					return 2;
+				}
+				occupied[idx] = true;
+				slots[idx]    = key;
+				++key_count;
+				if (key.board_active) {
+					++board_active_keys;
+				}
+				return 1;
+			}
+			if (slots[idx] == key) {
+				return 0;
+			}
+			idx = (idx + 1u) & (kTableSlots - 1u);
+		}
+		++overflow; // table full (unreachable at load <= 1/2)
+		return 2;
+	}
+	// Summary at most every 60 s; first call arms the clock.
+	[[nodiscard]] bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			return false;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			return true;
+		}
+		return false;
+	}
+};
+inline TexSeenState g_texseen;
+inline std::mutex   g_texseen_mutex;
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix341):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -3523,7 +3707,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix340): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix341): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -3604,7 +3788,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix340; content witness core below the census):
+// outfix341; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -3804,7 +3988,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix340):
+// Descriptor-buffer content witness (#317 outfix341):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -3997,7 +4181,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix340):
+// PS/sampler/RT state witness (#318 outfix341):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -4167,7 +4351,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix340):
+// Big descriptor-buffer content witness (#320 outfix341):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -4409,7 +4593,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix340): #320 verdict
+// GPU-side v0.4 witness (#321 outfix341): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -5449,7 +5633,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix340):
+// Exact-extent scene/mid discriminator (#327 outfix341):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

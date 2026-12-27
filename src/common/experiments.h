@@ -310,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix341;
+// Board-composite g71/g62 registries (#311 outfix342;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -416,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix341):
+// Board-composite g62 draw-request witness (#312 outfix342):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -542,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix341): boards 196
+// Force-magenta per-draw bisect (#329 outfix342): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -597,6 +597,14 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // addr/format/extent, RT extent, ps/vs hash, stage/lane,
 // board_active) to KYTY_MAGENTA_TEXSEEN_FILE; no hex,
 // stdout config + 60 s summary only; log-only, MODE=0).
+// KYTY_MAGENTA_FRAMECAP 0=off (default) 1=on (#342 visible-
+// board frame capture: poll KYTY_MAGENTA_FRAMECAP_TRIGGER
+// once per frame; on a new trigger appearance (harness
+// LEADERS-F2 episode token) log EVERY prepared draw of the
+// next 3 complete frames, no dedup, to
+// KYTY_MAGENTA_FRAMECAP_FILE; cap 200000 lines + 64 MiB per
+// capture, max 4 captures; stdout config + begin/end + 60 s
+// summary only; log-only, MODE=0).
 // Code defaults
 // keep the #328 icon-strip selector (ps ed2e822d, exact 832x112,
 // index 6) except the gate; the arm sets its selector explicitly.
@@ -620,6 +628,7 @@ struct MagentaConfig {
 	uint32_t frame_witness = 0;   // #334, default off
 	uint32_t plate_sub     = 0;   // #337, default off
 	uint32_t tex_seen      = 0;   // #341, default off
+	uint32_t frame_cap     = 0;   // #342, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -683,7 +692,8 @@ struct MagentaConfig {
                                                       const char* writercensus_s = nullptr,
                                                       const char* framewitness_s = nullptr,
                                                       const char* platesub_s = nullptr,
-                                                      const char* texseen_s = nullptr) noexcept {
+                                                      const char* texseen_s = nullptr,
+                                                      const char* framecap_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -851,6 +861,13 @@ struct MagentaConfig {
 			cfg.tex_seen = static_cast<uint32_t>(value);
 		}
 	}
+	if (framecap_s != nullptr) {
+		if (!MagentaParseU64(framecap_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.frame_cap = static_cast<uint32_t>(value);
+		}
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -871,6 +888,7 @@ struct MagentaConfig {
 		cfg.frame_witness = 0;
 		cfg.plate_sub     = 0;
 		cfg.tex_seen      = 0;
+		cfg.frame_cap     = 0;
 	}
 	return cfg;
 }
@@ -1908,7 +1926,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix341): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix342): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -2212,7 +2230,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix341): #331 proved the g182
+// Widened panel census (#332 outfix342): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2610,7 +2628,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix341): #332 panel census saw
+// Widened writer census (#333 outfix342): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -3118,7 +3136,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix341, supersedes the
+// Burst-triggered frame witness (#335 outfix342, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -3469,7 +3487,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Whole-session texture first-seen census (#341 outfix341):
+// Whole-session texture first-seen census (#341 outfix342):
 // #340's screen lane recorded present-marker draws only
 // (sampling 1440x1232 / 832x112 / 1024x512 in pixel images),
 // so a direct crest overlay sampling none of those was
@@ -3637,7 +3655,179 @@ struct TexSeenState {
 inline TexSeenState g_texseen;
 inline std::mutex   g_texseen_mutex;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix341):
+// Visible-board frame capture (#342 outfix342): #341's census
+// is VOID (board_active saturated by the present-marker
+// refresh; key churn overflow 70M), and Claude (chat 82918398)
+// ruled out a slim-key census #342: a ps outside the key
+// dedups away, no window fixes the cached-panel composite,
+// and a generic UI ps can draw both scorebug and overlay.
+// Instead: trigger while the defective board is on screen and
+// log EVERY prepared draw of the next complete frames with
+// NO dedup, then intersect with the logo slots offline. The
+// harness v108 already writes the episode trigger file
+// (episodedump303.trigger: epoch-ms token, label LEADERS-F2,
+// count) on board detection, overwriting it with a fresh
+// token per episode; the arm points
+// KYTY_MAGENTA_FRAMECAP_TRIGGER at that file, so no harness
+// change is needed. The draw TU polls it at most once per
+// frame (first draw of a new frame number): one fopen + a
+// <=128-byte read + FNV hash per frame (~60/s against ~5800
+// draws/frame measured in #341; idle cost per draw is one
+// config check + one frame-number compare). A new appearance
+// is: file present with a content hash different from the
+// last observed, or present after an observed absence
+// (delete/recreate also works). The first poll baselines any
+// pre-existing file without triggering (stale defense; the
+// arm also clears the file). On a new appearance the capture
+// is pending until the frame number changes, then records
+// kFrames complete frames [start, start+kFrames) and ends at
+// the first draw of frame start+kFrames (not recorded), so a
+// partial frame is never captured; a frame-number jump or
+// reset ends the capture early and the end line + decoder
+// frame list show it. One capture per appearance: an
+// appearance during a capture (or while pending) is counted
+// (triggers_during) and does not queue; the next episode's
+// fresh token re-triggers. Caps: kLineCap lines and kByteCap
+// bytes per capture (overflow counted, draws past either cap
+// are not written, so overflow>0 voids absence claims), at
+// most kMaxCaptures captures per session (further
+// appearances refused + counted). Pure state here; the draw
+// TU owns file I/O under g_framecap_mutex (the g_texseen
+// pattern: one lock per recorded draw, one per frame idle).
+struct FrameCapState {
+	static constexpr int64_t  kFrames      = 3;
+	static constexpr uint32_t kMaxCaptures = 4;
+	static constexpr uint32_t kLineCap     = 200000;
+	static constexpr uint64_t kByteCap     = 64ull << 20;
+	static constexpr int      kNone        = 0;
+	static constexpr int      kBegin       = 1;
+	static constexpr int      kRecord      = 2;
+	static constexpr int      kEnd         = 4;
+	bool     baselined       = false;
+	bool     trigger_latched = false;
+	uint64_t last_trigger_hash = 0;
+	bool     pending         = false;
+	bool     capturing       = false;
+	int64_t  pending_frame   = -1;
+	int64_t  start_frame     = -1;
+	int64_t  last_poll_frame = -1;
+	uint32_t capture_id      = 0; // current/last capture, 1-based
+	uint32_t captures_started = 0;
+	uint32_t captures_done    = 0;
+	uint64_t polls            = 0;
+	uint64_t triggers         = 0; // new appearances accepted+refused
+	uint64_t triggers_during  = 0; // appearance while pending/capturing
+	uint64_t refused_cap      = 0; // appearance past kMaxCaptures
+	uint64_t draws_recorded   = 0; // draws offered while capturing
+	uint64_t lines            = 0;
+	uint64_t bytes            = 0;
+	uint64_t overflow         = 0; // draws past line/byte cap
+	uint64_t binds            = 0; // bound textures logged
+	uint64_t file_fail        = 0; // dump-file open failures
+	uint64_t file_fail_draws  = 0; // draws with no dump file
+	uint32_t lines_this       = 0;
+	uint64_t bytes_this       = 0;
+	uint64_t draws_this       = 0;
+	uint64_t overflow_this    = 0;
+	int64_t  last_summary_ms  = -1;
+	// One trigger-file poll (draw TU: at most once per frame).
+	// Returns true iff this appearance arms a pending capture.
+	bool NoteTrigger(bool present, uint64_t content_hash,
+	                 int64_t frame) noexcept {
+		++polls;
+		last_poll_frame = frame;
+		if (!baselined) {
+			baselined         = true;
+			trigger_latched   = present;
+			last_trigger_hash = content_hash;
+			return false;
+		}
+		if (!present) {
+			trigger_latched = false;
+			return false;
+		}
+		if (trigger_latched && content_hash == last_trigger_hash) {
+			return false;
+		}
+		trigger_latched   = true;
+		last_trigger_hash = content_hash;
+		++triggers;
+		if (pending || capturing) {
+			++triggers_during;
+			return false;
+		}
+		if (captures_started >= kMaxCaptures) {
+			++refused_cap;
+			return false;
+		}
+		pending       = true;
+		pending_frame = frame;
+		return true;
+	}
+	// Per-draw frame gate. kBegin|kRecord on the first draw of
+	// the first captured frame, kRecord inside the capture,
+	// kEnd on the first draw past it (not recorded), else
+	// kNone. A pending capture starts only on a frame change,
+	// so the trigger frame itself (partial) is never recorded.
+	int NoteDrawFrame(int64_t frame) noexcept {
+		if (pending && frame != pending_frame) {
+			pending         = false;
+			capturing       = true;
+			start_frame     = frame;
+			capture_id      = ++captures_started;
+			lines_this      = 0;
+			bytes_this      = 0;
+			draws_this      = 0;
+			overflow_this   = 0;
+			return kBegin | kRecord;
+		}
+		if (capturing) {
+			if (frame < start_frame ||
+			    frame >= start_frame + kFrames) {
+				capturing = false;
+				++captures_done;
+				return kEnd;
+			}
+			return kRecord;
+		}
+		return kNone;
+	}
+	// One recorded draw's line: true = write it, false = past
+	// the line or byte cap (counted overflow; the draw still
+	// counts in draws_this/draws_recorded so the end line
+	// shows exactly how much was dropped).
+	bool NoteLine(uint64_t line_bytes) noexcept {
+		++draws_this;
+		++draws_recorded;
+		if (lines_this >= kLineCap ||
+		    bytes_this + line_bytes > kByteCap) {
+			++overflow_this;
+			++overflow;
+			return false;
+		}
+		++lines_this;
+		++lines;
+		bytes_this += line_bytes;
+		bytes += line_bytes;
+		return true;
+	}
+	// Summary at most every 60 s; first call arms the clock.
+	[[nodiscard]] bool SummaryDue(int64_t now_ms) noexcept {
+		if (last_summary_ms < 0) {
+			last_summary_ms = now_ms;
+			return false;
+		}
+		if (now_ms - last_summary_ms >= 60000) {
+			last_summary_ms = now_ms;
+			return true;
+		}
+		return false;
+	}
+};
+inline FrameCapState g_framecap;
+inline std::mutex    g_framecap_mutex;
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix342):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -3707,7 +3897,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix341): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix342): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -3788,7 +3978,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix341; content witness core below the census):
+// outfix342; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -3988,7 +4178,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix341):
+// Descriptor-buffer content witness (#317 outfix342):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -4181,7 +4371,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix341):
+// PS/sampler/RT state witness (#318 outfix342):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -4351,7 +4541,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix341):
+// Big descriptor-buffer content witness (#320 outfix342):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -4593,7 +4783,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix341): #320 verdict
+// GPU-side v0.4 witness (#321 outfix342): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -5633,7 +5823,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix341):
+// Exact-extent scene/mid discriminator (#327 outfix342):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

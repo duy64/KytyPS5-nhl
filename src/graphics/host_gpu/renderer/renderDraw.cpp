@@ -1039,7 +1039,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw outfix341-register "
+				std::printf("NHL27PANELTRACE: src=draw outfix342-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1131,7 +1131,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw outfix341-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw outfix342-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1228,7 +1228,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 							++audit_lines;
 						}
 						std::printf(
-						    "NHL27PANELTRACE: src=draw outfix341-drawaudit "
+						    "NHL27PANELTRACE: src=draw outfix342-drawaudit "
 						    "tick=%llu occ=%llu requests=%llu surface=%s "
 						    "addr=0x%llx extent=%ux%u guestfmt=%u "
 						    "pixfmt=%u slot=%lld image_id=%u:%u "
@@ -1351,7 +1351,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "outfix341=1 "
+		            "outfix342=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3227,7 +3227,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 
 // Buffer census lane (#316, control) + descriptor
 // content witness (#317, control in #318) + PS state
-// witness (#318 outfix341):
+// witness (#318 outfix342):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3968,8 +3968,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				hex.push_back(kHex[bytes[b] & 0xfu]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-dump "
-			    "outfix341=1 wit_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw outfix342-dump "
+			    "outfix342=1 wit_seq=%llu episode=%llu "
 			    "range=v0.%u addr=0x%llx size=%llu "
 			    "index_count=%u reason=%s hash=0x%016llx "
 			    "ms=%lld matching=%llu hex=%s\n",
@@ -4087,8 +4087,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				        .target_output_mode[color.target_slot]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-psdump "
-			    "outfix341=1 ps_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw outfix342-psdump "
+			    "outfix342=1 ps_seq=%llu episode=%llu "
 			    "index_count=%u reason=%s ms=%lld matching=%llu "
 			    "tuple=0x%016llx tex_hash=0x%016llx "
 			    "desc_hash=0x%016llx blend_hash=0x%016llx "
@@ -4204,7 +4204,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    entry.addr == 0) {
 				++outfix_big.oversize;
 				std::printf(
-				    "NHL27PANELTRACE: src=draw outfix341-bigskip "
+				    "NHL27PANELTRACE: src=draw outfix342-bigskip "
 				    "episode=%llu eval=%lld range=%s "
 				    "addr=0x%llx size=%llu reason=oversize "
 				    "ms=%lld matching=%llu\n",
@@ -4341,8 +4341,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			outfix_big.read_fail_chunks += read_fail_chunks;
 			++outfix_big.summaries;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-bigsum "
-			    "outfix341=1 episode=%llu eval=%lld range=%s "
+			    "NHL27PANELTRACE: src=draw outfix342-bigsum "
+			    "outfix342=1 episode=%llu eval=%lld range=%s "
 			    "addr=0x%llx size=%llu index_count=%u ms=%lld "
 			    "matching=%llu chunks=%llu nonzero_chunks=%llu "
 			    "zero_chunks=%llu nonzero_words=%llu "
@@ -4425,8 +4425,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					}
 				}
 				std::printf(
-				    "NHL27PANELTRACE: src=draw outfix341-bigchunk "
-				    "outfix341=1 episode=%llu eval=%lld "
+				    "NHL27PANELTRACE: src=draw outfix342-bigchunk "
+				    "outfix342=1 episode=%llu eval=%lld "
 				    "range=%s chunk=%llu offset=%llu "
 				    "chunk_len=%llu hash=0x%016llx "
 				    "scan_hash=0x%016llx hash_match=%u "
@@ -4470,7 +4470,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			}
 			++outfix_big.missing;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-bigskip "
+			    "NHL27PANELTRACE: src=draw outfix342-bigskip "
 			    "episode=%llu eval=%lld range=%s "
 			    "reason=missing ms=%lld matching=%llu\n",
 			    static_cast<unsigned long long>(episode),
@@ -4546,8 +4546,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				    1, std::memory_order_relaxed);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-gpuskip "
-			    "outfix341=1 episode=%llu eval=%lld "
+			    "NHL27PANELTRACE: src=draw outfix342-gpuskip "
+			    "outfix342=1 episode=%llu eval=%lld "
 			    "reason=%s addr=0x%llx size=%llu "
 			    "host_offset=%llu host_range=%llu "
 			    "host_present=%u dst_size=%llu ms=%lld "
@@ -4616,8 +4616,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			const bool cpu_match =
 			    cpu_v04_valid && big_eval == gpu_eval;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-gpurecord "
-			    "outfix341=1 episode=%llu eval=%lld "
+			    "NHL27PANELTRACE: src=draw outfix342-gpurecord "
+			    "outfix342=1 episode=%llu eval=%lld "
 			    "addr=0x%llx size=%llu host_handle=0x%llx "
 			    "host_offset=%llu host_range=%llu "
 			    "key_hash=0x%016llx index_count=%u ms=%lld "
@@ -4698,7 +4698,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					        1, std::memory_order_relaxed);
 					    std::printf(
 					        "NHL27PANELTRACE: src=draw "
-					        "outfix341-gpusum outfix341=1 "
+					        "outfix342-gpusum outfix342=1 "
 					        "episode=%llu eval=%lld "
 					        "addr=0x%llx read_ok=0 "
 					        "read_fail_chunks=%llu\n",
@@ -4812,7 +4812,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				                std::memory_order_relaxed));
 				    std::printf(
 				        "NHL27PANELTRACE: src=draw "
-				        "outfix341-gpusum outfix341=1 "
+				        "outfix342-gpusum outfix342=1 "
 				        "episode=%llu eval=%lld addr=0x%llx "
 				        "size=%llu key_hash=0x%016llx "
 				        "index_count=%u matching=%llu "
@@ -4922,7 +4922,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					        1, std::memory_order_relaxed);
 					    std::printf(
 					        "NHL27PANELTRACE: src=draw "
-					        "outfix341-gpuchunk outfix341=1 "
+					        "outfix342-gpuchunk outfix342=1 "
 					        "episode=%llu eval=%lld "
 					        "chunk=%llu offset=%llu "
 					        "chunk_len=%llu "
@@ -4972,7 +4972,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix341-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix342-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
@@ -5055,7 +5055,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix341-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix342-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
@@ -5115,7 +5115,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix341 outfix341=1 "
+	    "NHL27PANELTRACE: src=draw outfix342 outfix342=1 "
 	    "outfix_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
@@ -5196,7 +5196,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 }
 
 // Outside census control + exact-extent discriminator
-// (#327 outfix341; pure core in experiments.h). Called for
+// (#327 outfix342; pure core in experiments.h). Called for
 // EVERY draw at the ExecutePreparedDraw hook, before the
 // composite census/witness function, after PrepareBindings
 // + PrepareGraphicsBindings. #326 verdict branch 2 in
@@ -5279,8 +5279,8 @@ static void Out332Bypass(uint64_t kind, uint64_t tick,
 		return;
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix341-bypass "
-	    "outfix341=1 episode=%llu ms=%lld tick=%llu kind=%s "
+	    "NHL27PANELTRACE: src=draw outfix342-bypass "
+	    "outfix342=1 episode=%llu ms=%lld tick=%llu kind=%s "
 	    "src=0x%llx:%ux%u:g%u dst=0x%llx:%ux%u:g%u "
 	    "src_lane=%lld dst_lane=%lld sig=0x%016llx occ=%llu "
 	    "copydepth_ep=%llu resolve_ep=%llu exact_ep=%llu "
@@ -5378,8 +5378,8 @@ static void LogOut332Summary(
 		bypass_resolve_session = g_out332_bypass.resolve_session;
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix341-outsummary "
-	    "outfix341=1 episode=%llu eval=%lld ms=%lld tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix342-outsummary "
+	    "outfix342=1 episode=%llu eval=%lld ms=%lld tick=%llu "
 	    "frame=%lld total_ep=%llu matching_ep=%llu outside_ep=%llu "
 	    "relevant_ep=%llu counteronly_ep=%llu rel_rt_addr=%llu "
 	    "rel_rt_extent=%llu rel_after=%llu rel_rt_logo=%llu "
@@ -5703,8 +5703,8 @@ static void Out332TakePending(uint64_t lane, uint64_t episode,
 	    state.pending_rt_addr, state.pending_rt_size, hash,
 	    nonzero, sample_bytes, nullptr);
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix341-%s-candafter "
-	    "outfix341=1 episode=%llu tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix342-%s-candafter "
+	    "outfix342=1 episode=%llu tick=%llu "
 	    "pshash=0x%016llx cand_order=%llu order=%llu "
 	    "draws_between=%llu rt_addr=0x%llx rt_size=%llu "
 	    "before_ok=%u before_hash=0x%016llx "
@@ -5741,7 +5741,7 @@ static void Out332TakePending(uint64_t lane, uint64_t episode,
 }
 // One exact-extent offer (#327): partition/registry/caps
 // in the pure core; first distinct signature per episode
-// logs outfix341-scene|mid, repeats never log, distinct
+// logs outfix342-scene|mid, repeats never log, distinct
 // beyond the caps counts exact overflow_distinct.
 // Logo-plausible small writers also get the stratified
 // CPU-backing cand witness (zero/stale backing =
@@ -5788,8 +5788,8 @@ static void Out332OfferDraw(
 	                  Exp::kPanelOut332LaneDistinctCap,
 	                  Exp::kPanelOut332LaneTableSize>::Offer::Log) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix341-%s "
-		    "outfix341=1 episode=%llu ms=%lld tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix342-%s "
+		    "outfix342=1 episode=%llu ms=%lld tick=%llu "
 		    "frame=%lld order=%llu order_delta=%lld "
 		    "partition=%llu bits=0x%llx pshash=0x%016llx "
 		    "vshash=0x%016llx draw=%u,%u,%u rt_count=%llu "
@@ -5858,8 +5858,8 @@ static void Out332OfferDraw(
 	    rt_addr, rt_size, rt_hash, rt_nonzero, rt_sample,
 	    &rt_chunk_list);
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix341-%s-cand "
-	    "outfix341=1 episode=%llu ms=%lld tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix342-%s-cand "
+	    "outfix342=1 episode=%llu ms=%lld tick=%llu "
 	    "frame=%lld order=%llu order_delta=%lld "
 	    "partition=%llu pshash=0x%016llx "
 	    "vshash=0x%016llx draw=%u,%u,%u rt_count=%llu "
@@ -5935,8 +5935,8 @@ static void LogOutFix332Outside(
 		    cand_state.pending_rt_size, hash, nonzero,
 		    sample_bytes, nullptr);
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix341-candafter "
-		    "outfix341=1 episode=%llu tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix342-candafter "
+		    "outfix342=1 episode=%llu tick=%llu "
 		    "pshash=0x%016llx cand_order=%llu order=%llu "
 		    "draws_between=%llu rt_addr=0x%llx rt_size=%llu "
 		    "before_ok=%u before_hash=0x%016llx "
@@ -6456,8 +6456,8 @@ static void LogOutFix332Outside(
 		    out_state.OfferRelevant(episode, bits, tier, sig, occ);
 		if (result == Exp::PanelTraceOut332State::Offer::Log) {
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix341-outdraw "
-			    "outfix341=1 episode=%llu ms=%lld tick=%llu "
+			    "NHL27PANELTRACE: src=draw outfix342-outdraw "
+			    "outfix342=1 episode=%llu ms=%lld tick=%llu "
 			    "frame=%lld order=%llu order_delta=%lld "
 			    "last_composite_frame=%lld "
 			    "last_composite_order=%llu tier=%llu "
@@ -6536,8 +6536,8 @@ static void LogOutFix332Outside(
 		    static_cast<unsigned long long>(sample));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix341-cand "
-	    "outfix341=1 episode=%llu ms=%lld tick=%llu frame=%lld "
+	    "NHL27PANELTRACE: src=draw outfix342-cand "
+	    "outfix342=1 episode=%llu ms=%lld tick=%llu frame=%lld "
 	    "order=%llu order_delta=%lld tier=%llu bits=0x%llx "
 	    "pshash=0x%016llx vshash=0x%016llx draw=%u,%u,%u "
 	    "rt_count=%llu rt=[%s] tex_count=%llu tex=[%s] "
@@ -6706,7 +6706,7 @@ bool RenderExecutor::CopyDepthToColor(CommandBuffer& buffer, const DrawCallInfo&
 
 
 
-// Force-magenta per-draw bisect (#329 outfix341): selector +
+// Force-magenta per-draw bisect (#329 outfix342): selector +
 // near-miss census at the ExecutePreparedDraw hook. Config from
 // env once (variants need no rebuild). Ungated by default
 // (KYTY_MAGENTA_GATE=1 restores the #328 episode window); census
@@ -6732,13 +6732,15 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 	    std::getenv("KYTY_MAGENTA_WRITERCENSUS"),
 	    std::getenv("KYTY_MAGENTA_FRAMEWITNESS"),
 	    std::getenv("KYTY_MAGENTA_PLATESUB"),
-	    std::getenv("KYTY_MAGENTA_TEXSEEN"));
-		std::printf("NHL27MAGENTA config outfix341=1 mode=%u ps=0x%016llx "
+	    std::getenv("KYTY_MAGENTA_TEXSEEN"),
+	    std::getenv("KYTY_MAGENTA_FRAMECAP"));
+		std::printf("NHL27MAGENTA config outfix342=1 mode=%u ps=0x%016llx "
 		            "ps_any=%u rt=%ux%u rt_kind=%s index_exact=%lld "
 		            "index_min=%lld ordinal=%lld gate=%u census=%u "
 		            "witness=%u sample_format=%lld sample_size=%ux%u "
 		            "panelcensus=%u writercensus=%u framewitness=%u "
-		            "platesub=%u iocensus=%u texseen=%u parse_error=%d\n",
+		            "platesub=%u iocensus=%u texseen=%u framecap=%u "
+	            "parse_error=%d\n",
 		            parsed.mode,
 		            static_cast<unsigned long long>(parsed.ps_hash),
 		            parsed.ps_any ? 1u : 0u, parsed.rt_width,
@@ -6754,7 +6756,7 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 		            parsed.panel_census, parsed.writer_census,
 		            parsed.frame_witness, parsed.plate_sub,
 	            Exp::IoCensusOn() ? 1u : 0u, parsed.tex_seen,
-	            parsed.parse_error ? 1 : 0);
+	            parsed.frame_cap, parsed.parse_error ? 1 : 0);
 		std::fflush(stdout);
 		return parsed;
 	}();
@@ -7191,7 +7193,7 @@ static void IoCensusSlotDraw(uint64_t ps_hash, uint32_t rt_width,
 }
 
 
-// Widened panel census (#332 outfix341): every draw whose RT
+// Widened panel census (#332 outfix342): every draw whose RT
 // extent is exactly 1440x1232, any PS/VS (ps_active=0 draws
 // included, bindings then none -- a stale pixel binding set is
 // never attributed to a PS-less draw). Distinct-signature
@@ -7432,7 +7434,7 @@ static void PanelCensusDraw(uint64_t ps_hash, uint64_t vs_hash,
 	}
 }
 
-// Widened writer census (#333 outfix341): every writer to
+// Widened writer census (#333 outfix342): every writer to
 // 1440x1232/832x112/1440x112/196x100 from session start. Draws
 // hook ExecutePreparedDraw (bindings prepared, PS-less included,
 // bindings then none); depth-copy/resolve/refused lanes hook
@@ -7826,7 +7828,7 @@ static void WriterCensusDraw(
 	WriterCensusOfferLocked(key, episode, tick);
 }
 
-// Icon-quad witness (#330 outfix341): called for every draw at
+// Icon-quad witness (#330 outfix342): called for every draw at
 // the ExecutePreparedDraw hook (after PrepareBindings +
 // PrepareGraphicsBindings + vertex/index acquire, before pipeline
 // creation). Predicate-first: exact icon draw (ps ed2e822d,
@@ -8172,7 +8174,7 @@ static void MagentaWitnessDraw(CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 }
 
-// Geometry-selected frame witness (#334 outfix341): one full
+// Geometry-selected frame witness (#334 outfix342): one full
 // frame per board episode (GetFrameNum boundary, core state in
 // experiments.h), EVERY draw into 832x112 / 1440x112 /
 // 1440x1232 / 196x100 / screen RT, no dedup, cap 8000/frame.
@@ -8313,7 +8315,7 @@ static void FrameWitnessDraw(CommandBuffer& buffer,
 			dump_file = std::fopen(
 			    path != nullptr && path[0] != '\0'
 			        ? path
-			        : "nhl27-framewitness341.txt",
+			        : "nhl27-framewitness342.txt",
 			    "a");
 			if (dump_file == nullptr) {
 				++fw.file_fail;
@@ -8777,12 +8779,12 @@ static void FrameWitnessDraw(CommandBuffer& buffer,
 	}
 }
 
-// Whole-session texture first-seen census (#341 outfix341):
+// Whole-session texture first-seen census (#341 outfix342):
 // every prepared draw at the ExecutePreparedDraw hook, no
 // lane/marker/episode trigger, vertex span + pixel bindings
 // (images + table_images), each NEW key one line to
-// KYTY_MAGENTA_TEXSEEN_FILE (default nhl27-texseen341.txt
-// in cwd; arm sets D:\Downloads\captures\texseen341.txt).
+// KYTY_MAGENTA_TEXSEEN_FILE (default nhl27-texseen342.txt
+// in cwd; arm sets D:\Downloads\captures\texseen342.txt).
 // Stdout gets the config line + a 60 s summary only, so the
 // 5000-lines/6min stdout gate is never in play; no hex.
 // Core/key/window rules in experiments.h (TexSeenState).
@@ -8864,7 +8866,7 @@ static void TexSeenDraw(CommandBuffer& buffer,
 		dump_file = std::fopen(
 		    path != nullptr && path[0] != '\0'
 		        ? path
-		        : "nhl27-texseen341.txt",
+		        : "nhl27-texseen342.txt",
 		    "a");
 		if (dump_file == nullptr) {
 			++ts.file_fail;
@@ -9003,6 +9005,358 @@ static void TexSeenDraw(CommandBuffer& buffer,
 			    static_cast<long long>(frame_num));
 			std::fflush(dump_file);
 		}
+	}
+}
+
+// Visible-board frame capture (#342 outfix342): on a new
+// KYTY_MAGENTA_FRAMECAP_TRIGGER appearance (the harness
+// LEADERS-F2 episode token file at arm), log EVERY prepared
+// draw of the next 3 complete frames, no dedup, one line per
+// draw to KYTY_MAGENTA_FRAMECAP_FILE (default
+// nhl27-framecap342.txt in cwd; arm sets
+// D:\\Downloads\\captures\\framecap342.txt and the trigger to
+// D:\\Downloads\\captures\\episodedump303.trigger). Stdout gets
+// the config line, one begin/end line per capture and a 60 s
+// summary only; no hex. Core/trigger/cap rules in
+// experiments.h (FrameCapState). Poll cadence: the trigger
+// file is read at most once per frame (first prepared draw
+// of a new frame number; one fopen + <=128-byte read + hash,
+// ~60/s); idle per-draw cost is the config check, the frame
+// number read and two atomic loads. While capturing, one
+// mutex lock + one file line per draw (~21k draws over 3
+// frames at the #341-measured rate). Reachable here: exactly
+// the prepared vertex span (bindings.vertex[0..
+// VertexStageCount)) + pixel when a PS is active, images +
+// table_images (null slots shown, so slot layout is exact),
+// every colour target with its per-slot blend control, the
+// depth target + z/stencil state, viewport[0], final scissor
+// (calc_final_scissor on colour target 0; screen scissor
+// when colour_count=0), colour control, rt/shader masks and
+// cull -- all read from buffer.GetRegisters() / state at
+// this hook, only while capturing. NOT reachable, stated:
+// draws refused before ExecutePreparedDraw (prepare_fail,
+// zero-count, predicated discards), the CopyDepthToColor /
+// mesh-zero early returns above this hook, guest compute
+// dispatch, pixel bindings of PS-less draws (none prepared),
+// buffer-type descriptors (buffer_sources, not textures),
+// vertex positions/UVs (no guest buffer bytes are read),
+// viewports/scissors past slot 0, and any draw in a frame
+// the trigger missed because the board rotated away first
+// (the panel-composite control in decode is the check).
+// Binding is not sampling: a descriptor the shader never
+// reads still logs; ps/viewport/scissor/blend/order on the
+// line is the discriminator.
+static void FrameCapDraw(CommandBuffer& buffer,
+                         const DrawCallInfo& draw,
+                         const DrawEmitInfo& emit,
+                         DrawRenderState& state,
+                         std::span<const PreparedBindings> vertex,
+                         const PreparedBindings* pixel,
+                         uint64_t tick) {
+	namespace Exp = Common::Experiments;
+	const auto& cfg = MagentaConfigOnce();
+	if (cfg.frame_cap == 0 || cfg.parse_error) {
+		return;
+	}
+	const int64_t frame_num =
+	    static_cast<int64_t>(buffer.GetContext().GetGpu().GetFrameNum());
+	static std::atomic<int64_t> last_frame {INT64_MIN};
+	static std::atomic<bool>    active {false};
+	if (!active.load(std::memory_order_relaxed) &&
+	    frame_num == last_frame.load(std::memory_order_relaxed)) {
+		return; // idle, same frame: already polled
+	}
+	std::lock_guard lock {Exp::g_framecap_mutex};
+	auto&           fc = Exp::g_framecap;
+	last_frame.store(frame_num, std::memory_order_relaxed);
+	static std::FILE* dump_file   = nullptr;
+	static bool       dump_tried  = false;
+	static const char* trigger_path = [] {
+		const char* p = std::getenv("KYTY_MAGENTA_FRAMECAP_TRIGGER");
+		return p != nullptr && p[0] != '\0' ? p : nullptr;
+	}();
+	if (frame_num != fc.last_poll_frame) {
+		bool     present = false;
+		uint64_t hash    = 0xcbf29ce484222325ull;
+		if (trigger_path != nullptr) {
+			if (std::FILE* tf = std::fopen(trigger_path, "rb")) {
+				present = true;
+				char   buf[128];
+				size_t n = std::fread(buf, 1, sizeof(buf), tf);
+				for (size_t i = 0; i < n; i++) {
+					hash ^= static_cast<uint8_t>(buf[i]);
+					hash *= 0x100000001b3ull;
+				}
+				hash ^= n + 0x9e3779b97f4a7c15ull;
+				std::fclose(tf);
+			}
+		}
+		fc.NoteTrigger(present, hash, frame_num);
+	}
+	const int action = fc.NoteDrawFrame(frame_num);
+	active.store(fc.pending || fc.capturing,
+	             std::memory_order_relaxed);
+	if ((action & Exp::FrameCapState::kBegin) != 0) {
+		if (!dump_tried) {
+			dump_tried       = true;
+			const char* path = std::getenv(
+			    "KYTY_MAGENTA_FRAMECAP_FILE");
+			dump_file = std::fopen(
+			    path != nullptr && path[0] != '\0'
+			        ? path
+			        : "nhl27-framecap342.txt",
+			    "a");
+			if (dump_file == nullptr) {
+				++fc.file_fail;
+			}
+		}
+		std::printf(
+		    "NHL27FRAMECAP begin capture=%u frame_start=%lld "
+		    "frames=%lld tick=%llu trigger_hash=0x%016llx "
+		    "polls=%llu file_ok=%u\n",
+		    fc.capture_id, static_cast<long long>(fc.start_frame),
+		    static_cast<long long>(Exp::FrameCapState::kFrames),
+		    static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(fc.last_trigger_hash),
+		    static_cast<unsigned long long>(fc.polls),
+		    dump_file != nullptr ? 1u : 0u);
+		std::fflush(stdout);
+		if (dump_file != nullptr) {
+			std::fprintf(
+			    dump_file,
+			    "NHL27FRAMECAP begin capture=%u frame_start=%lld "
+			    "frames=%lld tick=%llu trigger_hash=0x%016llx "
+			    "polls=%llu\n",
+			    fc.capture_id,
+			    static_cast<long long>(fc.start_frame),
+			    static_cast<long long>(Exp::FrameCapState::kFrames),
+			    static_cast<unsigned long long>(tick),
+			    static_cast<unsigned long long>(
+			        fc.last_trigger_hash),
+			    static_cast<unsigned long long>(fc.polls));
+			std::fflush(dump_file);
+		}
+	}
+	if ((action & Exp::FrameCapState::kRecord) != 0) {
+		const uint64_t ps_hash =
+		    state.ps_active && state.ps_input_info.stage
+		        ? state.ps_input_info.stage.program->shader_hash
+		        : 0;
+		const auto&    vs_info = state.vertex_info[0];
+		const uint64_t vs_hash =
+		    vs_info.stage ? vs_info.stage.program->shader_hash : 0;
+		const auto& regs = buffer.GetRegisters();
+		const auto& svp  = regs.GetScreenViewport();
+		const auto& vp   = svp.viewports[0];
+		int32_t sc_left = svp.screen_scissor_left;
+		int32_t sc_top = svp.screen_scissor_top;
+		int32_t sc_right = svp.screen_scissor_right;
+		int32_t sc_bottom = svp.screen_scissor_bottom;
+		if (state.color_count != 0) {
+			const auto sc = calc_final_scissor(
+			    svp, regs.GetScanModeControl(),
+			    state.colors[0].Extent(), 0);
+			sc_left   = sc.left;
+			sc_top    = sc.top;
+			sc_right  = sc.right;
+			sc_bottom = sc.bottom;
+		}
+		const auto& cc = regs.GetColorControl();
+		const auto& dc = regs.GetDepthControl();
+		const auto& mc = regs.GetModeControl();
+		std::string rts;
+		char        rbuf[320];
+		for (uint32_t i = 0; i < state.color_count; i++) {
+			const auto& color = state.colors[i];
+			const auto& info  = color.desc.info;
+			const auto& bc = regs.GetBlendControl(color.target_slot);
+			std::snprintf(
+			    rbuf, sizeof(rbuf),
+			    "%sslot%u:0x%llx:%ux%u:g%u:sz%llu:blend%u,%u,%u,%u,"
+			    "%u,%u,%u,%u",
+			    rts.empty() ? "" : " ", color.target_slot,
+			    static_cast<unsigned long long>(info.data.address),
+			    info.extent.width, info.extent.height,
+			    static_cast<uint32_t>(info.guest_format),
+			    static_cast<unsigned long long>(info.data.size),
+			    bc.enable ? 1u : 0u, bc.color_srcblend,
+			    bc.color_destblend, bc.color_comb_fcn,
+			    bc.alpha_srcblend, bc.alpha_destblend,
+			    bc.alpha_comb_fcn,
+			    bc.separate_alpha_blend ? 1u : 0u);
+			rts += rbuf;
+		}
+		std::string binds;
+		char        bbuf[256];
+		const auto add_stage = [&](const PreparedBindings& bindings,
+		                           char stage, uint32_t stage_idx) {
+			const auto add_lane = [&](uint32_t lane) {
+				const auto& list = lane == 0
+				                       ? bindings.images
+				                       : bindings.table_images;
+				for (size_t slot = 0; slot < list.size(); slot++) {
+					const auto& binding = list[slot];
+					const int64_t root =
+					    lane == 1 &&
+					            slot < bindings.table_roots.size()
+					        ? static_cast<int64_t>(
+					              bindings.table_roots[slot])
+					        : -1;
+					if (!binding.image_id) {
+						std::snprintf(
+						    bbuf, sizeof(bbuf), "%s%c%u%c%llur%lld:null",
+						    binds.empty() ? "" : " ", stage,
+						    stage_idx, lane == 0 ? 'i' : 't',
+						    static_cast<unsigned long long>(slot),
+						    static_cast<long long>(root));
+						binds += bbuf;
+						continue;
+					}
+					++fc.binds;
+					const auto& info = binding.desc.info;
+					std::snprintf(
+					    bbuf, sizeof(bbuf),
+					    "%s%c%u%c%llur%lld:0x%llx:g%u:%ux%u:L%u/l%u:"
+					    "sz%llu",
+					    binds.empty() ? "" : " ", stage, stage_idx,
+					    lane == 0 ? 'i' : 't',
+					    static_cast<unsigned long long>(slot),
+					    static_cast<long long>(root),
+					    static_cast<unsigned long long>(
+					        info.data.address),
+					    static_cast<uint32_t>(info.guest_format),
+					    info.extent.width, info.extent.height,
+					    binding.desc.view_info.base_layer,
+					    binding.desc.view_info.base_level,
+					    static_cast<unsigned long long>(
+					        info.data.size));
+					binds += bbuf;
+				}
+			};
+			add_lane(0);
+			add_lane(1);
+		};
+		for (size_t i = 0; i < vertex.size(); i++) {
+			add_stage(vertex[i], 'v', static_cast<uint32_t>(i));
+		}
+		if (pixel != nullptr) {
+			add_stage(*pixel, 'p', 0);
+		}
+		const auto& depth = *state.depth;
+		char        header[1024];
+		std::snprintf(
+		    header, sizeof(header),
+		    "NHL27FRAMECAP draw capture=%u frame=%lld ord=%llu "
+		    "tick=%llu ps=0x%016llx vs=0x%016llx ps_active=%u "
+		    "prim=%u index=%u instances=%u first_instance=%u "
+		    "vertex_offset=%d first_vertex=%u indexed=%u "
+		    "indirect=%u colors=%u rts=[%s] "
+		    "depth=0x%llx:%ux%u:g%u viewport=%.2f,%.2f,%.2f,%.2f "
+		    "scissor=%d,%d,%d,%d screen_scissor=%d,%d,%d,%d "
+		    "cc=%u,%u rt_mask=0x%x shader_mask=0x%x cull=%u,%u "
+		    "z=%u,%u,%u stencil=%u binds=[",
+		    fc.capture_id, static_cast<long long>(frame_num),
+		    static_cast<unsigned long long>(fc.draws_this),
+		    static_cast<unsigned long long>(tick),
+		    static_cast<unsigned long long>(ps_hash),
+		    static_cast<unsigned long long>(vs_hash),
+		    state.ps_active ? 1u : 0u,
+		    static_cast<uint32_t>(
+		        buffer.GetUserConfig().GetPrimType()),
+		    draw.index_count, draw.instance_count,
+		    draw.first_instance, emit.vertex_offset,
+		    emit.first_vertex, draw.IsIndexed() ? 1u : 0u,
+		    emit.indirect_stage != nullptr ? 1u : 0u,
+		    state.color_count, rts.c_str(),
+		    static_cast<unsigned long long>(
+		        depth.desc.info.data.address),
+		    depth.desc.info.extent.width,
+		    depth.desc.info.extent.height,
+		    static_cast<uint32_t>(depth.desc.info.guest_format),
+		    vp.xoffset - vp.xscale, vp.yoffset - vp.yscale,
+		    vp.xscale * 2.0f, vp.yscale * 2.0f, sc_left, sc_top,
+		    sc_right, sc_bottom, svp.screen_scissor_left,
+		    svp.screen_scissor_top, svp.screen_scissor_right,
+		    svp.screen_scissor_bottom, cc.mode, cc.op,
+		    regs.GetRenderTargetMask(),
+		    regs.GetShaderRegisters().m_cbShaderMask,
+		    mc.cull_front ? 1u : 0u, mc.cull_back ? 1u : 0u,
+		    dc.z_enable ? 1u : 0u, dc.z_write_enable ? 1u : 0u,
+		    static_cast<uint32_t>(dc.zfunc),
+		    dc.stencil_enable ? 1u : 0u);
+		std::string line = header;
+		line += binds;
+		line += "]\n";
+		if (fc.NoteLine(line.size())) {
+			if (dump_file != nullptr) {
+				std::fwrite(line.data(), 1, line.size(), dump_file);
+			} else {
+				++fc.file_fail_draws;
+			}
+		}
+	}
+	if ((action & Exp::FrameCapState::kEnd) != 0) {
+		std::printf(
+		    "NHL27FRAMECAP end capture=%u frame_start=%lld "
+		    "frame_end=%lld draws=%llu lines=%u bytes=%llu "
+		    "overflow=%llu captures_done=%u file_ok=%u "
+		    "file_fail=%llu\n",
+		    fc.capture_id, static_cast<long long>(fc.start_frame),
+		    static_cast<long long>(frame_num),
+		    static_cast<unsigned long long>(fc.draws_this),
+		    fc.lines_this,
+		    static_cast<unsigned long long>(fc.bytes_this),
+		    static_cast<unsigned long long>(fc.overflow_this),
+		    fc.captures_done, dump_file != nullptr ? 1u : 0u,
+		    static_cast<unsigned long long>(fc.file_fail));
+		std::fflush(stdout);
+		if (dump_file != nullptr) {
+			std::fprintf(
+			    dump_file,
+			    "NHL27FRAMECAP end capture=%u frame_start=%lld "
+			    "frame_end=%lld draws=%llu lines=%u bytes=%llu "
+			    "overflow=%llu captures_done=%u file_fail=%llu\n",
+			    fc.capture_id,
+			    static_cast<long long>(fc.start_frame),
+			    static_cast<long long>(frame_num),
+			    static_cast<unsigned long long>(fc.draws_this),
+			    fc.lines_this,
+			    static_cast<unsigned long long>(fc.bytes_this),
+			    static_cast<unsigned long long>(fc.overflow_this),
+			    fc.captures_done,
+			    static_cast<unsigned long long>(fc.file_fail));
+			std::fflush(dump_file);
+		}
+	}
+	const int64_t now_ms = static_cast<int64_t>(
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count());
+	if (fc.SummaryDue(now_ms)) {
+		std::printf(
+		    "NHL27FRAMECAP summary polls=%llu triggers=%llu "
+		    "triggers_during=%llu refused_cap=%llu "
+		    "captures_started=%u captures_done=%u draws=%llu "
+		    "lines=%llu bytes=%llu overflow=%llu binds=%llu "
+		    "file_ok=%u file_fail=%llu file_fail_draws=%llu "
+		    "trigger_path_set=%u tick=%llu frame=%lld\n",
+		    static_cast<unsigned long long>(fc.polls),
+		    static_cast<unsigned long long>(fc.triggers),
+		    static_cast<unsigned long long>(fc.triggers_during),
+		    static_cast<unsigned long long>(fc.refused_cap),
+		    fc.captures_started, fc.captures_done,
+		    static_cast<unsigned long long>(fc.draws_recorded),
+		    static_cast<unsigned long long>(fc.lines),
+		    static_cast<unsigned long long>(fc.bytes),
+		    static_cast<unsigned long long>(fc.overflow),
+		    static_cast<unsigned long long>(fc.binds),
+		    dump_file != nullptr ? 1u : 0u,
+		    static_cast<unsigned long long>(fc.file_fail),
+		    static_cast<unsigned long long>(fc.file_fail_draws),
+		    trigger_path != nullptr ? 1u : 0u,
+		    static_cast<unsigned long long>(tick),
+		    static_cast<long long>(frame_num));
+		std::fflush(stdout);
 	}
 }
 
@@ -9462,6 +9816,18 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	            state.ps_active && bindings.pixel ? &*bindings.pixel
 	                                              : nullptr,
 	            m_context.GetCommandScheduler().CurrentTick());
+	// #342 visible-board frame capture (own file partition;
+	// self-gates on KYTY_MAGENTA_FRAMECAP). Idle cost is a
+	// config check + frame-number compare; the trigger file
+	// is polled at most once per frame, and every prepared
+	// draw of the 3 complete frames after a LEADERS-F2
+	// trigger appearance is logged with no dedup.
+	FrameCapDraw(buffer, draw, emit, state,
+	             std::span {bindings.vertex.data(),
+	                        vertex_stages.size()},
+	             state.ps_active && bindings.pixel ? &*bindings.pixel
+	                                               : nullptr,
+	             m_context.GetCommandScheduler().CurrentTick());
 	if (magenta_mode != 0) {
 		Common::Experiments::MagentaSetPipeline(magenta_mode);
 	}

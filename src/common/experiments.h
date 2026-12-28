@@ -310,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix346;
+// Board-composite g71/g62 registries (#311 outfix347;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -416,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix346):
+// Board-composite g62 draw-request witness (#312 outfix347):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -542,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix346): boards 196
+// Force-magenta per-draw bisect (#329 outfix347): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -632,6 +632,19 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // base; KernelRead/Pread census ring + unresolved-stub
 // per-name counts ride along; log-only, MODE=0, requires
 // FRAMECAP=1 for the scan trigger).
+// KYTY_MAGENTA_WWATCH 0=off (default) 1=on (#347 writer
+// watch, Claude chat 7b017153: #346 reverse scan VOID on
+// caps/churn, do not re-run pure scan with raised caps as
+// primary. Learn the descriptor-ring cluster from UI-ps
+// panel/strip desc table addresses, VirtualProtect up to 32
+// ring pages PAGE_READONLY in bounded episodes, own VEH
+// registered first logs writer RIP/regs/stack/source regs
+// and single-steps to snapshot the written 32 B; tracker-
+// owned pages are never restored RW (continue-search).
+// Self-test scratch write at first arm; atlas-write control
+// + placeholder writer are the verdict pair. Windows only;
+// non-Windows prints unsupported and the gate cannot met.
+// TSCAN rides as isolated passive rider with #346 cap fixes).
 // KYTY_MAGENTA_DEEPCAP 0=off (default) 1=on (#344 narrowed
 // deep capture: UI-ps idx6 draws into strip 832x112 or panel
 // 1440x1232 append EVERY buffer_source of every stage full
@@ -671,6 +684,7 @@ struct MagentaConfig {
 	uint64_t ui_cap_ps     = 0xed2e822d43dfbb9cull; // #343 UI ps
 	uint32_t deep_cap      = 0;   // #344, default off
 	uint32_t tscan         = 0;   // #346, default off
+	uint32_t wwatch        = 0;   // #347, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -740,7 +754,8 @@ struct MagentaConfig {
                                                       const char* uicap_s = nullptr,
                                                       const char* uicapps_s = nullptr,
                                                       const char* deepcap_s = nullptr,
-                                                      const char* tscan_s = nullptr) noexcept {
+                                                      const char* tscan_s = nullptr,
+                                                      const char* wwatch_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -950,6 +965,13 @@ struct MagentaConfig {
 			cfg.tscan = static_cast<uint32_t>(value);
 		}
 	}
+	if (wwatch_s != nullptr) {
+		if (!MagentaParseU64(wwatch_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.wwatch = static_cast<uint32_t>(value);
+		}
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -975,6 +997,7 @@ struct MagentaConfig {
 		cfg.ui_cap        = 0;
 		cfg.deep_cap      = 0;
 		cfg.tscan         = 0;
+		cfg.wwatch        = 0;
 	}
 	return cfg;
 }
@@ -2078,7 +2101,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix346): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix347): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -2382,7 +2405,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix346): #331 proved the g182
+// Widened panel census (#332 outfix347): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2780,7 +2803,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix346): #332 panel census saw
+// Widened writer census (#333 outfix347): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -3288,7 +3311,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix346, supersedes the
+// Burst-triggered frame witness (#335 outfix347, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -3639,7 +3662,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Whole-session texture first-seen census (#341 outfix346):
+// Whole-session texture first-seen census (#341 outfix347):
 // #340's screen lane recorded present-marker draws only
 // (sampling 1440x1232 / 832x112 / 1024x512 in pixel images),
 // so a direct crest overlay sampling none of those was
@@ -3807,7 +3830,7 @@ struct TexSeenState {
 inline TexSeenState g_texseen;
 inline std::mutex   g_texseen_mutex;
 
-// Visible-board frame capture (#342 outfix346): #341's census
+// Visible-board frame capture (#342 outfix347): #341's census
 // is VOID (board_active saturated by the present-marker
 // refresh; key churn overflow 70M), and Claude (chat 82918398)
 // ruled out a slim-key census #342: a ps outside the key
@@ -3980,7 +4003,7 @@ inline FrameCapState g_framecap;
 inline std::mutex    g_framecap_mutex;
 
 // Packet disposition census + UI quad capture (#343
-// outfix346): #342 proved the board lane binds no per-team
+// outfix347): #342 proved the board lane binds no per-team
 // crest (98 UI draws/frame, icon idx6 binds the same g175
 // 64x64 every row), and #335/#336/#338 already proved a
 // plate quad is emitted, covers the slot and binds the g173
@@ -4345,7 +4368,7 @@ struct UiCapVertices {
 	return out;
 }
 
-// Narrowed deep capture (#344 outfix346, widened #345): #343 proved the
+// Narrowed deep capture (#344 outfix347, widened #345): #343 proved the
 // strip icon idx6 draw binds p0i3=g173 placeholder on every
 // row and p0i4=g173 (not the 2048 atlas) on exactly the
 // playing-team rows, but uicap truncated cbv1 sz8624 / cbv2
@@ -4522,7 +4545,7 @@ struct DeepCapState {
 };
 inline DeepCapState g_deepcap;
 
-// Reverse T# scan core (#346 outfix346, Claude outcome E
+// Reverse T# scan core (#346 outfix347, Claude outcome E
 // after #345): #345 proved the guest descriptor table itself
 // holds the g173 placeholder for the playing-row logo quad;
 // it did not show whether a crest T# exists anywhere else in
@@ -4564,32 +4587,85 @@ inline DeepCapState g_deepcap;
 }
 inline constexpr uint64_t kTScanFakeBase = 0x1dead0000000ull;
 struct TScanState {
-	static constexpr uint32_t kCap        = 4096;
+	// #347 rider fixes (real #346 session: registry 4096
+	// full, 1906388 overflow offers each printed a cand
+	// line = 401 MB tscan file; hit cap 32/base exhausted,
+	// hit_overflow=18206 at capture 1). Registry 16384,
+	// cand line only for new candidates (overflow counted,
+	// periodic summary in TU), hit logging uncapped (per-
+	// base counts in summary), rank fields recorded (bind
+	// count, first/last ms, first RT) -- rank, not filter.
+	// Pixel cap stays 32 MiB w<=256: session sim (REPORT)
+	// shows 1973 distinct 512s, full-mip0 dumps would be
+	// ~0.5 GiB raw / 1 GiB hex -- budget NOT proven.
+	static constexpr uint32_t kCap        = 16384;
 	static constexpr uint64_t kPixelCap   = 32ull << 20;
 	static constexpr uint32_t kPixelPer   = 65536;
-	static constexpr uint32_t kHitsPer    = 32;
+	static constexpr uint32_t kPlaceholderCap = 256;
 	uint64_t addr[kCap] {};
 	uint32_t fmt[kCap] {};
 	uint32_t extent[kCap] {};
 	uint64_t size[kCap] {};
 	uint32_t hits[kCap] {};
+	uint32_t binds[kCap] {};
+	int64_t  first_ms[kCap] {};
+	int64_t  last_ms[kCap] {};
+	uint32_t first_rt_w[kCap] {};
+	uint32_t first_rt_h[kCap] {};
 	uint32_t count          = 0;
 	uint64_t overflow       = 0;
 	uint64_t pixel_bytes    = 0;
 	uint64_t pixel_overflow = 0;
 	uint64_t skipped512     = 0;
 	uint64_t placeholder    = 0;
+	// Board placeholder specifically: first 4x4 bind seen
+	// in a panel/strip RT (#346 first-seen placeholder
+	// 0x11a0301000 != board placeholder 0x11bd57e000).
+	uint64_t board_placeholder = 0;
+	uint64_t placeholders[kPlaceholderCap] {};
+	uint32_t placeholder_hits_each[kPlaceholderCap] {};
+	uint32_t placeholder_count    = 0;
+	uint64_t placeholder_overflow = 0;
 	uint64_t atlas          = 0;
 	uint32_t placeholder_hits = 0;
 	uint32_t atlas_hits       = 0;
 	uint32_t fake_hits        = 0;
-	uint64_t hit_overflow     = 0;
+	uint64_t hit_overflow     = 0; // #347: stays 0 (uncapped)
+	// Record one distinct 4x4 base. board=true when bound
+	// in panel/strip RT. 0 dup, 1 new, 2 overflow.
+	uint32_t NotePlaceholder(uint64_t base, bool board) noexcept {
+		if (base == 0) {
+			return 0;
+		}
+		if (placeholder == 0) {
+			placeholder = base;
+		}
+		if (board && board_placeholder == 0) {
+			board_placeholder = base;
+		}
+		for (uint32_t i = 0; i < placeholder_count; i++) {
+			if (placeholders[i] == base) {
+				return 0;
+			}
+		}
+		if (placeholder_count >= kPlaceholderCap) {
+			++placeholder_overflow;
+			return 2;
+		}
+		placeholders[placeholder_count] = base;
+		placeholder_hits_each[placeholder_count] = 0;
+		++placeholder_count;
+		return 1;
+	}
 	// 0 dup, 1 new, 2 new pixel budget spent, 3 overflow.
 	uint32_t Offer(uint64_t a, uint32_t f, uint32_t w,
-	               uint64_t sz) noexcept {
+	               uint64_t sz, int64_t now_ms = 0,
+	               uint32_t rt_w = 0, uint32_t rt_h = 0) noexcept {
 		for (uint32_t i = 0; i < count; i++) {
 			if (addr[i] == a && fmt[i] == f &&
 			    extent[i] == w) {
+				++binds[i];
+				last_ms[i] = now_ms;
 				return 0;
 			}
 		}
@@ -4597,11 +4673,16 @@ struct TScanState {
 			++overflow;
 			return 3;
 		}
-		addr[count]   = a;
-		fmt[count]    = f;
-		extent[count] = w;
-		size[count]   = sz;
-		hits[count]   = 0;
+		addr[count]       = a;
+		fmt[count]        = f;
+		extent[count]     = w;
+		size[count]       = sz;
+		hits[count]       = 0;
+		binds[count]      = 1;
+		first_ms[count]   = now_ms;
+		last_ms[count]    = now_ms;
+		first_rt_w[count] = rt_w;
+		first_rt_h[count] = rt_h;
 		++count;
 		if (w > 256) {
 			++skipped512;
@@ -4616,12 +4697,9 @@ struct TScanState {
 		pixel_bytes += want;
 		return 1;
 	}
+	// #347: uncapped hit logging; per-base count exact.
 	bool NoteHit(uint32_t idx) noexcept {
 		if (idx >= count) {
-			return false;
-		}
-		if (hits[idx] >= kHitsPer) {
-			++hit_overflow;
 			return false;
 		}
 		++hits[idx];
@@ -4760,7 +4838,351 @@ inline void StubCensusNote(const char* name) {
 	g_stub_census.Note(name, IoCensusNowMs());
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix346):
+// Writer-watch core (#347 outfix347, Claude chat 7b017153):
+// #346 reverse scan VOID (registry/pixel/hit caps, session
+// churn 8.5x the 9-frame sim); raising caps is not the
+// discriminator. Primary: catch who WRITES the placeholder
+// T# into the playing-row descriptor slot, compared with
+// who writes the atlas T# into a non-playing-row slot.
+// Descriptor tables stride 0x170 descending (#346 deepcap:
+// 137 tables in 3 frames, clusters span 0x7000-0xfd40, no
+// address repeats in a capture, multiple clusters over a
+// session). Guest VA is identity-mapped to host VA
+// (memoryAddressSpace MapView at vaddr), so VirtualProtect
+// on the ring pages faults the guest/host writer thread.
+// Pure state + decisions here (fixture-pinned); VEH /
+// VirtualProtect / printing live in renderDraw.cpp.
+//
+// Arm discipline (fps/nav risk bounded): arm only on a
+// UI-ps panel/strip draw whose PS user_data descriptor
+// table address is learned (ring learned / panel composite
+// seen), at most kPageCap=32 pages around the recent
+// cluster minimum (descending allocator: future tables go
+// below the minimum; margin 0x8000 below + 0x10000 above),
+// window kWindowMs=90 s, at most kEpisodeCap=6 episodes,
+// >=5 s between episodes, re-arm on new cluster or when
+// the learned table leaves the armed range (<=64 re-arms
+// per episode). Fault caps: kFaultCap=8192 logged faults
+// per session, kPageFaultCap=128 per page then that page
+// is left RW (saturated, counted). Overflow/saturation is
+// counted and voids the WWATCH gate, never silent; a
+// positive writer ID caught before overflow is still
+// readable evidence (decoder prints both). No write seen
+// or control fail = VOID, not evidence.
+//
+// Tracker collision: the GPU memory tracker also protects
+// pages PAGE_READONLY and its fault handler marks CPU-
+// dirty (PageManager is private to RenderContext, not
+// reachable from renderDraw; original protection is read
+// with VirtualQuery at arm time instead). Only pages that
+// are MEM_COMMIT + PAGE_READWRITE at arm are owned. A
+// fault on a page we do not own, or whose current
+// protection is not the RO we set, is logged + counted
+// tracker_collision and returned CONTINUE_SEARCH so the
+// existing handler resolves it -- never restore RW over a
+// tracker watch. For owned pages, after the single-step
+// snapshot the TU calls LibKernel::Memory::HandleGpuFault
+// (the same entry the existing VEH uses) so CPU-dirty
+// marking is preserved, then re-protects RO only if the
+// page is writable again; if it stays RO the tracker owns
+// it now and we stop owning it.
+[[nodiscard]] inline constexpr uint64_t WWatchAlignDown(
+    uint64_t addr, uint64_t align) noexcept {
+	return addr & ~(align - 1);
+}
+// Arm range around the cluster minimum: 32 pages total,
+// 0x8000 below the minimum (descending tables), rest above.
+inline constexpr uint32_t kWWatchPageCap   = 32;
+inline constexpr uint64_t kWWatchPageBytes = 4096;
+[[nodiscard]] inline constexpr uint64_t WWatchArmStart(
+    uint64_t cluster_min) noexcept {
+	const uint64_t below =
+	    cluster_min > 0x8000 ? cluster_min - 0x8000 : 0;
+	return WWatchAlignDown(below, kWWatchPageBytes);
+}
+[[nodiscard]] inline constexpr uint64_t WWatchArmEnd(
+    uint64_t cluster_min) noexcept {
+	return WWatchArmStart(cluster_min) +
+	       kWWatchPageCap * kWWatchPageBytes;
+}
+// Page ownership states.
+inline constexpr uint32_t kWWatchPageUnowned   = 0;
+inline constexpr uint32_t kWWatchPageOwnedRo   = 1;
+inline constexpr uint32_t kWWatchPageTracker   = 2;
+inline constexpr uint32_t kWWatchPageSaturated = 3;
+inline constexpr uint32_t kWWatchPageSkipProt  = 4;
+// Current-protection classes (TU maps VirtualQuery Protect
+// + State onto these; fixture-pinned decision below).
+inline constexpr uint32_t kWWatchProtUnknown  = 0;
+inline constexpr uint32_t kWWatchProtRw       = 1;
+inline constexpr uint32_t kWWatchProtRo       = 2;
+inline constexpr uint32_t kWWatchProtNoAccess = 3;
+// Fault action: 0 continue-search (not ours / tracker),
+// 1 own it: restore RW + TF single-step + snapshot.
+[[nodiscard]] inline constexpr uint32_t WWatchFaultAction(
+    uint32_t page_state, uint32_t cur_prot) noexcept {
+	if (page_state != kWWatchPageOwnedRo) {
+		return 0;
+	}
+	// We set RO; anything else means someone else (tracker
+	// release / remap) changed it -- do not touch.
+	return cur_prot == kWWatchProtRo ? 1u : 0u;
+}
+// After single-step + HandleGpuFault: 1 re-protect RO (still
+// ours), 0 stop owning (tracker kept it RO / remapped).
+[[nodiscard]] inline constexpr uint32_t WWatchAfterStepAction(
+    uint32_t cur_prot) noexcept {
+	return cur_prot == kWWatchProtRw ? 1u : 0u;
+}
+// Arm-time ownership: only committed RW pages are owned;
+// RO/noaccess/other is tracker/guest protection, skipped.
+[[nodiscard]] inline constexpr uint32_t WWatchArmPageState(
+    bool committed, uint32_t cur_prot) noexcept {
+	if (!committed) {
+		return kWWatchPageSkipProt;
+	}
+	return cur_prot == kWWatchProtRw ? kWWatchPageOwnedRo
+	                                 : kWWatchPageTracker;
+}
+// Classify a 32 B after-step snapshot for a T# at any dword
+// offset: 0 none, 1 atlas, 2 board placeholder, 3 other
+// placeholder (any distinct 4x4 base), 4 other T# (type
+// nibble 9, unknown base). offset_out = dword offset of
+// the match, base_out = matched base.
+[[nodiscard]] inline constexpr uint32_t WWatchClassify(
+    const uint32_t* dw, uint64_t atlas,
+    uint64_t board_placeholder, const uint64_t* placeholders,
+    uint32_t placeholder_count, uint32_t& offset_out,
+    uint64_t& base_out) noexcept {
+	offset_out = 0;
+	base_out   = 0;
+	uint32_t best      = 0;
+	uint32_t best_off  = 0;
+	uint64_t best_base = 0;
+	for (uint32_t i = 0; i + 3 < 8; i++) {
+		if ((dw[i + 3] >> 28u) != 9u) {
+			continue;
+		}
+		const uint64_t base =
+		    (static_cast<uint64_t>(dw[i]) << 8u) |
+		    (static_cast<uint64_t>(dw[i + 1] & 0xffu) << 40u);
+		uint32_t kind = 4;
+		if (atlas != 0 && base == atlas) {
+			kind = 1;
+		} else if (board_placeholder != 0 &&
+		           base == board_placeholder) {
+			kind = 2;
+		} else {
+			for (uint32_t j = 0; j < placeholder_count; j++) {
+				if (placeholders != nullptr &&
+				    placeholders[j] == base) {
+					kind = 3;
+					break;
+				}
+			}
+		}
+		// Prefer a named kind over other-T#; earliest wins
+		// within the same preference.
+		if (best == 0 || (best == 4 && kind != 4)) {
+			best      = kind;
+			best_off  = i;
+			best_base = base;
+			if (kind != 4) {
+				break;
+			}
+		}
+	}
+	offset_out = best_off;
+	base_out   = best_base;
+	return best;
+}
+struct WWatchState {
+	static constexpr uint32_t kEpisodeCap    = 6;
+	static constexpr int64_t  kWindowMs      = 90000;
+	static constexpr int64_t  kEpisodeGapMs  = 5000;
+	static constexpr uint32_t kRearmCap      = 64;
+	static constexpr uint64_t kFaultCap      = 8192;
+	static constexpr uint32_t kPageFaultCap  = 128;
+	static constexpr uint32_t kKnownCap      = 512;
+	// Cluster learning.
+	uint64_t cluster_min = 0;
+	uint64_t cluster_max = 0;
+	uint64_t clusters    = 0;
+	uint64_t desc_seen   = 0;
+	uint64_t last_desc   = 0;
+	// Known descriptor tables (ring) for known-slot checks
+	// in the scan rider + score cross-check.
+	uint64_t known[kKnownCap] {};
+	uint32_t known_count = 0;
+	uint32_t known_head  = 0;
+	// Armed window.
+	bool     armed         = false;
+	uint64_t arm_start     = 0;
+	uint64_t arm_end       = 0;
+	uint64_t want_start    = 0;
+	uint64_t want_end      = 0;
+	int64_t  arm_start_ms  = 0;
+	int64_t  last_disarm_ms = -1000000;
+	uint32_t episodes      = 0;
+	uint32_t rearms        = 0;
+	uint32_t rearms_episode = 0;
+	uint64_t page_addr[kWWatchPageCap] {};
+	uint32_t page_state[kWWatchPageCap] {};
+	uint32_t page_faults[kWWatchPageCap] {};
+	uint32_t pages_owned   = 0;
+	uint32_t pages_tracker = 0;
+	uint32_t pages_skip    = 0;
+	// Counters (all exact, overflow never silent).
+	uint64_t faults            = 0;
+	uint64_t logged            = 0;
+	uint64_t overflow          = 0;
+	uint64_t tracker_collision = 0;
+	uint64_t saturated_pages   = 0;
+	uint64_t arm_fail          = 0;
+	uint64_t rate_abort        = 0;
+	uint64_t expand_overflow   = 0;
+	uint32_t control_selftest  = 0;
+	uint32_t control_atlas     = 0;
+	uint32_t placeholder_writer = 0;
+	uint32_t other_writer      = 0;
+	void NoteKnown(uint64_t desc) noexcept {
+		known[known_head] = desc;
+		known_head = (known_head + 1) % kKnownCap;
+		if (known_count < kKnownCap) {
+			++known_count;
+		}
+	}
+	[[nodiscard]] bool IsKnownSlot(uint64_t addr) const noexcept {
+		for (uint32_t i = 0; i < known_count; i++) {
+			if (addr >= known[i] && addr - known[i] < 512) {
+				return true;
+			}
+		}
+		return false;
+	}
+	// Learn one descriptor table address. Returns:
+	// 0 no arm action, 1 arm new episode (want_* set),
+	// 2 re-arm same episode on new cluster / range escape
+	// (want_* set). TU protects want_* then ConfirmArm.
+	uint32_t NoteDesc(uint64_t desc, int64_t now_ms) noexcept {
+		if (desc == 0) {
+			return 0;
+		}
+		++desc_seen;
+		last_desc = desc;
+		NoteKnown(desc);
+		bool new_cluster = false;
+		if (clusters == 0) {
+			cluster_min = cluster_max = desc;
+			clusters = 1;
+		} else if (desc + 0x20000 >= cluster_min &&
+		           desc <= cluster_max + 0x20000) {
+			if (desc < cluster_min) {
+				cluster_min = desc;
+			}
+			if (desc > cluster_max) {
+				cluster_max = desc;
+			}
+		} else {
+			cluster_min = cluster_max = desc;
+			++clusters;
+			new_cluster = true;
+		}
+		if (!armed) {
+			if (episodes >= kEpisodeCap ||
+			    now_ms - last_disarm_ms < kEpisodeGapMs) {
+				return 0;
+			}
+			want_start = WWatchArmStart(cluster_min);
+			want_end   = WWatchArmEnd(cluster_min);
+			return 1;
+		}
+		const bool escape =
+		    desc < arm_start || desc >= arm_end;
+		if ((new_cluster || escape) &&
+		    now_ms - arm_start_ms >= 2000) {
+			if (rearms_episode >= kRearmCap) {
+				++expand_overflow;
+				return 0;
+			}
+			want_start = WWatchArmStart(cluster_min);
+			want_end   = WWatchArmEnd(cluster_min);
+			if (want_start == arm_start &&
+			    want_end == arm_end) {
+				return 0;
+			}
+			return 2;
+		}
+		return 0;
+	}
+	void ConfirmArm(bool ok, int64_t now_ms, bool new_episode) noexcept {
+		if (!ok) {
+			++arm_fail;
+			armed = false;
+			last_disarm_ms = now_ms;
+			return;
+		}
+		armed        = true;
+		arm_start    = want_start;
+		arm_end      = want_end;
+		arm_start_ms = now_ms;
+		if (new_episode) {
+			++episodes;
+			rearms_episode = 0;
+		} else {
+			++rearms;
+			++rearms_episode;
+		}
+	}
+	void NoteDisarm(int64_t now_ms) noexcept {
+		armed          = false;
+		last_disarm_ms = now_ms;
+	}
+	[[nodiscard]] bool Expired(int64_t now_ms) const noexcept {
+		return armed && now_ms - arm_start_ms >= kWindowMs;
+	}
+	// Fault accounting. Returns 0 log+re-protect, 1 log+
+	// leave RW (page saturated), 2 overflow (disarm).
+	uint32_t NoteFault(uint32_t page_idx) noexcept {
+		++faults;
+		++logged;
+		if (faults > kFaultCap) {
+			++overflow;
+			return 2;
+		}
+		if (page_idx < kWWatchPageCap &&
+		    ++page_faults[page_idx] >= kPageFaultCap &&
+		    page_state[page_idx] == kWWatchPageOwnedRo) {
+			page_state[page_idx] = kWWatchPageSaturated;
+			++saturated_pages;
+			++overflow;
+			return 1;
+		}
+		return 0;
+	}
+	void NoteClassify(uint32_t kind) noexcept {
+		if (kind == 1) {
+			control_atlas = 1;
+		} else if (kind == 2 || kind == 3) {
+			placeholder_writer = 1;
+		} else if (kind == 4) {
+			other_writer = 1;
+		}
+	}
+	[[nodiscard]] bool GateMet() const noexcept {
+		return control_selftest != 0 && control_atlas != 0 &&
+		       placeholder_writer != 0 && overflow == 0;
+	}
+};
+inline WWatchState g_wwatch;
+inline std::mutex  g_wwatch_mutex;
+[[nodiscard]] inline bool WWatchOn() noexcept {
+	static const bool on =
+	    IoCensusEnvOn(std::getenv("KYTY_MAGENTA_WWATCH"));
+	return on;
+}
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix347):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -4830,7 +5252,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix346): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix347): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -4911,7 +5333,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix346; content witness core below the census):
+// outfix347; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -5111,7 +5533,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix346):
+// Descriptor-buffer content witness (#317 outfix347):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -5304,7 +5726,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix346):
+// PS/sampler/RT state witness (#318 outfix347):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -5474,7 +5896,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix346):
+// Big descriptor-buffer content witness (#320 outfix347):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -5716,7 +6138,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix346): #320 verdict
+// GPU-side v0.4 witness (#321 outfix347): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -6756,7 +7178,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix346):
+// Exact-extent scene/mid discriminator (#327 outfix347):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

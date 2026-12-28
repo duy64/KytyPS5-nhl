@@ -310,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix347;
+// Board-composite g71/g62 registries (#311 outfix348;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -416,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix347):
+// Board-composite g62 draw-request witness (#312 outfix348):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -542,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix347): boards 196
+// Force-magenta per-draw bisect (#329 outfix348): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -645,6 +645,16 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // + placeholder writer are the verdict pair. Windows only;
 // non-Windows prints unsupported and the gate cannot met.
 // TSCAN rides as isolated passive rider with #346 cap fixes).
+// KYTY_MAGENTA_BCAP 0=off (default) 1=on (#348 builder-
+// source capture, Claude chat 392d04e2: #347 page-protect
+// writer-watch VOID on tracker collision. DR0-DR3 execute
+// breakpoints on the 4 confirmed guest store RIPs, every
+// process thread incl. new ones, no code patch, no page-
+// protection change, RF resume + TF snapshot; 5 s count-
+// only pass then capture, hard rate cap disarms + voids.
+// Last-write-per-destination ring; deepcap logo draws join
+// exact slot addresses dc_desc_p_addr+sel*32. Windows
+// only; mutually exclusive with WWATCH. WWATCH stays off).
 // KYTY_MAGENTA_DEEPCAP 0=off (default) 1=on (#344 narrowed
 // deep capture: UI-ps idx6 draws into strip 832x112 or panel
 // 1440x1232 append EVERY buffer_source of every stage full
@@ -685,6 +695,7 @@ struct MagentaConfig {
 	uint32_t deep_cap      = 0;   // #344, default off
 	uint32_t tscan         = 0;   // #346, default off
 	uint32_t wwatch        = 0;   // #347, default off
+	uint32_t bcap          = 0;   // #348, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -755,7 +766,8 @@ struct MagentaConfig {
                                                       const char* uicapps_s = nullptr,
                                                       const char* deepcap_s = nullptr,
                                                       const char* tscan_s = nullptr,
-                                                      const char* wwatch_s = nullptr) noexcept {
+                                                      const char* wwatch_s = nullptr,
+                                                      const char* bcap_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -972,6 +984,17 @@ struct MagentaConfig {
 			cfg.wwatch = static_cast<uint32_t>(value);
 		}
 	}
+	if (bcap_s != nullptr) {
+		if (!MagentaParseU64(bcap_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.bcap = static_cast<uint32_t>(value);
+		}
+	}
+	// BCAP + WWATCH both own EXCEPTION_SINGLE_STEP.
+	if (cfg.bcap != 0 && cfg.wwatch != 0) {
+		cfg.parse_error = true;
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -998,6 +1021,7 @@ struct MagentaConfig {
 		cfg.deep_cap      = 0;
 		cfg.tscan         = 0;
 		cfg.wwatch        = 0;
+		cfg.bcap          = 0;
 	}
 	return cfg;
 }
@@ -2101,7 +2125,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix347): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix348): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -2405,7 +2429,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix347): #331 proved the g182
+// Widened panel census (#332 outfix348): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2803,7 +2827,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix347): #332 panel census saw
+// Widened writer census (#333 outfix348): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -3311,7 +3335,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix347, supersedes the
+// Burst-triggered frame witness (#335 outfix348, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -3662,7 +3686,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Whole-session texture first-seen census (#341 outfix347):
+// Whole-session texture first-seen census (#341 outfix348):
 // #340's screen lane recorded present-marker draws only
 // (sampling 1440x1232 / 832x112 / 1024x512 in pixel images),
 // so a direct crest overlay sampling none of those was
@@ -3830,7 +3854,7 @@ struct TexSeenState {
 inline TexSeenState g_texseen;
 inline std::mutex   g_texseen_mutex;
 
-// Visible-board frame capture (#342 outfix347): #341's census
+// Visible-board frame capture (#342 outfix348): #341's census
 // is VOID (board_active saturated by the present-marker
 // refresh; key churn overflow 70M), and Claude (chat 82918398)
 // ruled out a slim-key census #342: a ps outside the key
@@ -4003,7 +4027,7 @@ inline FrameCapState g_framecap;
 inline std::mutex    g_framecap_mutex;
 
 // Packet disposition census + UI quad capture (#343
-// outfix347): #342 proved the board lane binds no per-team
+// outfix348): #342 proved the board lane binds no per-team
 // crest (98 UI draws/frame, icon idx6 binds the same g175
 // 64x64 every row), and #335/#336/#338 already proved a
 // plate quad is emitted, covers the slot and binds the g173
@@ -4368,7 +4392,7 @@ struct UiCapVertices {
 	return out;
 }
 
-// Narrowed deep capture (#344 outfix347, widened #345): #343 proved the
+// Narrowed deep capture (#344 outfix348, widened #345): #343 proved the
 // strip icon idx6 draw binds p0i3=g173 placeholder on every
 // row and p0i4=g173 (not the 2048 atlas) on exactly the
 // playing-team rows, but uicap truncated cbv1 sz8624 / cbv2
@@ -4545,7 +4569,7 @@ struct DeepCapState {
 };
 inline DeepCapState g_deepcap;
 
-// Reverse T# scan core (#346 outfix347, Claude outcome E
+// Reverse T# scan core (#346 outfix348, Claude outcome E
 // after #345): #345 proved the guest descriptor table itself
 // holds the g173 placeholder for the playing-row logo quad;
 // it did not show whether a crest T# exists anywhere else in
@@ -4838,7 +4862,7 @@ inline void StubCensusNote(const char* name) {
 	g_stub_census.Note(name, IoCensusNowMs());
 }
 
-// Writer-watch core (#347 outfix347, Claude chat 7b017153):
+// Writer-watch core (#347 outfix348, Claude chat 7b017153):
 // #346 reverse scan VOID (registry/pixel/hit caps, session
 // churn 8.5x the 9-frame sim); raising caps is not the
 // discriminator. Primary: catch who WRITES the placeholder
@@ -5182,7 +5206,267 @@ inline std::mutex  g_wwatch_mutex;
 	return on;
 }
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix347):
+// Builder-source capture core (#348 outfix348, Claude chat
+// 392d04e2): #347 writer-watch VOID -- page-protect failed
+// (control_atlas=0 placeholder_writer=0 overflow=47
+// tracker_collision=5994, arms owned mostly 4-8/32 vs
+// tracker 24-28/32, all 20 known_slot writes tracker=1
+// snap_ok=0; classifier addresses were correct). No page
+// protection this time: DR0-DR3 execute breakpoints on the
+// 4 confirmed guest STORE RIPs from the 20 known_slot
+// records, every process thread, no code patch, resume
+// with EFLAGS.RF; TF single-step snapshots the written
+// bytes. Store RIPs, not caller return addresses: at a
+// caller return the destination is inference only (r13 is
+// callee-saved and restored by the builder, rax-as-dest is
+// unproven for the vmovdqu/zmm callers), while at the
+// store RIP dest/source regs are exact (memcpy tail
+// [rdi]=[rsi], vmovdqu [rdi]=ymm0, vmovups [r13]=zmm0).
+// The generic-memcpy rate risk is bounded by a 5 s
+// count-only pass first (VEH increments counters only,
+// no TF, no record) plus a hard rate cap: count-only
+// total > kCountCap in 5 s, or capture hits > kRateCap
+// in any 1 s window, trips rate_cap, disarms every
+// thread and voids the gate -- counted, never silent.
+// Records: bounded last-write-per-destination hash table
+// (kBuckets buckets, eviction of a different destination
+// counted); each record keeps dest/len, 64 B post-store
+// snapshot, 32 B source value + source address (memory
+// source read pre-store; register source = post-store
+// bytes, src_kind says which), regs, stack words, tid.
+// At a deepcap logo draw the TU looks up the exact slot
+// addresses (dc_desc_p_addr + sel*32, sel 0/1/2) for the
+// latest record whose [dest, dest+len) fully covers the
+// 32 B slot and prints joined records only. Control pair
+// same draw: playing-row (placeholder) slot joined +
+// atlas slot joined with the atlas T# value. Outcomes:
+// joined value already placeholder = source upstream;
+// joined value atlas but deepcap slot placeholder =
+// changed after build (by a non-breakpointed path);
+// atlas control joins but playing slot has no covering
+// record = different path. VOID: breakpoint selftest
+// fail, any thread persistently unarmed, target bytes
+// mismatch, atlas control does not join or its joined
+// value disagrees with the slot, ring eviction loses a
+// slot, rate cap trips. Pure state + decisions here
+// (fixture-pinned); VEH / thread enumeration / DR arming
+// / printing live in renderDraw.cpp. Windows only;
+// non-Windows prints unsupported and the gate cannot met.
+// BCAP and WWATCH are mutually exclusive (both own
+// EXCEPTION_SINGLE_STEP): parse fails safe if both set.
+inline constexpr uint32_t kBcapTargetCount = 4;
+// Guest store RIPs (#347 known_slot, host RIPs excluded)
+// + store width + expected leading bytes (verified live
+// at arm; mismatch = target_invalid, gate VOID).
+inline constexpr uint64_t kBcapTargetRip[kBcapTargetCount] = {
+    0x930103842ull, // vmovups [r13],zmm0 (6 hits)
+    0x9200044b6ull, // mov [rdi],rdx memcpy tail (5)
+    0x920004529ull, // vmovdqu [rdi],ymm0 (3)
+    0x920003d12ull, // vmovdqu [rdi],ymm0 (1)
+};
+inline constexpr uint32_t kBcapTargetLen[kBcapTargetCount] = {
+    64, 8, 32, 32};
+inline constexpr uint8_t kBcapTargetBytes[kBcapTargetCount][5] = {
+    {0xc4, 0xc1, 0x78, 0x11, 0x07},
+    {0x48, 0x89, 0x17, 0x5d, 0xc3},
+    {0xc5, 0xfa, 0x7f, 0x07, 0x5d},
+    {0xc5, 0xfe, 0x7f, 0x07, 0xc5},
+};
+// Caller return addresses seen in #347 stacks, recorded
+// for score comparison only (not DR targets, see above).
+inline constexpr uint64_t kBcapCallerRip[5] = {
+    0x93010ee69ull, 0x93018b793ull, 0x93018a105ull,
+    0x93018b730ull, 0x9300841f4ull};
+// DR7 for execute breakpoints on DR0..DR3: local enable
+// L0-L3 (bits 0,2,4,6), RWn=00 (execute), LENn=00.
+[[nodiscard]] inline constexpr uint64_t BcapDr7(
+    uint32_t mask) noexcept {
+	uint64_t dr7 = 0;
+	for (uint32_t i = 0; i < kBcapTargetCount; i++) {
+		if ((mask & (1u << i)) != 0) {
+			dr7 |= 1ull << (2u * i);
+		}
+	}
+	return dr7;
+}
+// Target index from EXCEPTION_SINGLE_STEP Dr6 B0-B3 +
+// Rip, or -1 when the trap is not one of ours (TF step
+// has BS bit 14 and no Bn; foreign DR traps pass through).
+[[nodiscard]] inline constexpr int32_t BcapTargetIndex(
+    uint64_t dr6, uint64_t rip) noexcept {
+	for (uint32_t i = 0; i < kBcapTargetCount; i++) {
+		if ((dr6 & (1ull << i)) != 0 &&
+		    rip == kBcapTargetRip[i]) {
+			return static_cast<int32_t>(i);
+		}
+	}
+	return -1;
+}
+[[nodiscard]] inline constexpr bool BcapBytesMatch(
+    uint32_t target, const uint8_t* bytes) noexcept {
+	if (target >= kBcapTargetCount || bytes == nullptr) {
+		return false;
+	}
+	for (uint32_t i = 0; i < 5; i++) {
+		if (bytes[i] != kBcapTargetBytes[target][i]) {
+			return false;
+		}
+	}
+	return true;
+}
+struct BcapRecord {
+	uint64_t seq       = 0;
+	int64_t  t_ms      = 0;
+	uint32_t tid       = 0;
+	uint32_t target    = 0;
+	uint64_t rip       = 0;
+	uint64_t dest      = 0;
+	uint32_t len       = 0; // store width bytes
+	uint64_t src_addr  = 0; // memory source, 0 = register
+	uint32_t src_kind  = 0; // 0 register/post, 1 memory/pre
+	uint32_t src_ok    = 0;
+	uint8_t  src32[32] = {};
+	uint8_t  snap[64]  = {}; // post-store dest bytes
+	uint32_t snap_ok   = 0;
+	uint64_t regs[16]  = {};
+	uint64_t stack[8]  = {};
+	bool     used      = false;
+};
+struct BcapState {
+	static constexpr uint32_t kBuckets   = 32768;
+	static constexpr int64_t  kCountMs   = 5000;
+	static constexpr uint64_t kCountCap  = 250000;
+	static constexpr uint64_t kRateCap   = 100000; // /1 s
+	static constexpr uint64_t kHitCap    = 2000000;
+	// Phases: 0 idle, 1 selftest, 2 count-only,
+	// 3 capture, 4 aborted (rate cap / disarmed).
+	uint32_t phase          = 0;
+	uint32_t selftest       = 0;
+	uint32_t target_invalid = 0;
+	uint32_t rate_cap       = 0;
+	uint64_t hits[kBcapTargetCount] = {};
+	uint64_t count_hits     = 0;
+	uint64_t capture_hits   = 0;
+	uint64_t records        = 0;
+	uint64_t evictions      = 0;
+	uint64_t joins          = 0;
+	uint64_t join_miss      = 0;
+	uint64_t join_partial   = 0;
+	uint32_t control_atlas  = 0;
+	uint32_t playing_joined = 0;
+	uint64_t threads_armed  = 0;
+	uint64_t threads_unarmed = 0; // persistent failures
+	int64_t  arm_ms         = 0;
+	int64_t  phase_ms       = 0;
+	uint64_t rate_window_hits = 0;
+	int64_t  rate_window_ms   = 0;
+	BcapRecord table[kBuckets];
+	[[nodiscard]] static constexpr uint32_t Bucket(
+	    uint64_t dest) noexcept {
+		uint64_t h = dest >> 3u;
+		h ^= h >> 16u;
+		h *= 0x9e3779b97f4a7c15ull;
+		h ^= h >> 29u;
+		return static_cast<uint32_t>(h & (kBuckets - 1));
+	}
+	// Insert last-write-per-destination. Eviction of a
+	// different destination is counted (gate input).
+	void Insert(const BcapRecord& rec) noexcept {
+		BcapRecord& slot = table[Bucket(rec.dest)];
+		if (slot.used && slot.dest != rec.dest) {
+			++evictions;
+		}
+		slot      = rec;
+		slot.used = true;
+		++records;
+	}
+	// Latest record fully covering [addr, addr+32).
+	// Probed lookup (no 32768-bucket scan in the draw
+	// hook): covering destinations are probed at 4 B
+	// steps in [addr-60, addr] (store widths 8/32/64,
+	// slot 32-aligned; #347 target dests were 8-aligned
+	// in 3535/3539 fault samples, 4-aligned in 4),
+	// partial overlaps at [addr+4, addr+28]. A covering
+	// record whose dest is not 4-aligned relative to
+	// the slot is missed and counted as join_miss by
+	// the caller -- VOID-side, never a false join.
+	// Returns bucket index or -1.
+	[[nodiscard]] int32_t Lookup(uint64_t addr,
+	                             bool& partial_out) const noexcept {
+		partial_out  = false;
+		int32_t best = -1;
+		uint64_t best_seq = 0;
+		uint64_t partial_seq = 0;
+		for (int64_t off = -60; off <= 28; off += 4) {
+			const uint64_t dest =
+			    static_cast<uint64_t>(
+			        static_cast<int64_t>(addr) + off);
+			const BcapRecord& r = table[Bucket(dest)];
+			if (!r.used || r.dest != dest) {
+				continue;
+			}
+			if (r.dest <= addr &&
+			    addr + 32 <= r.dest + r.len) {
+				if (best < 0 || r.seq > best_seq) {
+					best = static_cast<int32_t>(
+					    Bucket(dest));
+					best_seq = r.seq;
+				}
+			} else if (r.dest < addr + 32 &&
+			           addr < r.dest + r.len &&
+			           r.seq > partial_seq) {
+				partial_seq = r.seq;
+			}
+		}
+		partial_out = partial_seq > best_seq;
+		return best;
+	}
+	// Count-only verdict at/after kCountMs: 0 keep
+	// counting, 1 enter capture, 2 rate cap (abort).
+	[[nodiscard]] uint32_t CountVerdict(
+	    int64_t now_ms) const noexcept {
+		if (count_hits > kCountCap) {
+			return 2;
+		}
+		return now_ms - phase_ms >= kCountMs ? 1u : 0u;
+	}
+	// Capture-phase rate accounting per hit batch.
+	// Returns true when the rate cap trips (abort).
+	bool NoteCaptureHits(uint64_t n, int64_t now_ms) noexcept {
+		capture_hits += n;
+		if (now_ms - rate_window_ms >= 1000) {
+			rate_window_ms   = now_ms;
+			rate_window_hits = 0;
+		}
+		rate_window_hits += n;
+		if (rate_window_hits > kRateCap ||
+		    capture_hits > kHitCap) {
+			rate_cap = 1;
+			return true;
+		}
+		return false;
+	}
+	[[nodiscard]] bool GateMet() const noexcept {
+		// Evictions alone do not void: with thousands
+		// of destinations in 32768 buckets collisions
+		// are expected (#347 sim: 7 evictions / 474
+		// dests). VOID is eviction LOSING a slot --
+		// i.e. a named slot join_miss with evictions>0
+		// (decoder reading), not the counter itself.
+		return selftest != 0 && target_invalid == 0 &&
+		       rate_cap == 0 && threads_unarmed == 0 &&
+		       control_atlas != 0 && playing_joined != 0;
+	}
+};
+inline BcapState g_bcap;
+inline std::mutex g_bcap_mutex;
+[[nodiscard]] inline bool BcapOn() noexcept {
+	static const bool on =
+	    IoCensusEnvOn(std::getenv("KYTY_MAGENTA_BCAP"));
+	return on;
+}
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix348):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -5252,7 +5536,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix347): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix348): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -5333,7 +5617,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix347; content witness core below the census):
+// outfix348; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -5533,7 +5817,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix347):
+// Descriptor-buffer content witness (#317 outfix348):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -5726,7 +6010,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix347):
+// PS/sampler/RT state witness (#318 outfix348):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -5896,7 +6180,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix347):
+// Big descriptor-buffer content witness (#320 outfix348):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -6138,7 +6422,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix347): #320 verdict
+// GPU-side v0.4 witness (#321 outfix348): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -7178,7 +7462,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix347):
+// Exact-extent scene/mid discriminator (#327 outfix348):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

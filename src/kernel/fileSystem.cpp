@@ -941,21 +941,31 @@ static std::string TraceFilePath(int d) {
 
 int64_t KYTY_SYSV_ABI KernelRead(int d, void* buf, size_t nbytes) {
 	if (!GameTrace::Enabled()) {
-		return KernelReadImpl(d, buf, nbytes);
+		const auto r = KernelReadImpl(d, buf, nbytes);
+		Common::Experiments::IoCensusKernelRead(
+		    TraceFilePath(d).c_str(), -1, nbytes, r, 0);
+		return r;
 	}
 	const auto tok = GameTrace::Io::Begin("read", TraceFilePath(d), 0, nbytes);
 	const auto r   = KernelReadImpl(d, buf, nbytes);
 	GameTrace::Io::End(tok, r);
+	Common::Experiments::IoCensusKernelRead(
+	    TraceFilePath(d).c_str(), -1, nbytes, r, 0);
 	return r;
 }
 
 int64_t KYTY_SYSV_ABI KernelPread(int d, void* buf, size_t nbytes, int64_t offset) {
 	if (!GameTrace::Enabled()) {
-		return KernelPreadImpl(d, buf, nbytes, offset);
+		const auto r = KernelPreadImpl(d, buf, nbytes, offset);
+		Common::Experiments::IoCensusKernelRead(
+		    TraceFilePath(d).c_str(), offset, nbytes, r, 1);
+		return r;
 	}
 	const auto tok = GameTrace::Io::Begin("pread", TraceFilePath(d), static_cast<uint64_t>(offset), nbytes);
 	const auto r   = KernelPreadImpl(d, buf, nbytes, offset);
 	GameTrace::Io::End(tok, r);
+	Common::Experiments::IoCensusKernelRead(
+	    TraceFilePath(d).c_str(), offset, nbytes, r, 1);
 	return r;
 }
 

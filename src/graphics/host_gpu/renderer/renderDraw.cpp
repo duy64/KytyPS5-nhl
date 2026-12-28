@@ -66,6 +66,16 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace Libs::Graphics {
 
 std::pair<int32_t, uint32_t> ResolveDrawOffsets(uint32_t index_offset,
@@ -1039,7 +1049,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			}
 			if ((is_new || !registered) && g71g62_register_lines < 16) {
 				++g71g62_register_lines;
-				std::printf("NHL27PANELTRACE: src=draw outfix346-register "
+				std::printf("NHL27PANELTRACE: src=draw outfix347-register "
 				            "tick=%llu surface=%s addr=0x%llx extent=%ux%u "
 				            "guestfmt=%u pixfmt=%u slot=%lld pshash=0x%016llx "
 				            "registered=%llu refused=%llu action=%s\n",
@@ -1131,7 +1141,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 					if (!g62_episode_force_due) {
 						++g62_drawaudit_lines;
 					}
-					std::printf("NHL27PANELTRACE: src=draw outfix346-drawaudit "
+					std::printf("NHL27PANELTRACE: src=draw outfix347-drawaudit "
 					            "tick=%llu occ=%llu requests=%llu addr=0x%llx "
 					            "extent=%ux%u guestfmt=%u pixfmt=%u slot=%lld "
 					            "image_id=%u:%u desc_type=%u view_fmt=%u "
@@ -1228,7 +1238,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 							++audit_lines;
 						}
 						std::printf(
-						    "NHL27PANELTRACE: src=draw outfix346-drawaudit "
+						    "NHL27PANELTRACE: src=draw outfix347-drawaudit "
 						    "tick=%llu occ=%llu requests=%llu surface=%s "
 						    "addr=0x%llx extent=%ux%u guestfmt=%u "
 						    "pixfmt=%u slot=%lld image_id=%u:%u "
@@ -1351,7 +1361,7 @@ static void LogPanelTraceDraw(const CommandBuffer& buffer, uint32_t index_count,
 			            "distinctcap=%llu repeatbudget=%llu ring=%llu composite=1 contenthash=1 "
 		            "board301=1 paneldump302=1 episodedump303=1 hashdump304=1 "
 		            "companion305=1 companion306=1 composite307=1 g177dump308=1 g177first309=1 "
-		            "outfix346=1 "
+		            "outfix347=1 "
 		            "boarddistinct=%llu "
 		            "scenedistinct=%llu\n",
 			            static_cast<unsigned long long>(dedup.seq),
@@ -3227,7 +3237,7 @@ static void CommitIndexBuffer(CommandRecorder vk_buffer, const PreparedIndexBuff
 
 // Buffer census lane (#316, control) + descriptor
 // content witness (#317, control in #318) + PS state
-// witness (#318 outfix346):
+// witness (#318 outfix347):
 // #315 branch 2 acquitted g62 (episode-tied burst dumps are
 // a sequential index table only); no sampled texture on
 // the board_composite draw (pshash 0xf6d59530ca065410)
@@ -3968,8 +3978,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				hex.push_back(kHex[bytes[b] & 0xfu]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-dump "
-			    "outfix346=1 wit_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw outfix347-dump "
+			    "outfix347=1 wit_seq=%llu episode=%llu "
 			    "range=v0.%u addr=0x%llx size=%llu "
 			    "index_count=%u reason=%s hash=0x%016llx "
 			    "ms=%lld matching=%llu hex=%s\n",
@@ -4087,8 +4097,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				        .target_output_mode[color.target_slot]);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-psdump "
-			    "outfix346=1 ps_seq=%llu episode=%llu "
+			    "NHL27PANELTRACE: src=draw outfix347-psdump "
+			    "outfix347=1 ps_seq=%llu episode=%llu "
 			    "index_count=%u reason=%s ms=%lld matching=%llu "
 			    "tuple=0x%016llx tex_hash=0x%016llx "
 			    "desc_hash=0x%016llx blend_hash=0x%016llx "
@@ -4204,7 +4214,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			    entry.addr == 0) {
 				++outfix_big.oversize;
 				std::printf(
-				    "NHL27PANELTRACE: src=draw outfix346-bigskip "
+				    "NHL27PANELTRACE: src=draw outfix347-bigskip "
 				    "episode=%llu eval=%lld range=%s "
 				    "addr=0x%llx size=%llu reason=oversize "
 				    "ms=%lld matching=%llu\n",
@@ -4341,8 +4351,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			outfix_big.read_fail_chunks += read_fail_chunks;
 			++outfix_big.summaries;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-bigsum "
-			    "outfix346=1 episode=%llu eval=%lld range=%s "
+			    "NHL27PANELTRACE: src=draw outfix347-bigsum "
+			    "outfix347=1 episode=%llu eval=%lld range=%s "
 			    "addr=0x%llx size=%llu index_count=%u ms=%lld "
 			    "matching=%llu chunks=%llu nonzero_chunks=%llu "
 			    "zero_chunks=%llu nonzero_words=%llu "
@@ -4425,8 +4435,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					}
 				}
 				std::printf(
-				    "NHL27PANELTRACE: src=draw outfix346-bigchunk "
-				    "outfix346=1 episode=%llu eval=%lld "
+				    "NHL27PANELTRACE: src=draw outfix347-bigchunk "
+				    "outfix347=1 episode=%llu eval=%lld "
 				    "range=%s chunk=%llu offset=%llu "
 				    "chunk_len=%llu hash=0x%016llx "
 				    "scan_hash=0x%016llx hash_match=%u "
@@ -4470,7 +4480,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			}
 			++outfix_big.missing;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-bigskip "
+			    "NHL27PANELTRACE: src=draw outfix347-bigskip "
 			    "episode=%llu eval=%lld range=%s "
 			    "reason=missing ms=%lld matching=%llu\n",
 			    static_cast<unsigned long long>(episode),
@@ -4546,8 +4556,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				    1, std::memory_order_relaxed);
 			}
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-gpuskip "
-			    "outfix346=1 episode=%llu eval=%lld "
+			    "NHL27PANELTRACE: src=draw outfix347-gpuskip "
+			    "outfix347=1 episode=%llu eval=%lld "
 			    "reason=%s addr=0x%llx size=%llu "
 			    "host_offset=%llu host_range=%llu "
 			    "host_present=%u dst_size=%llu ms=%lld "
@@ -4616,8 +4626,8 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 			const bool cpu_match =
 			    cpu_v04_valid && big_eval == gpu_eval;
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-gpurecord "
-			    "outfix346=1 episode=%llu eval=%lld "
+			    "NHL27PANELTRACE: src=draw outfix347-gpurecord "
+			    "outfix347=1 episode=%llu eval=%lld "
 			    "addr=0x%llx size=%llu host_handle=0x%llx "
 			    "host_offset=%llu host_range=%llu "
 			    "key_hash=0x%016llx index_count=%u ms=%lld "
@@ -4698,7 +4708,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					        1, std::memory_order_relaxed);
 					    std::printf(
 					        "NHL27PANELTRACE: src=draw "
-					        "outfix346-gpusum outfix346=1 "
+					        "outfix347-gpusum outfix347=1 "
 					        "episode=%llu eval=%lld "
 					        "addr=0x%llx read_ok=0 "
 					        "read_fail_chunks=%llu\n",
@@ -4812,7 +4822,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 				                std::memory_order_relaxed));
 				    std::printf(
 				        "NHL27PANELTRACE: src=draw "
-				        "outfix346-gpusum outfix346=1 "
+				        "outfix347-gpusum outfix347=1 "
 				        "episode=%llu eval=%lld addr=0x%llx "
 				        "size=%llu key_hash=0x%016llx "
 				        "index_count=%u matching=%llu "
@@ -4922,7 +4932,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 					        1, std::memory_order_relaxed);
 					    std::printf(
 					        "NHL27PANELTRACE: src=draw "
-					        "outfix346-gpuchunk outfix346=1 "
+					        "outfix347-gpuchunk outfix347=1 "
 					        "episode=%llu eval=%lld "
 					        "chunk=%llu offset=%llu "
 					        "chunk_len=%llu "
@@ -4972,7 +4982,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	if (decision.counters_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix346-counters tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix347-counters tick=%llu "
 		    "matching=%llu emitted=%llu first=%llu ep_emitted=%llu "
 		    "episode=%llu distinct=%llu distinct_overflow=%llu "
 		    "suppressed=%llu max_vb=%llu max_attr=%llu max_desc=%llu "
@@ -5055,7 +5065,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 	if (decision.cap_line) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix346-cap tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix347-cap tick=%llu "
 		    "matching=%llu emitted=%llu cap=%llu episode=%llu "
 		    "distinct=%llu distinct_overflow=%llu suppressed=%llu "
 		    "max_vb=%llu max_attr=%llu max_desc=%llu\n",
@@ -5115,7 +5125,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 		              static_cast<unsigned long long>(entry.key_hash));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix346 outfix346=1 "
+	    "NHL27PANELTRACE: src=draw outfix347 outfix347=1 "
 	    "outfix_seq=%llu reason=%s tick=%llu matching=%llu "
 	    "episode=%llu in_window=%u board_tex=1 nonpanel_rt=1 "
 	    "pshash=0x%016llx vshash=0x%016llx vstages=%llu mesh=%u "
@@ -5196,7 +5206,7 @@ static void LogOutFix332(const CommandBuffer& buffer, const DrawCallInfo& draw,
 }
 
 // Outside census control + exact-extent discriminator
-// (#327 outfix346; pure core in experiments.h). Called for
+// (#327 outfix347; pure core in experiments.h). Called for
 // EVERY draw at the ExecutePreparedDraw hook, before the
 // composite census/witness function, after PrepareBindings
 // + PrepareGraphicsBindings. #326 verdict branch 2 in
@@ -5279,8 +5289,8 @@ static void Out332Bypass(uint64_t kind, uint64_t tick,
 		return;
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix346-bypass "
-	    "outfix346=1 episode=%llu ms=%lld tick=%llu kind=%s "
+	    "NHL27PANELTRACE: src=draw outfix347-bypass "
+	    "outfix347=1 episode=%llu ms=%lld tick=%llu kind=%s "
 	    "src=0x%llx:%ux%u:g%u dst=0x%llx:%ux%u:g%u "
 	    "src_lane=%lld dst_lane=%lld sig=0x%016llx occ=%llu "
 	    "copydepth_ep=%llu resolve_ep=%llu exact_ep=%llu "
@@ -5378,8 +5388,8 @@ static void LogOut332Summary(
 		bypass_resolve_session = g_out332_bypass.resolve_session;
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix346-outsummary "
-	    "outfix346=1 episode=%llu eval=%lld ms=%lld tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix347-outsummary "
+	    "outfix347=1 episode=%llu eval=%lld ms=%lld tick=%llu "
 	    "frame=%lld total_ep=%llu matching_ep=%llu outside_ep=%llu "
 	    "relevant_ep=%llu counteronly_ep=%llu rel_rt_addr=%llu "
 	    "rel_rt_extent=%llu rel_after=%llu rel_rt_logo=%llu "
@@ -5703,8 +5713,8 @@ static void Out332TakePending(uint64_t lane, uint64_t episode,
 	    state.pending_rt_addr, state.pending_rt_size, hash,
 	    nonzero, sample_bytes, nullptr);
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix346-%s-candafter "
-	    "outfix346=1 episode=%llu tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix347-%s-candafter "
+	    "outfix347=1 episode=%llu tick=%llu "
 	    "pshash=0x%016llx cand_order=%llu order=%llu "
 	    "draws_between=%llu rt_addr=0x%llx rt_size=%llu "
 	    "before_ok=%u before_hash=0x%016llx "
@@ -5741,7 +5751,7 @@ static void Out332TakePending(uint64_t lane, uint64_t episode,
 }
 // One exact-extent offer (#327): partition/registry/caps
 // in the pure core; first distinct signature per episode
-// logs outfix346-scene|mid, repeats never log, distinct
+// logs outfix347-scene|mid, repeats never log, distinct
 // beyond the caps counts exact overflow_distinct.
 // Logo-plausible small writers also get the stratified
 // CPU-backing cand witness (zero/stale backing =
@@ -5788,8 +5798,8 @@ static void Out332OfferDraw(
 	                  Exp::kPanelOut332LaneDistinctCap,
 	                  Exp::kPanelOut332LaneTableSize>::Offer::Log) {
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix346-%s "
-		    "outfix346=1 episode=%llu ms=%lld tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix347-%s "
+		    "outfix347=1 episode=%llu ms=%lld tick=%llu "
 		    "frame=%lld order=%llu order_delta=%lld "
 		    "partition=%llu bits=0x%llx pshash=0x%016llx "
 		    "vshash=0x%016llx draw=%u,%u,%u rt_count=%llu "
@@ -5858,8 +5868,8 @@ static void Out332OfferDraw(
 	    rt_addr, rt_size, rt_hash, rt_nonzero, rt_sample,
 	    &rt_chunk_list);
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix346-%s-cand "
-	    "outfix346=1 episode=%llu ms=%lld tick=%llu "
+	    "NHL27PANELTRACE: src=draw outfix347-%s-cand "
+	    "outfix347=1 episode=%llu ms=%lld tick=%llu "
 	    "frame=%lld order=%llu order_delta=%lld "
 	    "partition=%llu pshash=0x%016llx "
 	    "vshash=0x%016llx draw=%u,%u,%u rt_count=%llu "
@@ -5935,8 +5945,8 @@ static void LogOutFix332Outside(
 		    cand_state.pending_rt_size, hash, nonzero,
 		    sample_bytes, nullptr);
 		std::printf(
-		    "NHL27PANELTRACE: src=draw outfix346-candafter "
-		    "outfix346=1 episode=%llu tick=%llu "
+		    "NHL27PANELTRACE: src=draw outfix347-candafter "
+		    "outfix347=1 episode=%llu tick=%llu "
 		    "pshash=0x%016llx cand_order=%llu order=%llu "
 		    "draws_between=%llu rt_addr=0x%llx rt_size=%llu "
 		    "before_ok=%u before_hash=0x%016llx "
@@ -6456,8 +6466,8 @@ static void LogOutFix332Outside(
 		    out_state.OfferRelevant(episode, bits, tier, sig, occ);
 		if (result == Exp::PanelTraceOut332State::Offer::Log) {
 			std::printf(
-			    "NHL27PANELTRACE: src=draw outfix346-outdraw "
-			    "outfix346=1 episode=%llu ms=%lld tick=%llu "
+			    "NHL27PANELTRACE: src=draw outfix347-outdraw "
+			    "outfix347=1 episode=%llu ms=%lld tick=%llu "
 			    "frame=%lld order=%llu order_delta=%lld "
 			    "last_composite_frame=%lld "
 			    "last_composite_order=%llu tier=%llu "
@@ -6536,8 +6546,8 @@ static void LogOutFix332Outside(
 		    static_cast<unsigned long long>(sample));
 	}
 	std::printf(
-	    "NHL27PANELTRACE: src=draw outfix346-cand "
-	    "outfix346=1 episode=%llu ms=%lld tick=%llu frame=%lld "
+	    "NHL27PANELTRACE: src=draw outfix347-cand "
+	    "outfix347=1 episode=%llu ms=%lld tick=%llu frame=%lld "
 	    "order=%llu order_delta=%lld tier=%llu bits=0x%llx "
 	    "pshash=0x%016llx vshash=0x%016llx draw=%u,%u,%u "
 	    "rt_count=%llu rt=[%s] tex_count=%llu tex=[%s] "
@@ -6706,7 +6716,7 @@ bool RenderExecutor::CopyDepthToColor(CommandBuffer& buffer, const DrawCallInfo&
 
 
 
-// Force-magenta per-draw bisect (#329 outfix346): selector +
+// Force-magenta per-draw bisect (#329 outfix347): selector +
 // near-miss census at the ExecutePreparedDraw hook. Config from
 // env once (variants need no rebuild). Ungated by default
 // (KYTY_MAGENTA_GATE=1 restores the #328 episode window); census
@@ -6738,15 +6748,16 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 	    std::getenv("KYTY_MAGENTA_UICAP"),
 	    std::getenv("KYTY_MAGENTA_UICAP_PS"),
 	    std::getenv("KYTY_MAGENTA_DEEPCAP"),
-	    std::getenv("KYTY_MAGENTA_TSCAN"));
-		std::printf("NHL27MAGENTA config outfix346=1 mode=%u ps=0x%016llx "
+	    std::getenv("KYTY_MAGENTA_TSCAN"),
+	    std::getenv("KYTY_MAGENTA_WWATCH"));
+		std::printf("NHL27MAGENTA config outfix347=1 mode=%u ps=0x%016llx "
 		            "ps_any=%u rt=%ux%u rt_kind=%s index_exact=%lld "
 		            "index_min=%lld ordinal=%lld gate=%u census=%u "
 		            "witness=%u sample_format=%lld sample_size=%ux%u "
 		            "panelcensus=%u writercensus=%u framewitness=%u "
 		            "platesub=%u iocensus=%u texseen=%u framecap=%u "
 	            "packetcap=%u uicap=%u uicap_ps=0x%016llx "
-	            "deepcap=%u tscan=%u parse_error=%d\n",
+	            "deepcap=%u tscan=%u wwatch=%u parse_error=%d\n",
 		            parsed.mode,
 		            static_cast<unsigned long long>(parsed.ps_hash),
 		            parsed.ps_any ? 1u : 0u, parsed.rt_width,
@@ -6764,7 +6775,7 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 	            Exp::IoCensusOn() ? 1u : 0u, parsed.tex_seen,
 	            parsed.frame_cap, parsed.packet_cap, parsed.ui_cap,
 	            static_cast<unsigned long long>(parsed.ui_cap_ps),
-	            parsed.deep_cap, parsed.tscan,
+	            parsed.deep_cap, parsed.tscan, parsed.wwatch,
 	            parsed.parse_error ? 1 : 0);
 		std::fflush(stdout);
 		return parsed;
@@ -6772,9 +6783,590 @@ static const Common::Experiments::MagentaConfig& MagentaConfigOnce() {
 	return cfg;
 }
 
-// #346 reverse T# scan hook: candidate registration at the
-// pixel-bind site + controls + scan thread at capture end.
-// Passive; scan side thread, 120 s abort, unreadable counted.
+// #347 writer-watch TU: VEH + VirtualProtect arm/disarm +
+// self-test + record drain. Core decisions in experiments.h
+// (WWatchState). Windows only; elsewhere arm prints
+// unsupported once and the gate cannot met. Records go to a
+// fixed ring (no printf in the VEH); the draw hook drains
+// NHL27WWATCH lines. Guest VA == host VA (identity map).
+#if defined(_WIN32)
+namespace {
+struct WWatchRecord {
+	uint64_t seq       = 0;
+	int64_t  t_ms      = 0;
+	uint32_t tid       = 0;
+	uint64_t fault     = 0;
+	uint64_t rip       = 0;
+	uint64_t regs[16]  = {};
+	uint64_t stack[16] = {};
+	uint8_t  snap[32]  = {};
+	uint8_t  rip_bytes[16] = {};
+	uint32_t snap_ok   = 0;
+	uint32_t rip_bytes_ok = 0;
+	uint32_t kind      = 0; // classify kind; 9 = selftest
+	uint32_t offset    = 0;
+	uint64_t base      = 0;
+	uint32_t page_idx  = 0;
+	uint32_t tracker   = 0;
+	uint32_t known_slot = 0;
+};
+constexpr uint32_t kWWatchRecordCap = 8192;
+WWatchRecord       g_ww_records[kWWatchRecordCap];
+std::atomic<uint64_t> g_ww_head {0};
+uint64_t              g_ww_drained = 0;
+std::atomic<uint64_t> g_ww_scratch {0};
+std::atomic<bool>     g_ww_veh_installed {false};
+int64_t               g_ww_last_summary_ms = 0;
+uint64_t              g_ww_faults_at_arm = 0;
+thread_local uint64_t g_ww_pending_fault = 0;
+thread_local uint32_t g_ww_pending_page  = 0;
+thread_local uint64_t g_ww_pending_seq   = 0;
+thread_local bool     g_ww_pending       = false;
+
+int64_t WWatchNowMs() {
+	return static_cast<int64_t>(GetTickCount64());
+}
+uint32_t WWatchProtClass(uint64_t addr, bool& committed) {
+	MEMORY_BASIC_INFORMATION mbi {};
+	committed = false;
+	if (VirtualQuery(reinterpret_cast<const void*>(
+	                     static_cast<uintptr_t>(addr)),
+	                 &mbi, sizeof(mbi)) == 0) {
+		return Common::Experiments::kWWatchProtUnknown;
+	}
+	committed = mbi.State == MEM_COMMIT;
+	const DWORD prot = mbi.Protect & 0xffu;
+	if (prot == PAGE_READWRITE ||
+	    prot == PAGE_EXECUTE_READWRITE) {
+		return Common::Experiments::kWWatchProtRw;
+	}
+	if (prot == PAGE_READONLY || prot == PAGE_EXECUTE_READ) {
+		return Common::Experiments::kWWatchProtRo;
+	}
+	if (prot == PAGE_NOACCESS) {
+		return Common::Experiments::kWWatchProtNoAccess;
+	}
+	return Common::Experiments::kWWatchProtUnknown;
+}
+bool WWatchReadable(uint64_t addr, uint64_t size) {
+	bool committed = false;
+	const uint32_t prot = WWatchProtClass(addr, committed);
+	if (!committed || (prot != Common::Experiments::kWWatchProtRw &&
+	                   prot != Common::Experiments::kWWatchProtRo)) {
+		return false;
+	}
+	// Same page for the whole read (callers keep size small
+	// and page-contained or accept a short check).
+	return (addr & ~0xfffull) ==
+	       ((addr + size - 1) & ~0xfffull);
+}
+void WWatchFillRecord(WWatchRecord& rec, uint64_t fault,
+                      const CONTEXT* ctx) {
+	namespace Exp = Common::Experiments;
+	rec.t_ms  = WWatchNowMs();
+	rec.tid   = GetCurrentThreadId();
+	rec.fault = fault;
+	rec.rip   = ctx->Rip;
+	rec.regs[0] = ctx->Rax;  rec.regs[1] = ctx->Rbx;
+	rec.regs[2] = ctx->Rcx;  rec.regs[3] = ctx->Rdx;
+	rec.regs[4] = ctx->Rsi;  rec.regs[5] = ctx->Rdi;
+	rec.regs[6] = ctx->Rbp;  rec.regs[7] = ctx->Rsp;
+	rec.regs[8] = ctx->R8;   rec.regs[9] = ctx->R9;
+	rec.regs[10] = ctx->R10; rec.regs[11] = ctx->R11;
+	rec.regs[12] = ctx->R12; rec.regs[13] = ctx->R13;
+	rec.regs[14] = ctx->R14; rec.regs[15] = ctx->R15;
+	if (WWatchReadable(ctx->Rsp, 128)) {
+		std::memcpy(rec.stack,
+		            reinterpret_cast<const void*>(
+		                static_cast<uintptr_t>(ctx->Rsp)),
+		            sizeof(rec.stack));
+	}
+	if (WWatchReadable(ctx->Rip, 16)) {
+		std::memcpy(rec.rip_bytes,
+		            reinterpret_cast<const void*>(
+		                static_cast<uintptr_t>(ctx->Rip)),
+		            sizeof(rec.rip_bytes));
+		rec.rip_bytes_ok = 1;
+	}
+	rec.known_slot = Exp::g_wwatch.IsKnownSlot(fault) ? 1u : 0u;
+}
+LONG WINAPI WWatchVeh(PEXCEPTION_POINTERS ep) {
+	namespace Exp = Common::Experiments;
+	const auto* er = ep->ExceptionRecord;
+	auto*       ctx = ep->ContextRecord;
+	if (er->ExceptionCode == EXCEPTION_SINGLE_STEP) {
+		if (!g_ww_pending) {
+			return EXCEPTION_CONTINUE_SEARCH;
+		}
+		g_ww_pending = false;
+		ctx->EFlags &= ~0x100u; // clear TF
+		const uint64_t fault = g_ww_pending_fault;
+		const uint64_t snap_addr = fault & ~31ull;
+		WWatchRecord& rec =
+		    g_ww_records[g_ww_pending_seq % kWWatchRecordCap];
+		if (WWatchReadable(snap_addr, 32)) {
+			std::memcpy(rec.snap,
+			            reinterpret_cast<const void*>(
+			                static_cast<uintptr_t>(snap_addr)),
+			            32);
+			rec.snap_ok = 1;
+		}
+		const bool scratch =
+		    g_ww_scratch.load(std::memory_order_relaxed) != 0 &&
+		    (fault & ~0xfffull) ==
+		        g_ww_scratch.load(std::memory_order_relaxed);
+		if (scratch) {
+			rec.kind = 9;
+			std::lock_guard lock {Exp::g_wwatch_mutex};
+			Exp::g_wwatch.control_selftest = 1;
+			return EXCEPTION_CONTINUE_EXECUTION;
+		}
+		uint32_t dw[8] = {};
+		std::memcpy(dw, rec.snap, sizeof(dw));
+		// Bases read lock-free (uint64 stores, benign race;
+		// score cross-checks against deepcap/TSCAN lines).
+		uint32_t offset = 0;
+		uint64_t base   = 0;
+		rec.kind = Exp::WWatchClassify(
+		    dw, Exp::g_tscan.atlas,
+		    Exp::g_tscan.board_placeholder,
+		    Exp::g_tscan.placeholders,
+		    Exp::g_tscan.placeholder_count, offset, base);
+		rec.offset = offset;
+		rec.base   = base;
+		{
+			std::lock_guard lock {Exp::g_wwatch_mutex};
+			Exp::g_wwatch.NoteClassify(rec.kind);
+		}
+		// Preserve tracker CPU-dirty semantics for the
+		// write we intercepted, then re-protect only if
+		// the page is writable again (still ours). If it
+		// stays RO the tracker owns it: stop owning.
+		(void)LibKernel::Memory::HandleGpuFault(
+		    PageFaultAccess::Write, fault);
+		bool committed = false;
+		const uint32_t prot =
+		    WWatchProtClass(fault & ~0xfffull, committed);
+		std::lock_guard lock {Exp::g_wwatch_mutex};
+		auto& ww = Exp::g_wwatch;
+		const uint32_t idx = g_ww_pending_page;
+		if (idx < Exp::kWWatchPageCap &&
+		    ww.page_state[idx] == Exp::kWWatchPageOwnedRo) {
+			if (Exp::WWatchAfterStepAction(prot) == 1) {
+				DWORD old = 0;
+				if (VirtualProtect(
+				        reinterpret_cast<void*>(
+				            static_cast<uintptr_t>(
+				                ww.page_addr[idx])),
+				        Exp::kWWatchPageBytes,
+				        PAGE_READONLY, &old) == 0) {
+					ww.page_state[idx] =
+					    Exp::kWWatchPageTracker;
+					++ww.tracker_collision;
+				}
+			} else {
+				ww.page_state[idx] =
+				    Exp::kWWatchPageTracker;
+				++ww.tracker_collision;
+			}
+		}
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+	if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+	    er->NumberParameters < 2 ||
+	    er->ExceptionInformation[0] != 1) { // write only
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	const uint64_t fault =
+	    static_cast<uint64_t>(er->ExceptionInformation[1]);
+	const uint64_t scratch =
+	    g_ww_scratch.load(std::memory_order_relaxed);
+	const bool is_scratch =
+	    scratch != 0 && (fault & ~0xfffull) == scratch;
+	std::lock_guard lock {Exp::g_wwatch_mutex};
+	auto& ww = Exp::g_wwatch;
+	uint32_t page_idx = Exp::kWWatchPageCap;
+	if (!is_scratch) {
+		if (!ww.armed || fault < ww.arm_start ||
+		    fault >= ww.arm_end) {
+			return EXCEPTION_CONTINUE_SEARCH;
+		}
+		page_idx = static_cast<uint32_t>(
+		    (fault - ww.arm_start) / Exp::kWWatchPageBytes);
+		bool committed = false;
+		const uint32_t prot =
+		    WWatchProtClass(fault & ~0xfffull, committed);
+		if (Exp::WWatchFaultAction(ww.page_state[page_idx],
+		                           prot) == 0) {
+			// Tracker-owned / not ours: log + count,
+			// existing handler resolves it. Never
+			// restore RW over a tracker watch.
+			++ww.tracker_collision;
+			const uint64_t seq =
+			    g_ww_head.fetch_add(1,
+			                        std::memory_order_relaxed);
+			WWatchRecord& rec =
+			    g_ww_records[seq % kWWatchRecordCap];
+			rec = WWatchRecord {};
+			rec.seq = seq;
+			rec.page_idx = page_idx;
+			rec.tracker = 1;
+			WWatchFillRecord(rec, fault, ctx);
+			return EXCEPTION_CONTINUE_SEARCH;
+		}
+	}
+	const uint32_t verdict =
+	    is_scratch ? 0u : ww.NoteFault(page_idx);
+	const uint64_t seq =
+	    g_ww_head.fetch_add(1, std::memory_order_relaxed);
+	WWatchRecord& rec = g_ww_records[seq % kWWatchRecordCap];
+	rec = WWatchRecord {};
+	rec.seq = seq;
+	rec.page_idx = is_scratch ? Exp::kWWatchPageCap : page_idx;
+	WWatchFillRecord(rec, fault, ctx);
+	DWORD old = 0;
+	if (VirtualProtect(reinterpret_cast<void*>(
+	                       static_cast<uintptr_t>(
+	                           fault & ~0xfffull)),
+	                   Exp::kWWatchPageBytes,
+	                   PAGE_READWRITE, &old) == 0) {
+		++ww.arm_fail;
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	g_ww_pending       = true;
+	g_ww_pending_fault = fault;
+	g_ww_pending_page  = page_idx;
+	g_ww_pending_seq   = seq;
+	ctx->EFlags |= 0x100u; // TF: single-step the write
+	(void)verdict; // saturation/overflow acted on at drain
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
+bool WWatchInstallVeh() {
+	if (g_ww_veh_installed.load(std::memory_order_relaxed)) {
+		return true;
+	}
+	// First handler: ahead of the existing hostException
+	// VEH (registered last, AddVectoredExceptionHandler(0)).
+	if (AddVectoredExceptionHandler(1, WWatchVeh) == nullptr) {
+		return false;
+	}
+	g_ww_veh_installed.store(true, std::memory_order_relaxed);
+	return true;
+}
+void WWatchSelfTest() {
+	namespace Exp = Common::Experiments;
+	void* page = VirtualAlloc(nullptr, 4096,
+	                          MEM_COMMIT | MEM_RESERVE,
+	                          PAGE_READWRITE);
+	if (page == nullptr) {
+		std::printf("NHL27WWATCH selftest ok=0 reason=alloc\n");
+		std::fflush(stdout);
+		return;
+	}
+	g_ww_scratch.store(reinterpret_cast<uint64_t>(page),
+	                   std::memory_order_relaxed);
+	DWORD old = 0;
+	VirtualProtect(page, 4096, PAGE_READONLY, &old);
+	// Must fault into our VEH, be logged, single-stepped.
+	*reinterpret_cast<volatile uint32_t*>(
+	    static_cast<uint8_t*>(page) + 32) = 0x34734734u;
+	const uint32_t got = *reinterpret_cast<volatile uint32_t*>(
+	    static_cast<uint8_t*>(page) + 32);
+	g_ww_scratch.store(0, std::memory_order_relaxed);
+	VirtualFree(page, 0, MEM_RELEASE);
+	std::printf("NHL27WWATCH selftest ok=%u value=0x%x "
+	            "control_selftest=%u\n",
+	            got == 0x34734734u ? 1u : 0u, got,
+	            Exp::g_wwatch.control_selftest);
+	std::fflush(stdout);
+}
+void WWatchPrintSummary(const char* why) {
+	namespace Exp = Common::Experiments;
+	const auto& ww = Exp::g_wwatch;
+	std::printf(
+	    "NHL27WWATCH summary why=%s armed=%u episodes=%u "
+	    "rearms=%u clusters=%llu desc_seen=%llu "
+	    "arm=0x%llx-0x%llx pages_owned=%u pages_tracker=%u "
+	    "pages_skip=%u faults=%llu logged=%llu overflow=%llu "
+	    "tracker_collision=%llu saturated_pages=%llu "
+	    "arm_fail=%llu rate_abort=%llu expand_overflow=%llu "
+	    "control_selftest=%u control_atlas=%u "
+	    "placeholder_writer=%u other_writer=%u gate=%u\n",
+	    why, ww.armed ? 1u : 0u, ww.episodes, ww.rearms,
+	    static_cast<unsigned long long>(ww.clusters),
+	    static_cast<unsigned long long>(ww.desc_seen),
+	    static_cast<unsigned long long>(ww.arm_start),
+	    static_cast<unsigned long long>(ww.arm_end),
+	    ww.pages_owned, ww.pages_tracker, ww.pages_skip,
+	    static_cast<unsigned long long>(ww.faults),
+	    static_cast<unsigned long long>(ww.logged),
+	    static_cast<unsigned long long>(ww.overflow),
+	    static_cast<unsigned long long>(ww.tracker_collision),
+	    static_cast<unsigned long long>(ww.saturated_pages),
+	    static_cast<unsigned long long>(ww.arm_fail),
+	    static_cast<unsigned long long>(ww.rate_abort),
+	    static_cast<unsigned long long>(ww.expand_overflow),
+	    ww.control_selftest, ww.control_atlas,
+	    ww.placeholder_writer, ww.other_writer,
+	    ww.GateMet() ? 1u : 0u);
+	std::fflush(stdout);
+}
+// Caller holds g_wwatch_mutex.
+void WWatchDisarmLocked(int64_t now_ms, const char* why) {
+	namespace Exp = Common::Experiments;
+	auto& ww = Exp::g_wwatch;
+	for (uint32_t i = 0; i < Exp::kWWatchPageCap; i++) {
+		if (ww.page_state[i] == Exp::kWWatchPageOwnedRo) {
+			DWORD old = 0;
+			VirtualProtect(reinterpret_cast<void*>(
+			                   static_cast<uintptr_t>(
+			                       ww.page_addr[i])),
+			               Exp::kWWatchPageBytes,
+			               PAGE_READWRITE, &old);
+		}
+		ww.page_state[i] = Exp::kWWatchPageUnowned;
+		ww.page_faults[i] = 0;
+	}
+	ww.NoteDisarm(now_ms);
+	WWatchPrintSummary(why);
+}
+// Caller holds g_wwatch_mutex. Protects want_* pages.
+bool WWatchArmLocked(int64_t now_ms, bool new_episode) {
+	namespace Exp = Common::Experiments;
+	auto& ww = Exp::g_wwatch;
+	if (ww.armed) {
+		WWatchDisarmLocked(now_ms, "rearm");
+	}
+	ww.pages_owned = ww.pages_tracker = ww.pages_skip = 0;
+	uint32_t owned = 0;
+	for (uint32_t i = 0; i < Exp::kWWatchPageCap; i++) {
+		const uint64_t addr =
+		    ww.want_start + i * Exp::kWWatchPageBytes;
+		ww.page_addr[i]   = addr;
+		ww.page_faults[i] = 0;
+		bool committed = false;
+		const uint32_t prot = WWatchProtClass(addr, committed);
+		uint32_t state = Exp::WWatchArmPageState(committed, prot);
+		if (state == Exp::kWWatchPageOwnedRo) {
+			DWORD old = 0;
+			if (VirtualProtect(reinterpret_cast<void*>(
+			                       static_cast<uintptr_t>(addr)),
+			                   Exp::kWWatchPageBytes,
+			                   PAGE_READONLY, &old) == 0) {
+				state = Exp::kWWatchPageSkipProt;
+			} else {
+				++owned;
+			}
+		}
+		ww.page_state[i] = state;
+		if (state == Exp::kWWatchPageOwnedRo) {
+			++ww.pages_owned;
+		} else if (state == Exp::kWWatchPageTracker) {
+			++ww.pages_tracker;
+			++ww.tracker_collision;
+		} else {
+			++ww.pages_skip;
+		}
+	}
+	const bool ok = owned != 0;
+	ww.ConfirmArm(ok, now_ms, new_episode);
+	g_ww_faults_at_arm = ww.faults;
+	std::printf(
+	    "NHL27WWATCH arm ok=%u episode=%u range=0x%llx-0x%llx "
+	    "pages=%u owned=%u tracker=%u skip=%u "
+	    "cluster=0x%llx-0x%llx clusters=%llu window_ms=%lld\n",
+	    ok ? 1u : 0u, ww.episodes,
+	    static_cast<unsigned long long>(ww.want_start),
+	    static_cast<unsigned long long>(ww.want_end),
+	    Exp::kWWatchPageCap, ww.pages_owned, ww.pages_tracker,
+	    ww.pages_skip,
+	    static_cast<unsigned long long>(ww.cluster_min),
+	    static_cast<unsigned long long>(ww.cluster_max),
+	    static_cast<unsigned long long>(ww.clusters),
+	    static_cast<long long>(Exp::WWatchState::kWindowMs));
+	std::fflush(stdout);
+	return ok;
+}
+void WWatchDrain() {
+	namespace Exp = Common::Experiments;
+	const uint64_t head =
+	    g_ww_head.load(std::memory_order_relaxed);
+	static const uint64_t host_base =
+	    reinterpret_cast<uint64_t>(GetModuleHandleA(nullptr));
+	while (g_ww_drained < head) {
+		const WWatchRecord& rec =
+		    g_ww_records[g_ww_drained % kWWatchRecordCap];
+		if (rec.seq != g_ww_drained) {
+			// Ring lapped: counted as overflow in state
+			// at fault time only if fault cap hit; a lap
+			// here means drain fell behind -- say so.
+			std::printf("NHL27WWATCH drain-lap at=%llu "
+			            "head=%llu\n",
+			            static_cast<unsigned long long>(
+			                g_ww_drained),
+			            static_cast<unsigned long long>(head));
+			std::fflush(stdout);
+			g_ww_drained = head;
+			break;
+		}
+		char snap_hex[65] = {};
+		char rip_hex[33]  = {};
+		for (uint32_t i = 0; i < 32; i++) {
+			std::snprintf(snap_hex + i * 2, 3, "%02x",
+			              rec.snap[i]);
+		}
+		for (uint32_t i = 0; i < 16; i++) {
+			std::snprintf(rip_hex + i * 2, 3, "%02x",
+			              rec.rip_bytes[i]);
+		}
+		const bool host = rec.rip >= host_base &&
+		                  rec.rip < host_base + 0x10000000ull;
+		std::printf(
+		    "NHL27WWATCH write seq=%llu t_ms=%lld tid=%u "
+		    "fault=0x%llx rip=0x%llx host=%u host_off=0x%llx "
+		    "kind=%u base=0x%llx offset=%u page=%u "
+		    "tracker=%u known_slot=%u snap_ok=%u "
+		    "snap32=%s ripbytes_ok=%u ripbytes=%s "
+		    "regs=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx,"
+		    "%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx "
+		    "stack=%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx,"
+		    "%llx,%llx,%llx,%llx,%llx,%llx,%llx,%llx\n",
+		    static_cast<unsigned long long>(rec.seq),
+		    static_cast<long long>(rec.t_ms), rec.tid,
+		    static_cast<unsigned long long>(rec.fault),
+		    static_cast<unsigned long long>(rec.rip),
+		    host ? 1u : 0u,
+		    static_cast<unsigned long long>(
+		        host ? rec.rip - host_base : 0),
+		    rec.kind,
+		    static_cast<unsigned long long>(rec.base),
+		    rec.offset, rec.page_idx, rec.tracker,
+		    rec.known_slot, rec.snap_ok, snap_hex,
+		    rec.rip_bytes_ok, rip_hex,
+		    static_cast<unsigned long long>(rec.regs[0]),
+		    static_cast<unsigned long long>(rec.regs[1]),
+		    static_cast<unsigned long long>(rec.regs[2]),
+		    static_cast<unsigned long long>(rec.regs[3]),
+		    static_cast<unsigned long long>(rec.regs[4]),
+		    static_cast<unsigned long long>(rec.regs[5]),
+		    static_cast<unsigned long long>(rec.regs[6]),
+		    static_cast<unsigned long long>(rec.regs[7]),
+		    static_cast<unsigned long long>(rec.regs[8]),
+		    static_cast<unsigned long long>(rec.regs[9]),
+		    static_cast<unsigned long long>(rec.regs[10]),
+		    static_cast<unsigned long long>(rec.regs[11]),
+		    static_cast<unsigned long long>(rec.regs[12]),
+		    static_cast<unsigned long long>(rec.regs[13]),
+		    static_cast<unsigned long long>(rec.regs[14]),
+		    static_cast<unsigned long long>(rec.regs[15]),
+		    static_cast<unsigned long long>(rec.stack[0]),
+		    static_cast<unsigned long long>(rec.stack[1]),
+		    static_cast<unsigned long long>(rec.stack[2]),
+		    static_cast<unsigned long long>(rec.stack[3]),
+		    static_cast<unsigned long long>(rec.stack[4]),
+		    static_cast<unsigned long long>(rec.stack[5]),
+		    static_cast<unsigned long long>(rec.stack[6]),
+		    static_cast<unsigned long long>(rec.stack[7]),
+		    static_cast<unsigned long long>(rec.stack[8]),
+		    static_cast<unsigned long long>(rec.stack[9]),
+		    static_cast<unsigned long long>(rec.stack[10]),
+		    static_cast<unsigned long long>(rec.stack[11]),
+		    static_cast<unsigned long long>(rec.stack[12]),
+		    static_cast<unsigned long long>(rec.stack[13]),
+		    static_cast<unsigned long long>(rec.stack[14]),
+		    static_cast<unsigned long long>(rec.stack[15]));
+		++g_ww_drained;
+	}
+	std::fflush(stdout);
+}
+} // namespace
+#endif // _WIN32
+
+// Draw-hook entry: learn desc table (UI-ps panel/strip
+// only, caller filters), arm/re-arm/disarm, drain records,
+// periodic summary. Cheap when wwatch=0 (one cfg check by
+// caller). Expiry/rate checks run on every call so a watch
+// never outlives its window while draws continue.
+static void WWatchNoteDraw(uint64_t desc_addr, bool learn) {
+	namespace Exp = Common::Experiments;
+#if defined(_WIN32)
+	const int64_t now_ms = WWatchNowMs();
+	bool          first_arm = false;
+	{
+		std::lock_guard lock {Exp::g_wwatch_mutex};
+		auto& ww = Exp::g_wwatch;
+		if (ww.Expired(now_ms)) {
+			WWatchDisarmLocked(now_ms, "window-expired");
+		}
+		// Rate abort: >2000 faults in first 10 s of an
+		// episode without the control pair = wrong pages
+		// or dword-by-dword writer; disarm, counted.
+		if (ww.armed && now_ms - ww.arm_start_ms < 10000 &&
+		    ww.faults - g_ww_faults_at_arm > 2000 &&
+		    !(ww.control_atlas && ww.placeholder_writer)) {
+			++ww.rate_abort;
+			++ww.overflow;
+			WWatchDisarmLocked(now_ms, "rate-abort");
+		}
+		if (ww.armed &&
+		    ww.faults > Exp::WWatchState::kFaultCap) {
+			WWatchDisarmLocked(now_ms, "fault-cap");
+		}
+		if (learn && desc_addr != 0) {
+			const uint32_t decision =
+			    ww.NoteDesc(desc_addr, now_ms);
+			if (decision != 0) {
+				if (!WWatchInstallVeh()) {
+					++ww.arm_fail;
+					std::printf("NHL27WWATCH arm ok=0 "
+					            "reason=veh-install\n");
+					std::fflush(stdout);
+					ww.NoteDisarm(now_ms);
+				} else {
+					first_arm = ww.episodes == 0 &&
+					            decision == 1;
+					WWatchArmLocked(now_ms,
+					                decision == 1);
+				}
+			}
+		}
+		if (ww.armed &&
+		    now_ms - g_ww_last_summary_ms >= 5000) {
+			g_ww_last_summary_ms = now_ms;
+			WWatchPrintSummary("periodic");
+		}
+	}
+	if (first_arm) {
+		// Outside the mutex: the self-test write faults
+		// into the VEH on this thread.
+		WWatchSelfTest();
+		std::lock_guard lock {Exp::g_wwatch_mutex};
+		WWatchPrintSummary("after-selftest");
+	}
+	WWatchDrain();
+#else
+	(void)desc_addr;
+	(void)learn;
+	static std::atomic<bool> said {false};
+	bool expected = false;
+	if (said.compare_exchange_strong(expected, true)) {
+		std::printf("NHL27WWATCH unsupported platform=non-windows "
+		            "control_selftest=0 gate=0\n");
+		std::fflush(stdout);
+	}
+#endif
+}
+
+// #346 reverse T# scan hook, #347 rider fixes: candidate
+// registration at the pixel-bind site + controls (all
+// distinct 4x4 bases + board placeholder from panel/strip
+// binds + atlas) + scan thread at capture end. Passive;
+// scan side thread, 120 s abort, unreadable split
+// reserved vs committed with 4 KiB retry, hit logging
+// uncapped, known-slot flag from the writer-watch ring,
+// per-base counts + candidate rank lines at scan end.
+// Cand line only for NEW candidates (#346 printed one per
+// overflow offer: 1.9M lines / 401 MB).
 static void TScanNoteBinds(
     const Common::Experiments::MagentaConfig& cfg,
     uint32_t rt_w, uint32_t rt_h,
@@ -6783,6 +7375,12 @@ static void TScanNoteBinds(
 	if (cfg.tscan == 0 || pixel == nullptr) {
 		return;
 	}
+	const bool board_rt = (rt_w == 1440 && rt_h == 1232) ||
+	                      (rt_w == 832 && rt_h == 112);
+	const int64_t now_ms = static_cast<int64_t>(
+	    std::chrono::duration_cast<std::chrono::milliseconds>(
+	        std::chrono::steady_clock::now().time_since_epoch())
+	        .count());
 	for (const auto& binding : pixel->images) {
 		if (!binding.image_id) {
 			continue;
@@ -6794,14 +7392,25 @@ static void TScanNoteBinds(
 		const uint32_t h = info.extent.height;
 		std::lock_guard lock {Exp::g_tscan_mutex};
 		auto& ts = Exp::g_tscan;
-		if (fmt == 173 && w == 4 && h == 4 &&
-		    ts.placeholder == 0) {
-			ts.placeholder = info.data.address;
-			std::printf("NHL27TSCAN control placeholder="
-			            "0x%llx\n",
-			            static_cast<unsigned long long>(
-			                ts.placeholder));
-			std::fflush(stdout);
+		if (fmt == 173 && w == 4 && h == 4) {
+			const uint32_t r = ts.NotePlaceholder(
+			    info.data.address, board_rt);
+			if (r == 1) {
+				std::printf(
+				    "NHL27TSCAN control placeholder=0x%llx "
+				    "board=%u board_placeholder=0x%llx "
+				    "placeholders=%u "
+				    "placeholder_overflow=%llu\n",
+				    static_cast<unsigned long long>(
+				        info.data.address),
+				    board_rt ? 1u : 0u,
+				    static_cast<unsigned long long>(
+				        ts.board_placeholder),
+				    ts.placeholder_count,
+				    static_cast<unsigned long long>(
+				        ts.placeholder_overflow));
+				std::fflush(stdout);
+			}
 		}
 		if (fmt == 56 && w == 2048 && h == 2048 &&
 		    ts.atlas == 0) {
@@ -6815,8 +7424,22 @@ static void TScanNoteBinds(
 			continue;
 		}
 		const uint32_t r = ts.Offer(info.data.address, fmt,
-		                            w, info.data.size);
+		                            w, info.data.size,
+		                            now_ms, rt_w, rt_h);
 		if (r == 0) {
+			continue;
+		}
+		if (r == 3) {
+			// Overflow: count only, periodic summary.
+			if ((ts.overflow & 0xffffu) == 0) {
+				std::printf(
+				    "NHL27TSCAN cand-overflow "
+				    "overflow=%llu candidates=%u\n",
+				    static_cast<unsigned long long>(
+				        ts.overflow),
+				    ts.count);
+				std::fflush(stdout);
+			}
 			continue;
 		}
 		const uint64_t base = info.data.address;
@@ -6824,7 +7447,8 @@ static void TScanNoteBinds(
 		    "NHL27TSCAN cand idx=%u addr=0x%llx fmt=g%u "
 		    "extent=%ux%u sz=%llu tsharp=%08x,%08x,%08x,%08x "
 		    "offer=%u overflow=%llu pixel_bytes=%llu "
-		    "pixel_overflow=%llu skipped512=%llu\n",
+		    "pixel_overflow=%llu skipped512=%llu "
+		    "first_ms=%lld first_rt=%ux%u\n",
 		    ts.count - 1,
 		    static_cast<unsigned long long>(base), fmt, w, h,
 		    static_cast<unsigned long long>(info.data.size),
@@ -6835,7 +7459,8 @@ static void TScanNoteBinds(
 		    static_cast<unsigned long long>(ts.pixel_bytes),
 		    static_cast<unsigned long long>(
 		        ts.pixel_overflow),
-		    static_cast<unsigned long long>(ts.skipped512));
+		    static_cast<unsigned long long>(ts.skipped512),
+		    static_cast<long long>(now_ms), rt_w, rt_h);
 		std::fflush(stdout);
 		if (r == 1 && w <= 256) {
 			const uint64_t want =
@@ -6867,7 +7492,9 @@ static void TScanRun(uint32_t capture_id) {
 	namespace Exp = Common::Experiments;
 	struct Target { uint64_t base; int32_t idx; };
 	std::vector<Target> targets;
-	uint64_t placeholder = 0, atlas = 0;
+	uint64_t placeholder = 0, atlas = 0, board_ph = 0;
+	uint64_t placeholders[Exp::TScanState::kPlaceholderCap];
+	uint32_t placeholder_count = 0;
 	{
 		std::lock_guard lock {Exp::g_tscan_mutex};
 		auto& ts = Exp::g_tscan;
@@ -6877,11 +7504,20 @@ static void TScanRun(uint32_t capture_id) {
 			ts.hits[i] = 0;
 		}
 		placeholder = ts.placeholder;
+		board_ph    = ts.board_placeholder;
 		atlas       = ts.atlas;
+		placeholder_count = ts.placeholder_count;
+		for (uint32_t i = 0; i < placeholder_count; i++) {
+			placeholders[i] = ts.placeholders[i];
+			ts.placeholder_hits_each[i] = 0;
+		}
 		ts.placeholder_hits = ts.atlas_hits =
 		    ts.fake_hits = 0;
 		ts.hit_overflow = 0;
 	}
+	// Targets: candidates idx>=0; -1 first placeholder,
+	// -2 atlas, -3 fake, -4 board placeholder,
+	// -10-i each distinct 4x4 base.
 	if (placeholder != 0) {
 		targets.push_back({placeholder, -1});
 	}
@@ -6889,6 +7525,13 @@ static void TScanRun(uint32_t capture_id) {
 		targets.push_back({atlas, -2});
 	}
 	targets.push_back({Exp::kTScanFakeBase, -3});
+	if (board_ph != 0) {
+		targets.push_back({board_ph, -4});
+	}
+	for (uint32_t i = 0; i < placeholder_count; i++) {
+		targets.push_back(
+		    {placeholders[i], -10 - static_cast<int32_t>(i)});
+	}
 	std::unordered_map<uint32_t, std::vector<uint32_t>> by_dw0;
 	for (uint32_t i = 0; i < targets.size(); i++) {
 		by_dw0[static_cast<uint32_t>(targets[i].base >> 8u)]
@@ -6896,7 +7539,10 @@ static void TScanRun(uint32_t capture_id) {
 	}
 	const auto t0 = std::chrono::steady_clock::now();
 	uint64_t mapped = 0, scanned = 0, unreadable = 0;
+	uint64_t unreadable_reserved = 0;
+	uint64_t unreadable_committed = 0;
 	uint64_t mappings = 0, hits_logged = 0;
+	uint64_t known_slot_hits = 0;
 	bool aborted = false;
 	std::vector<uint8_t> chunk(1u << 20);
 	uint64_t addr = 0;
@@ -6919,86 +7565,120 @@ static void TScanRun(uint32_t capture_id) {
 		for (uint64_t p = start; p < end;) {
 			const uint64_t n =
 			    std::min<uint64_t>(chunk.size(), end - p);
-			if (!LibKernel::Memory::TryReadBacking(
-			        p, chunk.data(), n)) {
-				unreadable += n;
-				p += n;
-				continue;
-			}
-			scanned += n;
-			for (uint64_t off = 0; off + 16 <= n;
-			     off += 4) {
-				uint32_t dw[4];
-				std::memcpy(dw, chunk.data() + off,
-				            sizeof(dw));
-				auto it = by_dw0.find(dw[0]);
-				if (it == by_dw0.end()) {
-					continue;
-				}
-				for (uint32_t ti : it->second) {
-					const auto& t = targets[ti];
-					if (!Exp::TScanMatch(t.base, dw[0],
-					                     dw[1], dw[3])) {
-						continue;
-					}
-					bool log = false;
-					{
-						std::lock_guard lock {
-						    Exp::g_tscan_mutex};
-						auto& ts = Exp::g_tscan;
-						uint32_t* ctl =
-						    t.idx == -1
-						        ? &ts.placeholder_hits
-						    : t.idx == -2
-						        ? &ts.atlas_hits
-						    : t.idx == -3
-						        ? &ts.fake_hits
-						        : nullptr;
-						if (t.idx >= 0) {
-							log = ts.NoteHit(
-							    static_cast<uint32_t>(
-							        t.idx));
-						} else if (*ctl <
-						           Exp::TScanState::kHitsPer) {
-							++*ctl;
-							log = true;
+			// Read in 4 KiB subchunks when the 1 MiB
+			// read fails, so one bad page does not
+			// void the whole chunk; unreadable split
+			// reserved (not committed) vs committed.
+			uint64_t sub_done = 0;
+			bool     chunk_ok =
+			    LibKernel::Memory::TryReadBacking(
+			        p, chunk.data(), n);
+			if (!chunk_ok) {
+				for (uint64_t s = 0; s < n; s += 4096) {
+					const uint64_t sn =
+					    std::min<uint64_t>(4096, n - s);
+					if (LibKernel::Memory::TryReadBacking(
+					        p + s, chunk.data() + s, sn)) {
+						sub_done += sn;
+					} else {
+						unreadable += sn;
+						if (info.is_committed) {
+							unreadable_committed += sn;
 						} else {
-							++ts.hit_overflow;
+							unreadable_reserved += sn;
 						}
+						std::memset(chunk.data() + s, 0,
+						            static_cast<size_t>(sn));
 					}
-					if (!log) {
+				}
+				chunk_ok = sub_done != 0;
+				scanned += sub_done;
+			} else {
+				scanned += n;
+			}
+			if (chunk_ok) {
+				for (uint64_t off = 0; off + 16 <= n;
+				     off += 4) {
+					uint32_t dw[4];
+					std::memcpy(dw, chunk.data() + off,
+					            sizeof(dw));
+					auto it = by_dw0.find(dw[0]);
+					if (it == by_dw0.end()) {
 						continue;
 					}
-					++hits_logged;
-					char hex[65] = {};
-					uint8_t raw[32] = {};
-					const uint64_t hn =
-					    std::min<uint64_t>(32, n - off);
-					std::memcpy(raw, chunk.data() + off,
-					            static_cast<size_t>(hn));
-					for (uint32_t i = 0; i < 32; i++) {
-						std::snprintf(hex + i * 2, 3,
-						              "%02x", raw[i]);
+					for (uint32_t ti : it->second) {
+						const auto& t = targets[ti];
+						if (!Exp::TScanMatch(t.base, dw[0],
+						                     dw[1], dw[3])) {
+							continue;
+						}
+						// Uncapped logging (#347).
+						{
+							std::lock_guard lock {
+							    Exp::g_tscan_mutex};
+							auto& ts = Exp::g_tscan;
+							if (t.idx >= 0) {
+								ts.NoteHit(
+								    static_cast<uint32_t>(
+								        t.idx));
+							} else if (t.idx == -1) {
+								++ts.placeholder_hits;
+							} else if (t.idx == -2) {
+								++ts.atlas_hits;
+							} else if (t.idx == -3) {
+								++ts.fake_hits;
+							} else if (t.idx <= -10) {
+								++ts.placeholder_hits_each[
+								    static_cast<uint32_t>(
+								        -10 - t.idx)];
+							}
+						}
+						++hits_logged;
+						const uint64_t hit_addr = p + off;
+						uint32_t known_slot = 0;
+						{
+							std::lock_guard lock {
+							    Exp::g_wwatch_mutex};
+							known_slot =
+							    Exp::g_wwatch.IsKnownSlot(
+							        hit_addr)
+							        ? 1u
+							        : 0u;
+						}
+						known_slot_hits += known_slot;
+						char hex[65] = {};
+						uint8_t raw[32] = {};
+						const uint64_t hn =
+						    std::min<uint64_t>(32, n - off);
+						std::memcpy(raw, chunk.data() + off,
+						            static_cast<size_t>(hn));
+						for (uint32_t i = 0; i < 32; i++) {
+							std::snprintf(hex + i * 2, 3,
+							              "%02x", raw[i]);
+						}
+						std::printf(
+						    "NHL27TSCAN hit capture=%u "
+						    "target=%d base=0x%llx "
+						    "addr=0x%llx map=0x%llx-0x%llx "
+						    "name=%s prot=%d flex=%u "
+						    "direct=%u committed=%u "
+						    "known_slot=%u hex32=%s\n",
+						    capture_id, t.idx,
+						    static_cast<unsigned long long>(
+						        t.base),
+						    static_cast<unsigned long long>(
+						        hit_addr),
+						    static_cast<unsigned long long>(
+						        start),
+						    static_cast<unsigned long long>(
+						        end),
+						    info.name, info.protection,
+						    info.is_flexible,
+						    info.is_direct,
+						    info.is_committed ? 1u : 0u,
+						    known_slot, hex);
+						std::fflush(stdout);
 					}
-					std::printf(
-					    "NHL27TSCAN hit capture=%u "
-					    "target=%d base=0x%llx "
-					    "addr=0x%llx map=0x%llx-0x%llx "
-					    "name=%s prot=%d flex=%u "
-					    "direct=%u hex32=%s\n",
-					    capture_id, t.idx,
-					    static_cast<unsigned long long>(
-					        t.base),
-					    static_cast<unsigned long long>(
-					        p + off),
-					    static_cast<unsigned long long>(
-					        start),
-					    static_cast<unsigned long long>(
-					        end),
-					    info.name, info.protection,
-					    info.is_flexible,
-					    info.is_direct, hex);
-					std::fflush(stdout);
 				}
 			}
 			p += n;
@@ -7020,7 +7700,7 @@ static void TScanRun(uint32_t capture_id) {
 	        std::chrono::steady_clock::now() - t0)
 	        .count();
 	uint64_t overflow = 0, pixel_overflow = 0;
-	uint64_t hit_overflow = 0;
+	uint64_t hit_overflow = 0, ph_overflow = 0;
 	uint32_t cand = 0, ph = 0, ah = 0, fh = 0;
 	{
 		std::lock_guard lock {Exp::g_tscan_mutex};
@@ -7029,28 +7709,68 @@ static void TScanRun(uint32_t capture_id) {
 		overflow = ts.overflow;
 		pixel_overflow = ts.pixel_overflow;
 		hit_overflow = ts.hit_overflow;
+		ph_overflow = ts.placeholder_overflow;
 		ph = ts.placeholder_hits;
 		ah = ts.atlas_hits;
 		fh = ts.fake_hits;
+		// Per-base counts + candidate rank (not filter).
+		for (uint32_t i = 0; i < ts.placeholder_count; i++) {
+			std::printf(
+			    "NHL27TSCAN basecount capture=%u target=%d "
+			    "base=0x%llx hits=%u board=%u\n",
+			    capture_id, -10 - static_cast<int32_t>(i),
+			    static_cast<unsigned long long>(
+			        ts.placeholders[i]),
+			    ts.placeholder_hits_each[i],
+			    ts.placeholders[i] == ts.board_placeholder
+			        ? 1u
+			        : 0u);
+		}
+		for (uint32_t i = 0; i < ts.count; i++) {
+			std::printf(
+			    "NHL27TSCAN candrank capture=%u idx=%u "
+			    "addr=0x%llx fmt=g%u extent=%u binds=%u "
+			    "hits=%u first_ms=%lld last_ms=%lld "
+			    "first_rt=%ux%u\n",
+			    capture_id, i,
+			    static_cast<unsigned long long>(ts.addr[i]),
+			    ts.fmt[i], ts.extent[i], ts.binds[i],
+			    ts.hits[i],
+			    static_cast<long long>(ts.first_ms[i]),
+			    static_cast<long long>(ts.last_ms[i]),
+			    ts.first_rt_w[i], ts.first_rt_h[i]);
+		}
+		std::fflush(stdout);
 	}
 	std::printf(
 	    "NHL27TSCAN summary capture=%u candidates=%u "
 	    "overflow=%llu pixel_overflow=%llu placeholder=0x%llx "
-	    "placeholder_hits=%u atlas=0x%llx atlas_hits=%u "
+	    "placeholder_hits=%u board_placeholder=0x%llx "
+	    "placeholders=%u placeholder_overflow=%llu "
+	    "atlas=0x%llx atlas_hits=%u "
 	    "fake_hits=%u hit_overflow=%llu hits_logged=%llu "
+	    "known_slot_hits=%llu "
 	    "mappings=%llu mapped=%llu scanned=%llu "
-	    "unreadable=%llu elapsed_ms=%lld aborted=%u\n",
+	    "unreadable=%llu unreadable_reserved=%llu "
+	    "unreadable_committed=%llu "
+	    "elapsed_ms=%lld aborted=%u\n",
 	    capture_id, cand,
 	    static_cast<unsigned long long>(overflow),
 	    static_cast<unsigned long long>(pixel_overflow),
 	    static_cast<unsigned long long>(placeholder), ph,
+	    static_cast<unsigned long long>(board_ph),
+	    placeholder_count,
+	    static_cast<unsigned long long>(ph_overflow),
 	    static_cast<unsigned long long>(atlas), ah, fh,
 	    static_cast<unsigned long long>(hit_overflow),
 	    static_cast<unsigned long long>(hits_logged),
+	    static_cast<unsigned long long>(known_slot_hits),
 	    static_cast<unsigned long long>(mappings),
 	    static_cast<unsigned long long>(mapped),
 	    static_cast<unsigned long long>(scanned),
 	    static_cast<unsigned long long>(unreadable),
+	    static_cast<unsigned long long>(unreadable_reserved),
+	    static_cast<unsigned long long>(unreadable_committed),
 	    static_cast<long long>(elapsed_ms), aborted ? 1u : 0u);
 	std::fflush(stdout);
 	{
@@ -7118,7 +7838,8 @@ static uint32_t MagentaSelectDraw(uint64_t ps_hash, uint32_t rt_width,
                                   uint32_t color_count, uint64_t tick,
                                   const PreparedBindings* pixel,
                                   const Common::Experiments::MagentaDrawState& draw_state,
-                                  uint64_t& ordinal_out) {
+                                  uint64_t& ordinal_out,
+                                  uint64_t desc_addr = 0) {
 	namespace Exp = Common::Experiments;
 	const Exp::MagentaConfig& cfg = MagentaConfigOnce();
 	ordinal_out = 0;
@@ -7129,6 +7850,17 @@ static uint32_t MagentaSelectDraw(uint64_t ps_hash, uint32_t rt_width,
 	static Exp::MagentaFireLogState fire_log;
 	static std::atomic<uint64_t>    refusals {0};
 	TScanNoteBinds(cfg, rt_width, rt_height, pixel);
+	// #347 writer watch: learn the descriptor ring only
+	// from UI-ps panel/strip draws (desc table addr from PS
+	// user_data, same source deepcap reads); expiry/drain
+	// checks run on every draw while armed.
+	if (cfg.wwatch != 0) {
+		const bool learn =
+		    ps_hash == cfg.ui_cap_ps &&
+		    ((rt_width == 1440 && rt_height == 1232) ||
+		     (rt_width == 832 && rt_height == 112));
+		WWatchNoteDraw(desc_addr, learn);
+	}
 	const bool census_wanted =
 	    cfg.census != 0 &&
 	    Exp::MagentaCensusWanted(ps_hash, rt_width, rt_height);
@@ -7545,7 +8277,7 @@ static void IoCensusSlotDraw(uint64_t ps_hash, uint32_t rt_width,
 }
 
 
-// Widened panel census (#332 outfix346): every draw whose RT
+// Widened panel census (#332 outfix347): every draw whose RT
 // extent is exactly 1440x1232, any PS/VS (ps_active=0 draws
 // included, bindings then none -- a stale pixel binding set is
 // never attributed to a PS-less draw). Distinct-signature
@@ -7786,7 +8518,7 @@ static void PanelCensusDraw(uint64_t ps_hash, uint64_t vs_hash,
 	}
 }
 
-// Widened writer census (#333 outfix346): every writer to
+// Widened writer census (#333 outfix347): every writer to
 // 1440x1232/832x112/1440x112/196x100 from session start. Draws
 // hook ExecutePreparedDraw (bindings prepared, PS-less included,
 // bindings then none); depth-copy/resolve/refused lanes hook
@@ -8010,13 +8742,13 @@ static bool WriterCensusEnabled() {
 	const auto& cfg = MagentaConfigOnce();
 	return cfg.writer_census != 0 && !cfg.parse_error;
 }
-// Packet disposition census (#343 outfix346): fed by
+// Packet disposition census (#343 outfix347): fed by
 // FrameCapDraw (prepared), WriterCensusRefused (refused
 // subkinds) and WriterCensusSimple (depth-copy/resolve).
 // Requires FRAMECAP=1 for the window; PACKETCAP alone is
 // inert. Non-prepared in-window packets in board/unknown
 // lanes get one line in KYTY_MAGENTA_PACKETCAP_FILE
-// (default nhl27-packetcap346.txt in cwd); prepared packets
+// (default nhl27-packetcap347.txt in cwd); prepared packets
 // are counted only. Stdout: per-capture end line + 60 s
 // summary. Lock order framecap -> packetcap.
 static bool PacketCapEnabled() {
@@ -8031,7 +8763,7 @@ static std::FILE* PacketCapFile() {
 		const char* path = std::getenv("KYTY_MAGENTA_PACKETCAP_FILE");
 		dump_file        = std::fopen(
             path != nullptr && path[0] != '\0' ? path
-                                               : "nhl27-packetcap346.txt",
+                                               : "nhl27-packetcap347.txt",
             "a");
 		if (dump_file == nullptr) {
 			++Common::Experiments::g_packetcap.file_fail;
@@ -8365,7 +9097,7 @@ static void WriterCensusDraw(
 	WriterCensusOfferLocked(key, episode, tick);
 }
 
-// Icon-quad witness (#330 outfix346): called for every draw at
+// Icon-quad witness (#330 outfix347): called for every draw at
 // the ExecutePreparedDraw hook (after PrepareBindings +
 // PrepareGraphicsBindings + vertex/index acquire, before pipeline
 // creation). Predicate-first: exact icon draw (ps ed2e822d,
@@ -8711,7 +9443,7 @@ static void MagentaWitnessDraw(CommandBuffer& buffer, const DrawCallInfo& draw,
 	}
 }
 
-// Geometry-selected frame witness (#334 outfix346): one full
+// Geometry-selected frame witness (#334 outfix347): one full
 // frame per board episode (GetFrameNum boundary, core state in
 // experiments.h), EVERY draw into 832x112 / 1440x112 /
 // 1440x1232 / 196x100 / screen RT, no dedup, cap 8000/frame.
@@ -8852,7 +9584,7 @@ static void FrameWitnessDraw(CommandBuffer& buffer,
 			dump_file = std::fopen(
 			    path != nullptr && path[0] != '\0'
 			        ? path
-			        : "nhl27-framewitness346.txt",
+			        : "nhl27-framewitness347.txt",
 			    "a");
 			if (dump_file == nullptr) {
 				++fw.file_fail;
@@ -9316,12 +10048,12 @@ static void FrameWitnessDraw(CommandBuffer& buffer,
 	}
 }
 
-// Whole-session texture first-seen census (#341 outfix346):
+// Whole-session texture first-seen census (#341 outfix347):
 // every prepared draw at the ExecutePreparedDraw hook, no
 // lane/marker/episode trigger, vertex span + pixel bindings
 // (images + table_images), each NEW key one line to
-// KYTY_MAGENTA_TEXSEEN_FILE (default nhl27-texseen346.txt
-// in cwd; arm sets D:\Downloads\captures\texseen346.txt).
+// KYTY_MAGENTA_TEXSEEN_FILE (default nhl27-texseen347.txt
+// in cwd; arm sets D:\Downloads\captures\texseen347.txt).
 // Stdout gets the config line + a 60 s summary only, so the
 // 5000-lines/6min stdout gate is never in play; no hex.
 // Core/key/window rules in experiments.h (TexSeenState).
@@ -9403,7 +10135,7 @@ static void TexSeenDraw(CommandBuffer& buffer,
 		dump_file = std::fopen(
 		    path != nullptr && path[0] != '\0'
 		        ? path
-		        : "nhl27-texseen346.txt",
+		        : "nhl27-texseen347.txt",
 		    "a");
 		if (dump_file == nullptr) {
 			++ts.file_fail;
@@ -9545,13 +10277,13 @@ static void TexSeenDraw(CommandBuffer& buffer,
 	}
 }
 
-// Visible-board frame capture (#342 outfix346): on a new
+// Visible-board frame capture (#342 outfix347): on a new
 // KYTY_MAGENTA_FRAMECAP_TRIGGER appearance (the harness
 // LEADERS-F2 episode token file at arm), log EVERY prepared
 // draw of the next 3 complete frames, no dedup, one line per
 // draw to KYTY_MAGENTA_FRAMECAP_FILE (default
-// nhl27-framecap346.txt in cwd; arm sets
-// D:\\Downloads\\captures\\framecap346.txt and the trigger to
+// nhl27-framecap347.txt in cwd; arm sets
+// D:\\Downloads\\captures\\framecap347.txt and the trigger to
 // D:\\Downloads\\captures\\episodedump303.trigger). Stdout gets
 // the config line, one begin/end line per capture and a 60 s
 // summary only; no hex. Core/trigger/cap rules in
@@ -10346,7 +11078,7 @@ static void FrameCapDraw(CommandBuffer& buffer,
 			dump_file = std::fopen(
 			    path != nullptr && path[0] != '\0'
 			        ? path
-			        : "nhl27-framecap346.txt",
+			        : "nhl27-framecap347.txt",
 			    "a");
 			if (dump_file == nullptr) {
 				++fc.file_fail;
@@ -11023,7 +11755,18 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	                            state.color_count,
 	                            m_context.GetCommandScheduler().CurrentTick(),
 	                            bindings.pixel ? &*bindings.pixel : nullptr,
-	                            magenta_draw_state, magenta_ordinal)
+	                            magenta_draw_state, magenta_ordinal,
+	                            state.ps_input_info.stage.resources != nullptr &&
+	                                    state.ps_input_info.stage.resources
+	                                            ->user_data.size() >= 2
+	                                ? Common::Experiments::FrameWitnessDescAddr(
+	                                      state.ps_input_info.stage.resources
+	                                          ->user_data[0],
+	                                      state.ps_input_info.stage.resources
+	                                          ->user_data[1],
+	                                      state.ps_input_info.stage.resources
+	                                          ->user_data.size())
+	                                : 0)
 	        : 0;
 	// #337 plate substitution (from boot, panel PS + panel RT
 	// only; self-gates on KYTY_MAGENTA_PLATESUB). #338 also

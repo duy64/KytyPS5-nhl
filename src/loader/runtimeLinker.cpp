@@ -291,6 +291,13 @@ static uint64_t RegisterStubbedImport(uint32_t index, const Program* program,
 
 static KYTY_SYSV_ABI uint64_t UnresolvedImportStub(uint64_t record_id) {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::UnresolvedImportCalls);
+	// #346 stub census rider: per-name count + first/last
+	// (the print below caps at 1024 calls; aggregate hides
+	// nothing). No-op unless KYTY_MAGENTA_TSCAN=1.
+	if (record_id < g_stubbed_imports.size()) {
+		Common::Experiments::StubCensusNote(
+		    g_stubbed_imports[record_id].name.c_str());
+	}
 	const auto log_index = g_unresolved_stub_call_log_count.fetch_add(1);
 	if (log_index < 1024) {
 		if (record_id < g_stubbed_imports.size()) {

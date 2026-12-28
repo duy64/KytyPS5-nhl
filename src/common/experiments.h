@@ -310,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix344;
+// Board-composite g71/g62 registries (#311 outfix345;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -416,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix344):
+// Board-composite g62 draw-request witness (#312 outfix345):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -542,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix344): boards 196
+// Force-magenta per-draw bisect (#329 outfix345): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -584,6 +584,10 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // short reads, KernelOpen/KernelStat failures, submit
 // queued/completed, plate-slot non-placeholder binds; capped
 // printf detail + 60 s summary; log-only, nothing paints).
+// #345: detail caps resolve/open 1024, read 512 deduped by
+// class+path, path tables 2048, suppressed/path_overflow in
+// the summary (#339 caps exhausted at boot, later unique
+// failures unclassified).
 // KYTY_MAGENTA_PLATESUB 0=off (default) 1=on (#337 plate
 // substitution + g173 origin ledger: panel draws binding the
 // g173 4x4 placeholder get opaque-magenta BC3 pattern bytes
@@ -626,7 +630,9 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // VS/PS user_data + pointed 512 B descriptor tables, index
 // values/vertex_offset, vb/attr descriptors; cap 512
 // draws/capture, 128 KiB/source, 256 KiB unique raw/draw;
-// requires FRAMECAP=1).
+// requires FRAMECAP=1). #345 widens the index set to the
+// logo-quad draws themselves: panel idx 6/24/30/42, strip
+// idx 6/54/60/72/78/84/90/102 (idx6 = control).
 // Code defaults
 // keep the #328 icon-strip selector (ps ed2e822d, exact 832x112,
 // index 6) except the gate; the arm sets its selector explicitly.
@@ -1245,17 +1251,37 @@ struct PlateHostReadbackState {
 // failures only reach LOGF and short reads are silent
 // (ReadHostFileToGuest returns OK when the offset is past EOF
 // or fewer bytes than requested were read). This census makes
-// every such failure visible from boot, capped: resolve/read/
-// open detail 200 each, event 50, slot 32 (missing sub-cap 8
-// so a flood of plate-less panel draws cannot starve a later
-// non-placeholder line). Paths dedup on a 127-char truncation
-// (longer paths sharing that prefix count as one). Slot rule:
-// first g173 4x4 base on a plate-selector draw is the
-// placeholder candidate; a different base, or a plate draw
-// with no g173 4x4 binding, is a detail line. GPU-dirty T#
-// state is not accessible at the draw hook in the staged
-// source, so summaries print slot_dirty=na, never a guess.
-// Env gate is exact "1" only; anything else is off.
+// every such failure visible from boot, capped: event 50,
+// slot 32 (missing sub-cap 8 so a flood of plate-less panel
+// draws cannot starve a later non-placeholder line). Paths
+// dedup on a 127-char truncation (longer paths sharing that
+// prefix count as one). Slot rule: first g173 4x4 base on a
+// plate-selector draw is the placeholder candidate; a
+// different base, or a plate draw with no g173 4x4 binding,
+// is a detail line. GPU-dirty T# state is not accessible at
+// the draw hook in the staged source, so summaries print
+// slot_dirty=na, never a guess. Env gate is exact "1" only;
+// anything else is off.
+// #345 detail dedup/reserve fix: #339 open_fail=628 with
+// open_ok=2549 reads_ok=67910, but resolve/read/open detail
+// caps and path tables were 200 and NoteOpen/NoteResolve
+// checked the detail cap BEFORE registering the path, so the
+// caps exhausted at boot and later unique failures were
+// unclassified and uncounted (lane blind past boot); reads
+// had no dedup at all. Now: resolve/open detail 1024 (above
+// the #339 open_fail total, so every unique failing key logs
+// even if all failures land at boot -- reserve by sizing),
+// read detail 512 deduped by class+path (reads_ok volume
+// stays summary-only), path tables 2048 entries (above the
+// detail caps, so a suppressed unique still registers and
+// its repeats dedup instead of inflating path_overflow),
+// the path is
+// registered before the detail-cap check, and unique
+// first-seen failures suppressed by a cap are counted per
+// lane (resolve/open/read_suppressed) with path_overflow in
+// the 60 s summary, so a blind lane is visible, never
+// silent. Detail lines carry t_ms + path; successes are
+// summary-only (logging them would flood stdout).
 [[nodiscard]] inline constexpr bool IoCensusEnvOn(
     const char* s) noexcept {
 	return s != nullptr && s[0] == '1' && s[1] == '\0';
@@ -1293,13 +1319,13 @@ enum IoCensusReadClass : uint32_t {
 	       rt_height == kPlateSubRtHeight;
 }
 struct IoCensusState {
-	static constexpr uint32_t kResolveDetailCap = 200;
-	static constexpr uint32_t kReadDetailCap    = 200;
-	static constexpr uint32_t kOpenDetailCap    = 200;
+	static constexpr uint32_t kResolveDetailCap = 1024;
+	static constexpr uint32_t kReadDetailCap    = 512;
+	static constexpr uint32_t kOpenDetailCap    = 1024;
 	static constexpr uint32_t kEventDetailCap   = 50;
 	static constexpr uint32_t kSlotDetailCap    = 32;
 	static constexpr uint32_t kSlotMissingCap   = 8;
-	static constexpr uint32_t kPathCap          = 200;
+	static constexpr uint32_t kPathCap          = 2048;
 	static constexpr uint32_t kPathLen          = 128;
 	static constexpr uint32_t kSlotAddrCap      = 32;
 	uint64_t resolve_ok          = 0;
@@ -1320,6 +1346,9 @@ struct IoCensusState {
 	uint64_t slot_missing        = 0;
 	uint64_t slot_placeholder    = 0;
 	uint64_t path_overflow       = 0;
+	uint64_t resolve_suppressed  = 0; // #345 unique, cap-full
+	uint64_t read_suppressed     = 0;
+	uint64_t open_suppressed     = 0;
 	uint64_t slot_addr_overflow  = 0;
 	uint64_t summaries           = 0;
 	uint32_t resolve_logged      = 0;
@@ -1329,10 +1358,12 @@ struct IoCensusState {
 	uint32_t slot_logged         = 0;
 	uint32_t slot_missing_logged = 0;
 	uint32_t resolve_path_count  = 0;
+	uint32_t read_path_count     = 0; // #345 read dedup table
 	uint32_t open_path_count     = 0;
 	uint32_t slot_addr_count     = 0;
 	int64_t  last_summary_ms     = -1;
 	char     resolve_paths[kPathCap][kPathLen] {};
+	char     read_paths[kPathCap][kPathLen] {};
 	char     open_paths[kPathCap][kPathLen] {};
 	uint64_t slot_addrs[kSlotAddrCap] {};
 	// Truncated compare: stored holds at most kPathLen-1 chars.
@@ -1384,15 +1415,22 @@ struct IoCensusState {
 			return false;
 		}
 		++resolve_fail;
-		if (resolve_logged >= kResolveDetailCap ||
-		    !OfferPath(resolve_paths, resolve_path_count, path)) {
+		// #345: register first; a unique path suppressed by
+		// the detail cap is counted, never silently dropped.
+		if (!OfferPath(resolve_paths, resolve_path_count, path)) {
+			return false; // duplicate or table full (counted)
+		}
+		if (resolve_logged >= kResolveDetailCap) {
+			++resolve_suppressed;
 			return false;
 		}
 		++resolve_logged;
 		return true;
 	}
-	bool NoteRead(int32_t result, uint64_t size,
-	              uint64_t got) noexcept {
+	// #345: deduped by class+path (was: first 200 failures,
+	// no dedup, so a boot flood starved every later path).
+	bool NoteRead(int32_t result, uint64_t size, uint64_t got,
+	              const char* path) noexcept {
 		const uint32_t cls =
 		    IoCensusClassifyRead(result, size, got);
 		if (cls == IoReadOk) {
@@ -1404,7 +1442,15 @@ struct IoCensusState {
 		} else {
 			++reads_short;
 		}
+		char key[kPathLen] {};
+		key[0] = cls == IoReadFail ? 'f' : 's';
+		key[1] = ':';
+		PathCopy(key + 2, path);
+		if (!OfferPath(read_paths, read_path_count, key)) {
+			return false; // duplicate or table full (counted)
+		}
 		if (read_logged >= kReadDetailCap) {
+			++read_suppressed;
 			return false;
 		}
 		++read_logged;
@@ -1418,8 +1464,11 @@ struct IoCensusState {
 			return false;
 		}
 		++open_fail;
-		if (open_logged >= kOpenDetailCap ||
-		    !OfferPath(open_paths, open_path_count, key)) {
+		if (!OfferPath(open_paths, open_path_count, key)) {
+			return false; // duplicate or table full (counted)
+		}
+		if (open_logged >= kOpenDetailCap) {
+			++open_suppressed;
 			return false;
 		}
 		++open_logged;
@@ -1519,6 +1568,8 @@ inline bool IoCensusMaybeSummaryLocked(int64_t now_ms) {
 	    "event_fail=%llu slot_seen=%llu slot_binds=%llu "
 	    "slot_nonplaceholder=%llu slot_missing=%llu "
 	    "slot_dirty=na placeholder=0x%llx detail=%u "
+	    "resolve_suppressed=%llu read_suppressed=%llu "
+	    "open_suppressed=%llu path_overflow=%llu "
 	    "summaries=%llu\n",
 	    static_cast<long long>(now_ms),
 	    static_cast<unsigned long long>(s.resolve_ok),
@@ -1537,8 +1588,12 @@ inline bool IoCensusMaybeSummaryLocked(int64_t now_ms) {
 	    static_cast<unsigned long long>(s.slot_binds),
 	    static_cast<unsigned long long>(s.slot_nonplaceholder),
 	    static_cast<unsigned long long>(s.slot_missing),
-	    static_cast<unsigned long long>(s.slot_placeholder),
+    static_cast<unsigned long long>(s.slot_placeholder),
 	    s.DetailTotal(),
+	    static_cast<unsigned long long>(s.resolve_suppressed),
+	    static_cast<unsigned long long>(s.read_suppressed),
+	    static_cast<unsigned long long>(s.open_suppressed),
+	    static_cast<unsigned long long>(s.path_overflow),
 	    static_cast<unsigned long long>(s.summaries));
 	return true;
 }
@@ -1576,7 +1631,7 @@ inline void IoCensusRead(const char* path, uint32_t file_id,
 	const int64_t now_ms = IoCensusNowMs();
 	std::scoped_lock lock(g_io_census_mutex);
 	bool printed = false;
-	if (g_io_census.NoteRead(result, size, got)) {
+	if (g_io_census.NoteRead(result, size, got, path)) {
 		std::printf(
 		    "NHL27MAGENTA io-read t_ms=%lld path=%s "
 		    "file_id=0x%08x offset=%llu size=%llu got=%llu "
@@ -1987,7 +2042,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix344): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix345): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -2291,7 +2346,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix344): #331 proved the g182
+// Widened panel census (#332 outfix345): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2689,7 +2744,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix344): #332 panel census saw
+// Widened writer census (#333 outfix345): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -3197,7 +3252,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix344, supersedes the
+// Burst-triggered frame witness (#335 outfix345, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -3548,7 +3603,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Whole-session texture first-seen census (#341 outfix344):
+// Whole-session texture first-seen census (#341 outfix345):
 // #340's screen lane recorded present-marker draws only
 // (sampling 1440x1232 / 832x112 / 1024x512 in pixel images),
 // so a direct crest overlay sampling none of those was
@@ -3716,7 +3771,7 @@ struct TexSeenState {
 inline TexSeenState g_texseen;
 inline std::mutex   g_texseen_mutex;
 
-// Visible-board frame capture (#342 outfix344): #341's census
+// Visible-board frame capture (#342 outfix345): #341's census
 // is VOID (board_active saturated by the present-marker
 // refresh; key churn overflow 70M), and Claude (chat 82918398)
 // ruled out a slim-key census #342: a ps outside the key
@@ -3889,7 +3944,7 @@ inline FrameCapState g_framecap;
 inline std::mutex    g_framecap_mutex;
 
 // Packet disposition census + UI quad capture (#343
-// outfix344): #342 proved the board lane binds no per-team
+// outfix345): #342 proved the board lane binds no per-team
 // crest (98 UI draws/frame, icon idx6 binds the same g175
 // 64x64 every row), and #335/#336/#338 already proved a
 // plate quad is emitted, covers the slot and binds the g173
@@ -4254,7 +4309,7 @@ struct UiCapVertices {
 	return out;
 }
 
-// Narrowed deep capture (#344 outfix344): #343 proved the
+// Narrowed deep capture (#344 outfix345, widened #345): #343 proved the
 // strip icon idx6 draw binds p0i3=g173 placeholder on every
 // row and p0i4=g173 (not the 2048 atlas) on exactly the
 // playing-team rows, but uicap truncated cbv1 sz8624 / cbv2
@@ -4266,11 +4321,20 @@ struct UiCapVertices {
 // the idx6 draws plus the PS guest disassembly (arm also
 // sets KYTY_DBG_DUMP_SHADERS for PS+VS; dump fires at
 // compile time on a live run only). Deepcap appends to the
-// framecap line ONLY for UI-ps idx6 draws into strip
-// 832x112 (lane 1) or panel 1440x1232 (lane 0; panel
-// included because #343 panel/strip idx6 share the same CB
-// pairs, so hash-dedup makes it cheap, and outcome C --
-// only the plate covers the slot -- needs both surfaces).
+// framecap line ONLY for UI-ps draws into strip 832x112
+// (lane 1) or panel 1440x1232 (lane 0). #344 took idx6
+// only; #345 widens to the logo-quad draws themselves --
+// panel idx 6/24/30/42, strip idx 6/54/60/72/78/84/90/102
+// (idx6 kept as control) -- because #344's PS/VS disasm
+// proved the playing-row logo quad is sel1 (descriptor
+// offset32 = p0i4) in those batched/panel draws, while
+// descriptor hex existed only for idx6. Per-draw fields are
+// unchanged, so the sel1 T# is hex-verified on the logo
+// draw itself (user_data + descriptor table + index values
+// + record table in buffer_sources). Binds are the parsed
+// guest T# (binding.desc.info); no resolver substitution
+// exists in the staged tree (platesub is env-gated, off),
+// so no fallback flag is emitted.
 // Per draw: EVERY buffer_source of EVERY vertex stage +
 // pixel (uicap capped first-8/stage, first VS only), full
 // hex, per-source cap kSourceCap (128 KiB = 2.9x the real
@@ -4297,13 +4361,31 @@ struct UiCapVertices {
 // draw TU owns guest reads (chunked 8 KiB -- the frame-
 // witness 16 KiB thread_local buffer must never see a
 // 43904 B read) under g_framecap_mutex.
+// #345 widened index set per lane (real #344 capture 2:
+// panel 24/30/42 + strip 54/60/72/78/84/90/102 are the
+// logo-quad/batched draws, idx6 the control; 100 added
+// draws/capture, 218 total vs kDrawCap 512).
+[[nodiscard]] inline constexpr bool DeepCapIndexWanted(
+    int32_t lane, uint32_t index_count) noexcept {
+	if (lane == 0) { // panel 1440x1232
+		return index_count == 6 || index_count == 24 ||
+		       index_count == 30 || index_count == 42;
+	}
+	if (lane == 1) { // strip 832x112
+		return index_count == 6 || index_count == 54 ||
+		       index_count == 60 || index_count == 72 ||
+		       index_count == 78 || index_count == 84 ||
+		       index_count == 90 || index_count == 102;
+	}
+	return false;
+}
 [[nodiscard]] inline constexpr bool DeepCapWanted(
     const MagentaConfig& cfg, uint64_t ps_hash, uint32_t w,
     uint32_t h, uint32_t index_count) noexcept {
 	const int32_t lane = UiCapRtLane(w, h);
 	return cfg.deep_cap != 0 && cfg.frame_cap != 0 &&
 	       !cfg.parse_error && ps_hash == cfg.ui_cap_ps &&
-	       index_count == 6 && (lane == 0 || lane == 1);
+	       DeepCapIndexWanted(lane, index_count);
 }
 [[nodiscard]] inline constexpr uint64_t DeepCapHashBytes(
     const uint8_t* data, uint64_t size, uint64_t hash) noexcept {
@@ -4330,7 +4412,7 @@ struct DeepCapState {
 	static constexpr uint64_t kRawPerDraw = 262144;
 	static constexpr uint64_t kDescBytes  = 512;
 	static constexpr uint32_t kUserCap    = 256;
-	static constexpr uint32_t kIndexCap   = 64;
+	static constexpr uint32_t kIndexCap   = 128; // #345: idx102
 	static constexpr uint32_t kRegistryCap = 1024;
 	uint32_t draws_this    = 0;
 	uint32_t overflow_this = 0;
@@ -4404,7 +4486,7 @@ struct DeepCapState {
 };
 inline DeepCapState g_deepcap;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix344):
+// Board-episode-forced g62 bind_draw witness (#315 outfix345):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -4474,7 +4556,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix344): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix345): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -4555,7 +4637,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix344; content witness core below the census):
+// outfix345; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -4755,7 +4837,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix344):
+// Descriptor-buffer content witness (#317 outfix345):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -4948,7 +5030,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix344):
+// PS/sampler/RT state witness (#318 outfix345):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -5118,7 +5200,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix344):
+// Big descriptor-buffer content witness (#320 outfix345):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -5360,7 +5442,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix344): #320 verdict
+// GPU-side v0.4 witness (#321 outfix345): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -6400,7 +6482,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix344):
+// Exact-extent scene/mid discriminator (#327 outfix345):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

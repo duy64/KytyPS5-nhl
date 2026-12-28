@@ -310,7 +310,7 @@ inline bool PanelTraceRegisterG177(uint64_t addr, bool& is_new_out) noexcept {
 	return count;
 }
 
-// Board-composite g71/g62 registries (#311 outfix345;
+// Board-composite g71/g62 registries (#311 outfix346;
 // registries unchanged from #310): #309
 // branch 2 -- g177 dumps are flat neutral BC5 (all 7 pixel-
 // identical R=G=128), so panel (#304), companion (#306) and g177
@@ -416,7 +416,7 @@ inline bool PanelTraceRegisterG62(uint64_t addr, bool& is_new_out) noexcept {
 	return g_panel_g62_registry.Count();
 }
 
-// Board-composite g62 draw-request witness (#312 outfix345):
+// Board-composite g62 draw-request witness (#312 outfix346):
 // #311 branch -- g62 (64x4 fmt62 s1, image_id 27:1, desc_type
 // Texture in the draw tex list) produced ZERO cache lines in
 // 150 min while board_composite draws sampled it, so its
@@ -542,7 +542,7 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 	       now_ms - accept_ms <= 10000;
 }
 
-// Force-magenta per-draw bisect (#329 outfix345): boards 196
+// Force-magenta per-draw bisect (#329 outfix346): boards 196
 // defective / 0 clean, #247 daily, cause unproven. #328 V1 was
 // silent (config correct, fire=0/refuse=0, 832x112 extent never
 // logged), which cannot separate "selector never landed" from
@@ -623,6 +623,15 @@ inline void PanelTraceEpisodeSnapshot(uint64_t& episode_out,
 // line, cap 1024 draws/capture + 16 KiB raw bytes/draw;
 // requires FRAMECAP=1). KYTY_MAGENTA_UICAP_PS=<hex>
 // overrides the UI ps (default ed2e822d43dfbb9c).
+// KYTY_MAGENTA_TSCAN 0=off (default) 1=on (#346 reverse T#
+// scan: square-BC 64..512 pixel-bind candidates in non-panel
+// draws registered with address/format/T# words + one pixel
+// dump for w<=256; at framecap capture end a side thread
+// walks guest mappings matching the T# dword pattern for
+// every candidate + placeholder/atlas controls + one fake
+// base; KernelRead/Pread census ring + unresolved-stub
+// per-name counts ride along; log-only, MODE=0, requires
+// FRAMECAP=1 for the scan trigger).
 // KYTY_MAGENTA_DEEPCAP 0=off (default) 1=on (#344 narrowed
 // deep capture: UI-ps idx6 draws into strip 832x112 or panel
 // 1440x1232 append EVERY buffer_source of every stage full
@@ -661,6 +670,7 @@ struct MagentaConfig {
 	uint32_t ui_cap        = 0;   // #343, default off
 	uint64_t ui_cap_ps     = 0xed2e822d43dfbb9cull; // #343 UI ps
 	uint32_t deep_cap      = 0;   // #344, default off
+	uint32_t tscan         = 0;   // #346, default off
 	bool     ps_any      = false; // PS=any, or sample selector + PS unset
 	int64_t  sample_format = -1;  // -1 = no sampled-format selector
 	uint32_t sample_width  = 0;   // 0 = no sampled-size selector
@@ -729,7 +739,8 @@ struct MagentaConfig {
                                                       const char* packetcap_s = nullptr,
                                                       const char* uicap_s = nullptr,
                                                       const char* uicapps_s = nullptr,
-                                                      const char* deepcap_s = nullptr) noexcept {
+                                                      const char* deepcap_s = nullptr,
+                                                      const char* tscan_s = nullptr) noexcept {
 	MagentaConfig cfg;
 	uint64_t      value = 0;
 	if (mode_s != nullptr) {
@@ -932,6 +943,13 @@ struct MagentaConfig {
 			cfg.deep_cap = static_cast<uint32_t>(value);
 		}
 	}
+	if (tscan_s != nullptr) {
+		if (!MagentaParseU64(tscan_s, value, 10) || value > 1) {
+			cfg.parse_error = true;
+		} else {
+			cfg.tscan = static_cast<uint32_t>(value);
+		}
+	}
 	// Sample selector + PS/INDEX env unset = wildcard PS/index
 	// (the g182 arm sets neither); explicit PS/INDEX is respected.
 	if (cfg.sample_format >= 0 || cfg.sample_width != 0) {
@@ -956,6 +974,7 @@ struct MagentaConfig {
 		cfg.packet_cap    = 0;
 		cfg.ui_cap        = 0;
 		cfg.deep_cap      = 0;
+		cfg.tscan         = 0;
 	}
 	return cfg;
 }
@@ -1554,6 +1573,14 @@ struct IoCensusState {
 inline IoCensusState g_io_census;
 inline std::mutex    g_io_census_mutex;
 // Caller holds g_io_census_mutex.
+// #346 ring/stub accessors (defined with the TScan core
+// below; declared here for the io-summary line).
+uint64_t IoReadRingTotal() noexcept;
+uint32_t IoReadRingKept() noexcept;
+uint64_t IoReadRingSuppressed() noexcept;
+uint64_t StubCensusTotal() noexcept;
+uint32_t StubCensusNames() noexcept;
+uint64_t StubCensusOverflow() noexcept;
 inline bool IoCensusMaybeSummaryLocked(int64_t now_ms) {
 	if (!g_io_census.SummaryDue(now_ms)) {
 		return false;
@@ -1570,6 +1597,8 @@ inline bool IoCensusMaybeSummaryLocked(int64_t now_ms) {
 	    "slot_dirty=na placeholder=0x%llx detail=%u "
 	    "resolve_suppressed=%llu read_suppressed=%llu "
 	    "open_suppressed=%llu path_overflow=%llu "
+	    "kread_total=%llu kread_kept=%u kread_suppressed=%llu "
+	    "stub_total=%llu stub_names=%u stub_overflow=%llu "
 	    "summaries=%llu\n",
 	    static_cast<long long>(now_ms),
 	    static_cast<unsigned long long>(s.resolve_ok),
@@ -1594,6 +1623,13 @@ inline bool IoCensusMaybeSummaryLocked(int64_t now_ms) {
 	    static_cast<unsigned long long>(s.read_suppressed),
 	    static_cast<unsigned long long>(s.open_suppressed),
 	    static_cast<unsigned long long>(s.path_overflow),
+	    static_cast<unsigned long long>(IoReadRingTotal()),
+	    IoReadRingKept(),
+	    static_cast<unsigned long long>(
+	        IoReadRingSuppressed()),
+	    static_cast<unsigned long long>(StubCensusTotal()),
+	    StubCensusNames(),
+	    static_cast<unsigned long long>(StubCensusOverflow()),
 	    static_cast<unsigned long long>(s.summaries));
 	return true;
 }
@@ -2042,7 +2078,7 @@ inline void MagentaForceBlendOff(bool* blend_enable, uint32_t* color_mask,
 	}
 }
 
-// Icon-quad witness (#330 outfix345): assuming #329r2 MODE=2 blank
+// Icon-quad witness (#330 outfix346): assuming #329r2 MODE=2 blank
 // (depth/stencil/scissor acquitted; fragment already acquitted by
 // r1), the icon quad fails pre-fragment or is overwritten or
 // lands outside the sampled region/address/layer. Pure state for
@@ -2346,7 +2382,7 @@ inline void MagentaTexelCensusBox(const uint8_t* data, uint64_t size,
 	return distinct;
 }
 
-// Widened panel census (#332 outfix345): #331 proved the g182
+// Widened panel census (#332 outfix346): #331 proved the g182
 // slot-5 sample is one shared row layer (single addr/hash every
 // row/team/episode), not the crest. This core dedups EVERY draw
 // into the 1440x1232 panel by signature -- ps, vs, index,
@@ -2744,7 +2780,7 @@ struct PanelCellLogState {
 	}
 };
 
-// Widened writer census (#333 outfix345): #332 panel census saw
+// Widened writer census (#333 outfix346): #332 panel census saw
 // only shared layers (246 distinct, no crest candidate, no
 // table_images lane, null/z1 none) and its 962 overflow accrued
 // entirely pre-episode -- pre-episode construction of the strip
@@ -3252,7 +3288,7 @@ struct WriterCensusState {
 inline WriterCensusState g_writer_census;
 inline std::mutex        g_writer_census_mutex;
 
-// Burst-triggered frame witness (#335 outfix345, supersedes the
+// Burst-triggered frame witness (#335 outfix346, supersedes the
 // #334 episode/frame selection): #333 proved only shared layers
 // are ever bound into the board surfaces in hooked lanes;
 // census/dedup cannot say which quad covers the logo slot. #334
@@ -3603,7 +3639,7 @@ struct FrameWitnessState {
 inline FrameWitnessState g_frame_witness;
 inline std::mutex        g_frame_witness_mutex;
 
-// Whole-session texture first-seen census (#341 outfix345):
+// Whole-session texture first-seen census (#341 outfix346):
 // #340's screen lane recorded present-marker draws only
 // (sampling 1440x1232 / 832x112 / 1024x512 in pixel images),
 // so a direct crest overlay sampling none of those was
@@ -3771,7 +3807,7 @@ struct TexSeenState {
 inline TexSeenState g_texseen;
 inline std::mutex   g_texseen_mutex;
 
-// Visible-board frame capture (#342 outfix345): #341's census
+// Visible-board frame capture (#342 outfix346): #341's census
 // is VOID (board_active saturated by the present-marker
 // refresh; key churn overflow 70M), and Claude (chat 82918398)
 // ruled out a slim-key census #342: a ps outside the key
@@ -3944,7 +3980,7 @@ inline FrameCapState g_framecap;
 inline std::mutex    g_framecap_mutex;
 
 // Packet disposition census + UI quad capture (#343
-// outfix345): #342 proved the board lane binds no per-team
+// outfix346): #342 proved the board lane binds no per-team
 // crest (98 UI draws/frame, icon idx6 binds the same g175
 // 64x64 every row), and #335/#336/#338 already proved a
 // plate quad is emitted, covers the slot and binds the g173
@@ -4309,7 +4345,7 @@ struct UiCapVertices {
 	return out;
 }
 
-// Narrowed deep capture (#344 outfix345, widened #345): #343 proved the
+// Narrowed deep capture (#344 outfix346, widened #345): #343 proved the
 // strip icon idx6 draw binds p0i3=g173 placeholder on every
 // row and p0i4=g173 (not the 2048 atlas) on exactly the
 // playing-team rows, but uicap truncated cbv1 sz8624 / cbv2
@@ -4486,7 +4522,245 @@ struct DeepCapState {
 };
 inline DeepCapState g_deepcap;
 
-// Board-episode-forced g62 bind_draw witness (#315 outfix345):
+// Reverse T# scan core (#346 outfix346, Claude outcome E
+// after #345): #345 proved the guest descriptor table itself
+// holds the g173 placeholder for the playing-row logo quad;
+// it did not show whether a crest T# exists anywhere else in
+// guest memory. This core registers square-BC 64..512 pixel
+// binds from non-panel draws (HUD/scene crest candidates),
+// then the draw TU scans guest mappings at board-capture end
+// for the T# dword pattern of every candidate base plus
+// placeholder/atlas controls and one fake base. Pure state,
+// fixture-pinned; printing/threads live in renderDraw.cpp.
+// Volume (real #345 framecap 9 frames): 346 distinct
+// non-panel square-BC 64..512 (151.5 MiB by sz), 99 at
+// w<=256 -- a 256-texture registry overflows by construction,
+// so the registry cap is 4096 and pixel dumps (one level,
+// <=64 KiB each, 32 MiB total) cover w<=256 only; 512s are
+// address/format/T#-only (skipped512 counted, never silent).
+[[nodiscard]] inline constexpr bool TScanBcFormat(
+    uint32_t fmt) noexcept {
+	return fmt == 169 || fmt == 170 || fmt == 173 ||
+	       fmt == 174 || fmt == 175 || fmt == 177 ||
+	       fmt == 181 || fmt == 182;
+}
+[[nodiscard]] inline constexpr bool TScanCandidate(
+    uint32_t fmt, uint32_t w, uint32_t h,
+    uint32_t rt_w, uint32_t rt_h) noexcept {
+	const bool panel = (rt_w == 1440 && rt_h == 1232) ||
+	                   (rt_w == 832 && rt_h == 112);
+	return !panel && TScanBcFormat(fmt) && w == h &&
+	       w >= 64 && w <= 512;
+}
+// T# dword pattern (Claude): dw0 = base>>8, dw1 low byte =
+// base>>40, dw3 top nibble 9 (image descriptor type).
+[[nodiscard]] inline constexpr bool TScanMatch(
+    uint64_t base, uint32_t dw0, uint32_t dw1,
+    uint32_t dw3) noexcept {
+	return dw0 == static_cast<uint32_t>(base >> 8u) &&
+	       (dw1 & 0xffu) ==
+	           static_cast<uint32_t>(base >> 40u) &&
+	       (dw3 >> 28u) == 9u;
+}
+inline constexpr uint64_t kTScanFakeBase = 0x1dead0000000ull;
+struct TScanState {
+	static constexpr uint32_t kCap        = 4096;
+	static constexpr uint64_t kPixelCap   = 32ull << 20;
+	static constexpr uint32_t kPixelPer   = 65536;
+	static constexpr uint32_t kHitsPer    = 32;
+	uint64_t addr[kCap] {};
+	uint32_t fmt[kCap] {};
+	uint32_t extent[kCap] {};
+	uint64_t size[kCap] {};
+	uint32_t hits[kCap] {};
+	uint32_t count          = 0;
+	uint64_t overflow       = 0;
+	uint64_t pixel_bytes    = 0;
+	uint64_t pixel_overflow = 0;
+	uint64_t skipped512     = 0;
+	uint64_t placeholder    = 0;
+	uint64_t atlas          = 0;
+	uint32_t placeholder_hits = 0;
+	uint32_t atlas_hits       = 0;
+	uint32_t fake_hits        = 0;
+	uint64_t hit_overflow     = 0;
+	// 0 dup, 1 new, 2 new pixel budget spent, 3 overflow.
+	uint32_t Offer(uint64_t a, uint32_t f, uint32_t w,
+	               uint64_t sz) noexcept {
+		for (uint32_t i = 0; i < count; i++) {
+			if (addr[i] == a && fmt[i] == f &&
+			    extent[i] == w) {
+				return 0;
+			}
+		}
+		if (count >= kCap) {
+			++overflow;
+			return 3;
+		}
+		addr[count]   = a;
+		fmt[count]    = f;
+		extent[count] = w;
+		size[count]   = sz;
+		hits[count]   = 0;
+		++count;
+		if (w > 256) {
+			++skipped512;
+			return 1;
+		}
+		const uint64_t want =
+		    sz < kPixelPer ? sz : kPixelPer;
+		if (pixel_bytes + want > kPixelCap) {
+			++pixel_overflow;
+			return 2;
+		}
+		pixel_bytes += want;
+		return 1;
+	}
+	bool NoteHit(uint32_t idx) noexcept {
+		if (idx >= count) {
+			return false;
+		}
+		if (hits[idx] >= kHitsPer) {
+			++hit_overflow;
+			return false;
+		}
+		++hits[idx];
+		return true;
+	}
+};
+// KernelRead/Pread census ring (#346 rider): every read from
+// boot (time, interned path, offset, size, result), cap
+// 200k records + 2048 paths; past cap suppressed counted.
+// Sequential KernelRead offset unknown at wrapper (-1).
+struct IoReadRing {
+	static constexpr uint32_t kCap     = 200000;
+	static constexpr uint32_t kPathCap = 2048;
+	static constexpr uint32_t kPathLen = 128;
+	struct Rec {
+		int64_t  t_ms;
+		int64_t  offset;
+		uint64_t size;
+		int64_t  result;
+		uint32_t path_id;
+		uint32_t kind;
+	};
+	Rec      recs[kCap] {};
+	char     paths[kPathCap][kPathLen] {};
+	uint32_t path_count = 0;
+	uint32_t count      = 0;
+	uint64_t total      = 0;
+	uint64_t suppressed = 0;
+	uint64_t path_overflow = 0;
+	uint32_t Intern(const char* path) noexcept {
+		if (path == nullptr) {
+			path = "<null>";
+		}
+		for (uint32_t i = 0; i < path_count; i++) {
+			if (IoCensusState::PathEq(paths[i], path)) {
+				return i;
+			}
+		}
+		if (path_count >= kPathCap) {
+			++path_overflow;
+			return 0xffffffffu;
+		}
+		IoCensusState::PathCopy(paths[path_count], path);
+		return path_count++;
+	}
+	void Note(int64_t t_ms, const char* path, int64_t offset,
+	          uint64_t size, int64_t result,
+	          uint32_t kind) noexcept {
+		++total;
+		if (count >= kCap) {
+			++suppressed;
+			return;
+		}
+		recs[count] = {t_ms, offset, size, result,
+		               Intern(path), kind};
+		++count;
+	}
+};
+// Unresolved-stub census (#346 rider): per-name count +
+// first/last; runtimeLinker prints first 1024 calls only.
+struct StubCensus {
+	static constexpr uint32_t kCap     = 512;
+	static constexpr uint32_t kNameLen = 128;
+	char     names[kCap][kNameLen] {};
+	uint64_t counts[kCap] {};
+	int64_t  first_ms[kCap] {};
+	int64_t  last_ms[kCap] {};
+	uint32_t count    = 0;
+	uint64_t total    = 0;
+	uint64_t overflow = 0;
+	void Note(const char* name, int64_t t_ms) noexcept {
+		++total;
+		if (name == nullptr) {
+			name = "<null>";
+		}
+		for (uint32_t i = 0; i < count; i++) {
+			if (IoCensusState::PathEq(names[i], name)) {
+				++counts[i];
+				last_ms[i] = t_ms;
+				return;
+			}
+		}
+		if (count >= kCap) {
+			++overflow;
+			return;
+		}
+		IoCensusState::PathCopy(names[count], name);
+		counts[count]   = 1;
+		first_ms[count] = t_ms;
+		last_ms[count]  = t_ms;
+		++count;
+	}
+};
+inline IoReadRing  g_io_read_ring;
+inline StubCensus  g_stub_census;
+inline uint64_t IoReadRingTotal() noexcept {
+	return g_io_read_ring.total;
+}
+inline uint32_t IoReadRingKept() noexcept {
+	return g_io_read_ring.count;
+}
+inline uint64_t IoReadRingSuppressed() noexcept {
+	return g_io_read_ring.suppressed;
+}
+inline uint64_t StubCensusTotal() noexcept {
+	return g_stub_census.total;
+}
+inline uint32_t StubCensusNames() noexcept {
+	return g_stub_census.count;
+}
+inline uint64_t StubCensusOverflow() noexcept {
+	return g_stub_census.overflow;
+}
+inline TScanState  g_tscan;
+inline std::mutex  g_tscan_mutex;
+[[nodiscard]] inline bool TScanOn() noexcept {
+	static const bool on =
+	    IoCensusEnvOn(std::getenv("KYTY_MAGENTA_TSCAN"));
+	return on;
+}
+inline void IoCensusKernelRead(const char* path,
+                               int64_t offset, uint64_t size,
+                               int64_t result, uint32_t kind) {
+	if (!TScanOn()) {
+		return;
+	}
+	std::lock_guard lock {g_io_census_mutex};
+	g_io_read_ring.Note(IoCensusNowMs(), path, offset, size,
+	                    result, kind);
+}
+inline void StubCensusNote(const char* name) {
+	if (!TScanOn()) {
+		return;
+	}
+	std::lock_guard lock {g_io_census_mutex};
+	g_stub_census.Note(name, IoCensusNowMs());
+}
+
+// Board-episode-forced g62 bind_draw witness (#315 outfix346):
 // #314 fmtcode 9 worked (drawpoll found=1 found_via=id
 // id_fmtcode=9, enqueue bind_draw size=2048 fmtcode=9
 // idmatch=1 forced=1) but only 5 g62 enqueues landed all
@@ -4556,7 +4830,7 @@ struct PanelTraceG62EpisodeForceState {
 };
 
 
-// Atlas/board-tex content witness (#319 outfix345): #318 branch 2
+// Atlas/board-tex content witness (#319 outfix346): #318 branch 2
 // -- PS descriptor state acquitted (tex/desc/sampler hashes identical
 // eps1-3, variants 12/120/192); the only unacquitted content surfaces
 // sampled by board_composite are s5 1024x1024 guest fmt 174 (kBc3Srgb,
@@ -4637,7 +4911,7 @@ inline uint64_t PanelTraceRequestBoardTexDraw() noexcept {
 
 
 // Buffer census lane (#316, kept as control in #317
-// outfix345; content witness core below the census):
+// outfix346; content witness core below the census):
 // #315 branch 2 -- episode-tied g62 burst dumps (4 episodes
 // x3) decoded as a sequential index table only (108 entries
 // game 1, hash 0xd80ac658736bb725; 180 entries game 2), so
@@ -4837,7 +5111,7 @@ struct PanelTraceOutFix332State {
 }
 
 
-// Descriptor-buffer content witness (#317 outfix345):
+// Descriptor-buffer content witness (#317 outfix346):
 // #316 branch 1 -- the board_composite draw is vertex-less
 // (vb_num=0 attr_num=0, indexed prim=4, instance=1, index
 // counts 12/120/192 = 2/20/32 quads) and its vertex-stage
@@ -5030,7 +5304,7 @@ struct PanelTraceOutFix332WitnessState {
 }
 
 
-// PS/sampler/RT state witness (#318 outfix345):
+// PS/sampler/RT state witness (#318 outfix346):
 // #317 branch 2 -- v0.0/v0.1/v0.2 decode as overlapping
 // views of static vertex geometry+UV (hashes identical
 // eps1-3, zero zeroed records), so the ranges are
@@ -5200,7 +5474,7 @@ PanelTraceOutFix332PsReasonName(
 	return "none";
 }
 
-// Big descriptor-buffer content witness (#320 outfix345):
+// Big descriptor-buffer content witness (#320 outfix346):
 // #319 verdict boards 152 defective / 0 clean -- all 10
 // composite tex slots named and acquitted as the row-logo
 // source (s5 halftone, s6 splash in-episode). Remaining
@@ -5442,7 +5716,7 @@ struct PanelTraceOutFix332BigState {
 	}
 };
 
-// GPU-side v0.4 witness (#321 outfix345): #320 verdict
+// GPU-side v0.4 witness (#321 outfix346): #320 verdict
 // boards 157 defective / 0 clean -- v0.4 (25600000 B,
 // vertex-stage descriptor slot 4) all-zero in guest CPU
 // backing at all 15 evals (5 episodes x 3), v0.3 a live
@@ -6482,7 +6756,7 @@ struct PanelTraceOut332CandState {
 	}
 };
 
-// Exact-extent scene/mid discriminator (#327 outfix345):
+// Exact-extent scene/mid discriminator (#327 outfix346):
 // #326 verdict branch 2 in substance (3 complete + 3 late
 // episodes, gate=1, learned_complete=1, zero lane overflow
 // at eval3, writer lists complete with only the known set,

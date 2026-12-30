@@ -177,6 +177,19 @@ inline std::atomic<bool> g_shader_native_pkrtz {false};
 	return enabled;
 }
 
+// Codegen fix (KYTY_MED3_NAN, Faceoff 326a38509): under KYTY_FAST_MINMAX, V_MED3 with a NaN
+// source must return MIN3 of its sources like the hardware; the NMin/NMax sequence alone
+// returns the upper bound of clamps written as med3(max, x, min), which stored 65504 instead
+// of 0 in NHL 27's reflection resolve (white sparks, grainy NHL crest). Default on (inert
+// without KYTY_FAST_MINMAX); KYTY_MED3_NAN=0 opts out. Read once per process.
+[[nodiscard]] inline bool ShaderMed3Nan() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_MED3_NAN");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
 // Codegen experiment (KYTY_SKIP_BOUNDS_CHECKS=1): scalar buffer reads (s_buffer_load) skip the
 // explicit per-dword bounds check and rely on robustBufferAccess2, which returns zero for dwords
 // outside the bound range just like the check. Only active when the device runs with

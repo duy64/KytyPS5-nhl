@@ -110,6 +110,31 @@ uint32_t LoopCapValue() {
 	return cap;
 }
 
+// NHL 27's hair rasterizer (compute shader ea94f09b2981eb43) can get bad input at a scene change. One of its
+// loops then runs until the loop budget ends it: 65536 passes (cfgGlobal KYTY_DBG_LOOP_CAP), 177 ms of card
+// time a frame, 5 fps for up to 10 s. A healthy run needs about 190 passes, so this one shader gets a smaller
+// budget (Faceoff 238355b, adapted to the emitter: our tree already special-cases this hash, and the budget
+// is chosen where it is emitted, so it also applies when the global cap is off).
+// KYTY_HAIR_LOOP_LIMIT=<passes> (default 1024, 0 = off).
+uint32_t LoopBudgetFor(uint64_t shader_hash) {
+	static const uint32_t hair = [] {
+		const char* v = std::getenv("KYTY_HAIR_LOOP_LIMIT");
+		return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 1024u;
+	}();
+	const uint32_t cap = LoopCapValue();
+	if (shader_hash == 0xea94f09b2981eb43ULL && hair != 0 && (cap == 0 || hair < cap)) {
+		static bool logged = false;
+		if (!logged) {
+			logged = true;
+			std::printf("NHL27HAIRLOOP hash=%016llx cap=%u limit=%u\n",
+			            static_cast<unsigned long long>(shader_hash), cap, hair);
+			std::fflush(stdout);
+		}
+		return hair;
+	}
+	return cap;
+}
+
 bool IsLoopMergeBlock(const IR::Program& program, const IR::Block* target) {
 	return target != nullptr && std::ranges::any_of(program.blocks, [&](const IR::Block* other) {
 		return other->terminator.loop_header && other->terminator.merge_block == target;
@@ -1181,7 +1206,7 @@ void EmitProgram(EmitterState& state) {
 			                          lane.scratch_u32_variable, spv::StorageClassFunction);
 		}
 	}
-	if (LoopCapValue() != 0) {
+	if (LoopBudgetFor(state.program.shader_hash) != 0) {
 		state.loop_budget_variable = state.builder.AllocateId();
 		state.builder.AddFunction(spv::OpVariable,
 		                          TypePointer(state, spv::StorageClassFunction, TypeU32(state)),
@@ -1198,7 +1223,7 @@ void EmitProgram(EmitterState& state) {
 	}
 	if (state.loop_budget_variable != 0) {
 		state.builder.AddFunction(spv::OpStore, state.loop_budget_variable,
-		                          ConstantU32(state, LoopCapValue()));
+		                          ConstantU32(state, LoopBudgetFor(state.program.shader_hash)));
 	}
 	if (state.lds_storage_class == spv::StorageClassStorageBuffer && state.lds_variable != 0) {
 		const auto group_x = EmitInputComponentU32(state, IR::StageInputKind::WorkgroupId, 0);

@@ -211,6 +211,7 @@ private:
 	void                      UntrackImageTail(ImageId id);
 	void                      MarkAsMaybeDirty(ImageId id, Image& image);
 	void                      TrackImageDownload(ImageId id, Image& image, bool storage);
+	void                      TrackTinyDownload(ImageId id, const Image& image, bool storage) noexcept;
 	[[nodiscard]] static bool SameBacking(const ImageInfo& cached, const ImageInfo& requested,
 	                                      bool exact_format);
 	[[nodiscard]] static BindingType UploadBinding(const Image& image);
@@ -304,11 +305,15 @@ private:
 
 	Common::LeastRecentlyUsedCache<ImageId, uint64_t> m_lru_cache;
 	std::unordered_set<ImageId>                       m_download_images;
+	std::unordered_set<ImageId>                       m_download_tiny;
+	std::atomic<bool>                                 m_tiny_pending {false};
 	std::atomic<bool>                                 m_still_pending {false};
 	// NHL27RBENROL, per window: enrolled binds by format and size, downloads, label drains.
 	std::map<uint64_t, uint32_t>                      m_rb_images;
 	uint32_t                                          m_rb_rule      = 0;
 	uint32_t                                          m_rb_flag      = 0;
+	uint32_t                                          m_rb_tiny      = 0;
+	uint32_t                                          m_rb_tiny_downloads = 0;
 	uint32_t                                          m_rb_downloads = 0;
 	uint32_t                                          m_rb_label     = 0;
 	uint64_t                                          m_rb_drain_ns  = 0;
@@ -322,6 +327,7 @@ private:
 	uint64_t         m_image_set_epoch        = 0;
 	bool             m_readback_linear_images = false;
 	bool             m_readback_stills        = false;
+	bool             m_readback_tiny          = false;
 	// Set while an overlap/alias resolution frees an image; only those frees write back.
 	bool             m_alias_free_in_progress = false;
 	std::atomic<uint64_t> m_generation {0};

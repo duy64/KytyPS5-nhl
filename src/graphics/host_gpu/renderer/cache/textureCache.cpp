@@ -97,6 +97,12 @@ constexpr uint64_t NumFramesBeforeRemoval = 32;
 // Largest GPU-written tiled image (in texels) that is written back to guest memory on submit.
 constexpr uint64_t SmallTiledReadbackTexels = 64 * 64;
 
+// KYTY_READBACK_TINY=0: compute-written images of a few texels are not written back to guest memory.
+bool ReadbackTinyEnabled() {
+	const char* value = std::getenv("KYTY_READBACK_TINY");
+	return value == nullptr || value[0] != '0';
+}
+
 // KYTY_READBACK_STILLS=0 leaves large linear images to --readback-linear-images.
 bool ReadbackStillsEnabled() {
 	const char* value = std::getenv("KYTY_READBACK_STILLS");
@@ -194,7 +200,8 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
       m_buffer_cache(buffer_cache),
       m_readback_linear_images(Config::ReadbackLinearImagesEnabled()),
       m_readback_tiled_images(Config::ReadbackTiledImagesEnabled()),
-	m_readback_stills(ReadbackStillsEnabled()) {
+	m_readback_stills(ReadbackStillsEnabled()),
+      m_readback_tiny(ReadbackTinyEnabled()) {
 	if (m_graphics.CanReportMemoryUsage()) {
 		constexpr int64_t GiB = 1024ll * 1024 * 1024;
 		const auto        budget =
@@ -478,6 +485,7 @@ void TextureCache::DeleteImage(ImageId id) {
 		EXIT("TextureCache: deleting a GPU-modified image without resolving its contents\n");
 	}
 	m_download_images.erase(id);
+	m_download_tiny.erase(id);
 	if (image->info.metadata.kind == ImageMetadataKind::Htile) {
 		m_surface_metas.erase(image->info.metadata.range.address);
 	}
@@ -737,7 +745,44 @@ bool IsLargeLinear(const ImageInfo& info) {
 	return !info.IsTiled() && ImageTexels(info) >= LargeLinearReadbackTexels;
 }
 
+// One mip, one layer, one sample, at most 2x2 texels.
+[[nodiscard]] bool IsTinySingle(const ImageInfo& info) {
+	return info.resources.levels == 1 && info.resources.layers == 1 && info.samples == 1 &&
+	       ImageTexels(info) <= 4;
+}
+
+// NHL 27 copies the average brightness of the picture to a linear 1x1 image each frame, and its CPU
+// sets the exposure from it: without the write-back the exposure runs on a stale value and scenes
+// render with the wrong brightness (white outdoors in Faceoff's NHL Ones repro; a stale bright
+// reading darkens indoors). A function of its own so TrackImageDownload keeps its profile. Tiny
+// images get their own set, drained in ProcessDownloadImages ahead of the linear/tiled gate (both
+// default off, so sharing m_download_images would enroll and never download).
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+void TextureCache::TrackTinyDownload(ImageId id, const Image& image, bool storage) noexcept {
+	const auto& info = image.info;
+	if (!storage || !m_readback_tiny || info.data.address == 0 || info.IsTiled() ||
+	    !IsTinySingle(info) || !image.IsGpuModified()) {
+		return;
+	}
+	static std::unordered_set<uint64_t> seen;
+	if (seen.size() < 16 && seen.insert(info.data.address).second) {
+		std::printf("NHL27READBACKTINY: addr=0x%llx fmt=%s %ux%u%c",
+		            static_cast<unsigned long long>(info.data.address),
+		            vk::to_string(info.pixel_format).c_str(), info.extent.width, info.extent.height,
+		            10);
+		std::fflush(stdout);
+	}
+	m_download_tiny.insert(id);
+	m_tiny_pending.store(true, std::memory_order_relaxed);
+	m_rb_tiny++;
+}
+
 void TextureCache::TrackImageDownload(ImageId id, Image& image, bool storage) {
+	TrackTinyDownload(id, image, storage);
 	// Small tiled targets are written back too: games read GPU results such as reductions and
 	// simulation state from them on the CPU (PPSA04263 keeps the origin of its ocean wave grid
 	// in a 1x1 R32G32 target, and its water physics read it to sample the wave heights).
@@ -2814,7 +2859,9 @@ bool TextureCache::PublishPendingStills() {
 void TextureCache::LogReadbackWindow() {
 	static auto last = std::chrono::steady_clock::now();
 	const auto  now  = std::chrono::steady_clock::now();
-	if (now - last < std::chrono::seconds(5) || (m_rb_images.empty() && m_rb_downloads == 0)) {
+	if (now - last < std::chrono::seconds(5) ||
+	    (m_rb_images.empty() && m_rb_downloads == 0 && m_rb_tiny == 0 &&
+	     m_rb_tiny_downloads == 0)) {
 		return;
 	}
 	last = now;
@@ -2827,13 +2874,13 @@ void TextureCache::LogReadbackWindow() {
 			       std::to_string(binds);
 		}
 	}
-	std::printf("NHL27RBENROL: flip=%llu rule=%u flag=%u downloads=%u label=%u drain_ms=%.1f sizes=%u%s\n",
+	std::printf("NHL27RBENROL: flip=%llu rule=%u flag=%u tiny=%u tinydl=%u downloads=%u label=%u drain_ms=%.1f sizes=%u%s\n",
 	            static_cast<unsigned long long>(BufferCache::PerfFlipCount()), m_rb_rule, m_rb_flag,
-	            m_rb_downloads, m_rb_label, static_cast<double>(m_rb_drain_ns) / 1e6,
+	            m_rb_tiny, m_rb_tiny_downloads, m_rb_downloads, m_rb_label, static_cast<double>(m_rb_drain_ns) / 1e6,
 	            static_cast<uint32_t>(m_rb_images.size()), top.c_str());
 	std::fflush(stdout);
 	m_rb_images.clear();
-	m_rb_rule = m_rb_flag = m_rb_downloads = m_rb_label = 0;
+	m_rb_rule = m_rb_flag = m_rb_tiny = m_rb_tiny_downloads = m_rb_downloads = m_rb_label = 0;
 	m_rb_drain_ns = 0;
 }
 
@@ -3123,10 +3170,26 @@ void TextureCache::RunGarbageCollector() {
 }
 
 void TextureCache::ProcessDownloadImages() {
-	if (!m_readback_linear_images && !m_readback_tiled_images) {
+	const bool tiny_pending = m_tiny_pending.load(std::memory_order_relaxed);
+	if (!tiny_pending && !m_readback_linear_images && !m_readback_tiled_images) {
 		return;
 	}
 	std::scoped_lock lock {m_lock};
+	if (tiny_pending) {
+		m_tiny_pending.store(false, std::memory_order_relaxed);
+		for (const auto id: m_download_tiny) {
+			const auto owner = m_slot_images.try_get(id);
+			if (owner != nullptr && owner->registered && owner->IsGpuModified() &&
+			    DownloadImageMemory(id)) {
+				m_rb_tiny_downloads++;
+			}
+		}
+		m_download_tiny.clear();
+	}
+	if (!m_readback_linear_images && !m_readback_tiled_images) {
+		LogReadbackWindow();
+		return;
+	}
 	for (const auto id: m_download_images) {
 		const auto owner = m_slot_images.try_get(id);
 		if (owner != nullptr && owner->registered && owner->IsGpuModified()) {

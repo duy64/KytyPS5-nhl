@@ -1488,6 +1488,7 @@ private:
 		const auto         process           = GetCurrentProcess();
 		for (const auto& [guest_start, guest_end]: regions) {
 			auto next_addr = guest_start;
+			int  retries   = 0;
 			while (next_addr < guest_end) {
 				MEMORY_BASIC_INFORMATION info {};
 				if (VirtualQuery(reinterpret_cast<const void*>(next_addr), &info, sizeof(info)) == 0) {
@@ -1507,6 +1508,19 @@ private:
 					    process, reinterpret_cast<void*>(reserve_start), reserve_end - reserve_start,
 					    MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
 					if (reinterpret_cast<uint64_t>(ptr) != reserve_start) {
+						// Another thread (the graphics driver, an overlay) can take a piece of the span between the
+						// look and the reservation (Faceoff 0f811b9, seen 2026-12-29: the game closed at the
+						// start). Look again: continue re-queries the same next_addr.
+						const auto error = GetLastError();
+						if (ptr == nullptr && retries < 100) {
+							retries++;
+							std::printf("NHL27GUESTVA retry %d base=0x%016llx error=%lu\n", retries,
+							            static_cast<unsigned long long>(reserve_start),
+							            static_cast<unsigned long>(error));
+							std::fflush(stdout);
+							Sleep(retries < 10 ? 1 : 20);
+							continue;
+						}
 						EXIT("failed to reserve guest address space at 0x%016" PRIx64
 						     ", size 0x%016" PRIx64 "\n",
 						     reserve_start, reserve_end - reserve_start);

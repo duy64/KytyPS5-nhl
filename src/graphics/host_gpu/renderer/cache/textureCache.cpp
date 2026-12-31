@@ -51,6 +51,47 @@ namespace {
 	return enabled;
 }
 
+// Faceoff 22cadd06 + d1da5634: up to 128x128 a D32 depth plane and an S8 stencil plane both
+// fill one 64 KiB block, so a depth target can match another depth's stencil range.
+// AssociateStencil must not adopt such a depth target as a stencil plane (it could not be
+// drawn to again, and its own stencil planes lost their owner), and DeleteImage must free
+// the stencil planes of an image that is itself a plane. Default on; KYTY_STENCIL_PLANE=0
+// restores the old behaviour in both places.
+[[nodiscard]] bool StencilPlaneGuardEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_STENCIL_PLANE");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+enum class StencilPlaneFiring : int { RejectDepthAsPlane, FreeNestedPlanes };
+
+// Proving lines (not in Faceoff): NHL27STENCIL applied prints once on the first stencil
+// association, so a completed session proves the guard was live even if it never had to
+// fire. Each firing is counted and logged at power-of-two counts, bounding volume to
+// ~log2(firings) lines however often AssociateStencil runs.
+void StencilPlaneLogApplied() {
+	static std::atomic<bool> logged {false};
+	if (!logged.exchange(true, std::memory_order_relaxed)) {
+		std::printf("NHL27STENCIL applied guard=1\n");
+		std::fflush(stdout);
+	}
+}
+
+void StencilPlaneLogFiring(StencilPlaneFiring firing) {
+	static std::atomic<uint64_t> counts[2] {};
+	auto&                        counter = counts[static_cast<int>(firing)];
+	const uint64_t               count   = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+	if ((count & (count - 1)) == 0) {
+		std::printf("NHL27STENCIL %s count=%llu\n",
+		            firing == StencilPlaneFiring::RejectDepthAsPlane ? "reject-depth-as-plane"
+		                                                             : "free-nested-planes",
+		            static_cast<unsigned long long>(count));
+		std::fflush(stdout);
+	}
+}
+
 
 constexpr uint64_t NumFramesBeforeRemoval = 32;
 // Largest GPU-written tiled image (in texels) that is written back to guest memory on submit.
@@ -420,7 +461,14 @@ void TextureCache::DeleteImage(ImageId id) {
 	}
 	if (image->depth_id) {
 		std::erase(m_slot_images[image->depth_id].stencil_ids, id);
-	} else if (image->stencil_associated) {
+	}
+	// Not an else: a plane that owns planes itself must not leave them behind with a deleted
+	// owner, which stops the emulator at their next use. AssociateStencil no longer makes
+	// such an image. KYTY_STENCIL_PLANE=0 keeps the old else-if behaviour.
+	if (image->stencil_associated && (!image->depth_id || StencilPlaneGuardEnabled())) {
+		if (image->depth_id) {
+			StencilPlaneLogFiring(StencilPlaneFiring::FreeNestedPlanes);
+		}
 		// Detach first: deleting each association also unlinks it from its depth owner.
 		for (const auto association: std::exchange(image->stencil_ids, {})) {
 			FreeImage(association);
@@ -1814,14 +1862,26 @@ ImageId TextureCache::AssociateStencil(ImageId depth_id, GuestRange stencil) {
 	if (!depth.info.IsDepth() || !depth.info.HasStencil()) {
 		EXIT("TextureCache: stencil association requires a depth/stencil image\n");
 	}
+	if (StencilPlaneGuardEnabled()) {
+		StencilPlaneLogApplied();
+	}
 
 	ImageId association {};
 	for (const auto id: FindImagesInRegion(stencil.address, stencil.size, false)) {
 		const auto owner = m_slot_images.try_get(id);
-		if (owner != nullptr && owner->info.data == stencil &&
-		    owner->info.extent == depth.info.extent) {
-			association = id;
+		if (owner == nullptr || owner->info.data != stencil ||
+		    owner->info.extent != depth.info.extent) {
+			continue;
 		}
+		// Never a depth image that is no plane yet: up to 128x128 a D32 and an S8 plane fill
+		// the same 64 KiB block, so a depth target of the game can match here. As a plane it
+		// could not be drawn to again, and its own stencil planes lost their owner. The depth
+		// asking for a stencil then gets a plane of its own below.
+		if (owner->info.IsDepth() && !owner->depth_id && StencilPlaneGuardEnabled()) {
+			StencilPlaneLogFiring(StencilPlaneFiring::RejectDepthAsPlane);
+			continue;
+		}
+		association = id;
 	}
 	if (!association) {
 		ImageInfo info {};

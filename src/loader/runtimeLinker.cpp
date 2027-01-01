@@ -1760,13 +1760,25 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	// Guest code has no Windows stack probes and may jump over the guard page. Module
 	// initializers execute on the host stack too, so grow it before calling any guest code.
-	size_t expanded_size = 0;
-	while (expanded_size < static_cast<size_t>(768) * 1024) {
-		sys_dbg_stack_info_t stack {};
-		SysStackUsage(stack);
-		*reinterpret_cast<uint32_t*>(stack.guard_addr) = 0;
-		expanded_size += stack.guard_size;
+	// Faceoff 479179e: touch every page top-down; the old loop touched only
+	// the lowest page of each three-page guard block, leaving guard pages
+	// inside the stack that killed the process (0x80000001) when another
+	// thread wrote there first. KYTY_STACK_GUARD=0 restores the old loop.
+	const char* stack_guard_env = std::getenv("KYTY_STACK_GUARD");
+	if (stack_guard_env != nullptr && std::strcmp(stack_guard_env, "0") == 0) {
+		size_t expanded_size = 0;
+		while (expanded_size < static_cast<size_t>(768) * 1024) {
+			sys_dbg_stack_info_t stack {};
+			SysStackUsage(stack);
+			*reinterpret_cast<uint32_t*>(stack.guard_addr) = 0;
+			expanded_size += stack.guard_size;
+		}
+		std::printf("NHL27STACKGUARD mode=legacy pages=0 size=786432\n");
+	} else {
+		SysGrowStack(static_cast<size_t>(768) * 1024);
+		std::printf("NHL27STACKGUARD mode=grow pages=192 size=786432\n");
 	}
+	std::fflush(stdout);
 #endif
 
 	// The runtime automatically loads libc; other PRXs are requested by the application.

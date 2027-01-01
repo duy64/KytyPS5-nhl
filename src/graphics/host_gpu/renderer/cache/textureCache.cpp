@@ -43,6 +43,42 @@
 namespace Libs::Graphics {
 
 namespace {
+// VRAM residency (NHL27VRAMRES): on cards whose heap budget exceeds the 8 GiB
+// threshold, align the texture GC trigger with the pressure level (the buffer
+// cache already triggers there) instead of (budget - 8 GiB) / 2, which on a
+// 24 GiB card is 8 GiB -- inside NHL 27's normal 8-9 GiB usage, so normal-tier
+// eviction (idle age ~1 s) churns images all session despite ~15 GiB free.
+// KYTY_VRAM_RESIDENCY=0 restores the old trigger; KYTY_VRAM_TRIGGER_GIB=N
+// overrides the trigger (clamped to the budget). Cards at or below 8 GiB are
+// unchanged. Pressure/critical tiers are untouched and remain the OOM guard.
+[[nodiscard]] bool VramResidencyEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_VRAM_RESIDENCY");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled;
+}
+
+[[nodiscard]] uint64_t VramResidencyTrigger(int64_t budget, int64_t threshold,
+                                            uint64_t pressure) {
+	constexpr int64_t GiB = 1024ll * 1024 * 1024;
+	const auto        legacy =
+	    static_cast<uint64_t>(std::max<int64_t>((budget - threshold) / 2, 0));
+	if (const char* value = std::getenv("KYTY_VRAM_TRIGGER_GIB"); value != nullptr) {
+		const int64_t gib = std::atoll(value);
+		return static_cast<uint64_t>(std::clamp<int64_t>(gib * GiB, 0, budget));
+	}
+	if (!VramResidencyEnabled() || budget <= threshold) {
+		return legacy;
+	}
+	return pressure;
+}
+
+std::atomic<uint64_t> g_vramres_gc_frees {0};
+std::atomic<uint64_t> g_vramres_gc_run {0};
+std::atomic<uint64_t> g_vramres_gc_skipped {0};
+std::atomic<uint64_t> g_vramres_peak_used {0};
+
 [[nodiscard]] bool DepthGrowRecreate() {
 	static const bool enabled = [] {
 		const char* value = std::getenv("KYTY_DEPTH_GROW_RECREATE");
@@ -211,7 +247,12 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
 		    std::max<int64_t>(std::min(budget - 6 * threshold / 10, budget - GiB), GiB + GiB / 2));
 		m_critical_gc_memory = static_cast<uint64_t>(
 		    std::max<int64_t>(std::min(budget - 2 * threshold / 10, budget - GiB / 2), 3 * GiB));
-		m_trigger_gc_memory = static_cast<uint64_t>(std::max<int64_t>((budget - threshold) / 2, 0));
+		m_trigger_gc_memory = VramResidencyTrigger(budget, threshold, m_pressure_gc_memory);
+		std::printf("NHL27VRAMRES: budget_mib=%" PRIu64 " trigger_mib=%" PRIu64
+		            " pressure_mib=%" PRIu64 " critical_mib=%" PRIu64 " residency=%d\n",
+		            static_cast<uint64_t>(budget) >> 20, m_trigger_gc_memory >> 20,
+		            m_pressure_gc_memory >> 20, m_critical_gc_memory >> 20,
+		            VramResidencyEnabled() ? 1 : 0);
 	}
 }
 
@@ -3080,9 +3121,29 @@ void TextureCache::RunGarbageCollector() {
 		m_total_used_memory = m_graphics.GetDeviceMemoryUsage();
 	}
 	BufferCache::PerfSetMemoryUsage(m_total_used_memory, m_trigger_gc_memory, 0);
+	{
+		uint64_t peak = g_vramres_peak_used.load(std::memory_order_relaxed);
+		while (m_total_used_memory > peak &&
+		       !g_vramres_peak_used.compare_exchange_weak(peak, m_total_used_memory,
+		                                                  std::memory_order_relaxed)) {
+		}
+		if ((tick & 16383u) == 0 && tick != 0) {
+			std::printf("NHL27VRAMRES: used_mib=%" PRIu64 " peak_mib=%" PRIu64
+			            " trigger_mib=%" PRIu64 " gc_frees=%" PRIu64 " gc_run=%" PRIu64
+			            " gc_skipped=%" PRIu64 "\n",
+			            m_total_used_memory >> 20,
+			            g_vramres_peak_used.load(std::memory_order_relaxed) >> 20,
+			            m_trigger_gc_memory >> 20,
+			            g_vramres_gc_frees.load(std::memory_order_relaxed),
+			            g_vramres_gc_run.load(std::memory_order_relaxed),
+			            g_vramres_gc_skipped.load(std::memory_order_relaxed));
+		}
+	}
 	if (m_total_used_memory < m_trigger_gc_memory) {
+		g_vramres_gc_skipped.fetch_add(1, std::memory_order_relaxed);
 		return;
 	}
+	g_vramres_gc_run.fetch_add(1, std::memory_order_relaxed);
 	const auto collect = [&](bool allow_aggressive) {
 		bool           pressured  = m_total_used_memory >= m_pressure_gc_memory;
 		bool           aggressive = allow_aggressive && m_total_used_memory >= m_critical_gc_memory;
@@ -3151,6 +3212,7 @@ void TextureCache::RunGarbageCollector() {
 				}
 			}
 			BufferCache::PerfCount(BufferCache::PerfEvent::ImageGcFree);
+			g_vramres_gc_frees.fetch_add(1, std::memory_order_relaxed);
 			FreeImage(id);
 			Common::DebugCounters::Add(Common::DebugCounters::Counter::TextureEvictions);
 			if (m_total_used_memory < m_critical_gc_memory && aggressive) {

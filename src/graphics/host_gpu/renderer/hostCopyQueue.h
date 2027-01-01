@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <thread>
@@ -57,6 +59,8 @@ public:
 	// Producer: queues a call of function(argument) on the copy thread, in order with the copies.
 	void Call(void (*function)(void*), void* argument) {
 		m_pending.jobs[m_pending.count++] = {argument, nullptr, 0, function};
+		m_calls_end                       = m_queued + m_pending.count;
+		m_calls++;
 		if (m_pending.count == BatchSize) {
 			(void)Flush();
 		}
@@ -79,15 +83,27 @@ public:
 	void WaitFor(uint64_t count) noexcept { m_completed.WaitFor(count); }
 	// Producer: waits until every queued copy completed. The copies not handed over yet are done
 	// here (the copy thread, mostly idle by then, would have to wake for them), unless they include
-	// a call, which runs in order on the copy thread. They are independent of the earlier copies:
-	// each writes its own destination.
+	// a call or one is still to run on the copy thread: the calls protect pages, and a page copied
+	// before its protection loses a write in between. They are independent of the earlier copies:
+	// each writes its own destination. KYTY_HOSTCOPY_ORDER=0 is the old way (only the pending
+	// batch is checked for a call).
 	void Drain() {
+		static const bool order_guard = [] {
+			const char* value = std::getenv("KYTY_HOSTCOPY_ORDER");
+			return value == nullptr || value[0] != '0' || value[1] != '\0';
+		}();
+		m_drains++;
 		if (m_pending.count != 0) {
-			bool calls = false;
+			bool pending_call = false;
 			for (size_t i = 0; i < m_pending.count; i++) {
-				calls = calls || m_pending.jobs[i].function != nullptr;
+				pending_call = pending_call || m_pending.jobs[i].function != nullptr;
 			}
-			if (!calls) {
+			const bool queued_call = order_guard && m_completed.Load() < m_calls_end;
+			if (!pending_call && queued_call) {
+				m_deferred++;
+			}
+			if (!pending_call && !queued_call) {
+				m_inline++;
 				for (size_t i = 0; i < m_pending.count; i++) {
 					const auto& job = m_pending.jobs[i];
 					std::memcpy(job.destination, job.source, job.size);
@@ -98,6 +114,18 @@ public:
 		const auto queued = Flush();
 		if (m_completed.Load() != queued) {
 			m_completed.WaitFor(queued);
+		}
+		if (m_drains == 1 || m_drains % 100000 == 0) {
+			std::printf("NHL27HOSTCOPY mode=%s drains=%llu inline=%llu deferred=%llu calls=%llu "
+			            "calls_end=%llu completed=%llu\n",
+			            order_guard ? "order" : "legacy",
+			            static_cast<unsigned long long>(m_drains),
+			            static_cast<unsigned long long>(m_inline),
+			            static_cast<unsigned long long>(m_deferred),
+			            static_cast<unsigned long long>(m_calls),
+			            static_cast<unsigned long long>(m_calls_end),
+			            static_cast<unsigned long long>(m_completed.Load()));
+			std::fflush(stdout);
 		}
 	}
 
@@ -144,7 +172,12 @@ private:
 	Common::ProgressCounter  m_completed;
 	// Producer side.
 	alignas(64) Batch m_pending;
-	uint64_t    m_queued = 0;
+	uint64_t    m_queued    = 0;
+	uint64_t    m_calls_end = 0; // the number of queued jobs up to the last call
+	uint64_t    m_calls     = 0;
+	uint64_t    m_drains    = 0;
+	uint64_t    m_inline    = 0;
+	uint64_t    m_deferred  = 0;
 	std::thread m_thread;
 };
 

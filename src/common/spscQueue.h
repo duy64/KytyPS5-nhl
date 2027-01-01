@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -28,15 +29,35 @@ inline void SpinPause() noexcept {
 #endif
 }
 
+// The spin time on this PC (threads.cpp): 100 us, or 20 us with 12 logical CPUs or fewer. There the
+// spinning stages take the cores that the game's own threads need. 0 logical CPUs (no answer) is
+// treated as a big PC, as upstream.
+inline uint32_t HelperSleepMicrosForLogical(uint32_t logical) noexcept {
+	return logical != 0 && logical <= 12 ? 20 : 100;
+}
+
+uint32_t DefaultSpinMicros() noexcept;
+
+// Verdict counters: how many spin waits started, and how many spent the whole budget and fell back
+// to a kernel wait. Only touched once per wait, never per pause.
+alignas(64) inline std::atomic<uint64_t> g_helper_spin_waits {0};
+alignas(64) inline std::atomic<uint64_t> g_helper_spin_exhausted {0};
+
 // How long a pipeline thread spins on an empty or full handoff before it falls back to a kernel
-// wait: KYTY_GPU_SPIN_US microseconds, 2 ms by default. Within a busy frame the stages never
-// wait that long, so they never enter the kernel; an idle stage stops burning its core.
+// wait: KYTY_GPU_SPIN_US microseconds, else DefaultSpinMicros(). Short waits stay out of the
+// kernel; an idle stage stops burning its core. KYTY_GPU_SPIN_US=2000 is the old behaviour.
 inline std::chrono::nanoseconds SpinBudget() noexcept {
 	static const auto budget = [] {
-		uint64_t micros = 2000;
+		const uint32_t default_micros = DefaultSpinMicros();
+		uint64_t       micros         = default_micros;
+		const char*    source         = "default";
 		if (const char* value = std::getenv("KYTY_GPU_SPIN_US"); value != nullptr) {
 			micros = std::strtoull(value, nullptr, 10);
+			source = "env";
 		}
+		std::printf("NHL27HELPERSLEEP spin_us=%llu default_us=%u source=%s\n",
+		            static_cast<unsigned long long>(micros), default_micros, source);
+		std::fflush(stdout);
 		return std::chrono::nanoseconds(micros * 1000u);
 	}();
 	return budget;
@@ -46,7 +67,9 @@ inline std::chrono::nanoseconds SpinBudget() noexcept {
 // gives up once the spin budget is spent. The clock is read every few rounds only.
 class SpinWait {
 public:
-	SpinWait() noexcept: m_budget(SpinBudget()) {}
+	SpinWait() noexcept: m_budget(SpinBudget()) {
+		g_helper_spin_waits.fetch_add(1, std::memory_order_relaxed);
+	}
 
 	// Pauses once more; false once the budget is spent and the caller should sleep.
 	bool Spin() noexcept {
@@ -65,7 +88,19 @@ public:
 			m_start = now;
 			return true;
 		}
-		return now - m_start < m_budget;
+		if (now - m_start < m_budget) {
+			return true;
+		}
+		const auto exhausted = g_helper_spin_exhausted.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (exhausted == 1 || exhausted == 1000 || exhausted % 50000 == 0) {
+			std::printf("NHL27HELPERSLEEP waits=%llu exhausted=%llu spin_us=%lld\n",
+			            static_cast<unsigned long long>(
+			                g_helper_spin_waits.load(std::memory_order_relaxed)),
+			            static_cast<unsigned long long>(exhausted),
+			            static_cast<long long>(m_budget.count() / 1000));
+			std::fflush(stdout);
+		}
+		return false;
 	}
 
 	[[nodiscard]] uint64_t Iterations() const noexcept { return m_iterations; }

@@ -1,8 +1,10 @@
 #include "common/threads.h"
 
 #include "common/assert.h"
+#include "common/spscQueue.h"
 
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <chrono>             // IWYU pragma: keep
 #include <condition_variable> // IWYU pragma: keep
@@ -227,6 +229,25 @@ void Thread::PinCurrent(int logical_cpu) {
 #else
 	(void)logical_cpu;
 #endif
+}
+
+// Helper threads sleep after 100 us without work (20 us with 12 logical CPUs or fewer), not after
+// 2 ms: they kept five to six cores busy with waiting. Faceoff 06ad22c, measured inside one game,
+// two games each: 6 cores / 12 threads at 20 us, 88.3 -> 94.6 and 85.3 -> 91.2 fps, 1.8 cores less
+// work; 8 cores / 16 threads at 100 us, 92.6 -> 97.6 and 86.8 -> 87.7 fps, 1.2 cores less work.
+// Upstream counts the CPUs this process may use (affinity), so a CPU limit sees a small PC; the
+// same count is taken here without the full topology table. KYTY_GPU_SPIN_US=2000 is the old way.
+uint32_t DefaultSpinMicros() noexcept {
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	DWORD_PTR process_cpus = 0;
+	DWORD_PTR system_cpus  = 0;
+	if (::GetProcessAffinityMask(::GetCurrentProcess(), &process_cpus, &system_cpus) != 0 &&
+	    process_cpus != 0) {
+		return HelperSleepMicrosForLogical(
+		    static_cast<uint32_t>(std::popcount(static_cast<uint64_t>(process_cpus))));
+	}
+#endif
+	return HelperSleepMicrosForLogical(std::thread::hardware_concurrency());
 }
 
 void Thread::SleepMicro(uint32_t micros) {

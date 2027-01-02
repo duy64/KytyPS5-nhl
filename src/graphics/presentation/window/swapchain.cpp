@@ -279,7 +279,7 @@ public:
 
 	void                 Create();
 	void                 Recreate(bool surface_lost = false);
-	[[nodiscard]] bool   NeedsResize() const;
+	[[nodiscard]] bool   NeedsResize();
 	[[nodiscard]] Status AcquireNextImage(CommandScheduler& scheduler);
 	[[nodiscard]] bool   PrepareSystemOverlay();
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
@@ -312,6 +312,9 @@ private:
 	vk::Extent2D     m_extent {};
 	// Drawable pixel size observed when this swapchain was created.
 	vk::Extent2D                   m_window_extent {};
+	uint64_t                       m_resize_checks     = 0;
+	uint64_t                       m_resize_suppressed = 0;
+	uint64_t                       m_resize_needed     = 0;
 	std::vector<vk::Image>         m_images;
 	std::vector<vk::ImageView>     m_image_views;
 	std::vector<vk::Semaphore>     m_image_acquired;
@@ -629,10 +632,52 @@ void Swapchain::Recreate(bool surface_lost) {
 	Create();
 }
 
-bool Swapchain::NeedsResize() const {
+bool Swapchain::NeedsResize() {
+	// KYTY_SWAPCHAIN_RESIZE_SYNC=0 is the old way (compare against the size
+	// observed at creation only).
+	static const bool resize_sync = [] {
+		const char* value = std::getenv("KYTY_SWAPCHAIN_RESIZE_SYNC");
+		return value == nullptr || value[0] != '0' || value[1] != '\0';
+	}();
 	Common::LockGuard lock(m_window.mutex);
-	return m_window_extent.width != m_window.graphic_ctx.screen_width ||
-	       m_window_extent.height != m_window.graphic_ctx.screen_height;
+	m_resize_checks++;
+	bool suppressed = false;
+	// The window reported its new size late: the swapchain was already made
+	// with it. At start this is the normal case (made at the size of the
+	// maximized window, the size event comes later). A useless recreate
+	// there locked up the NVIDIA driver (621.14) in vkDestroySwapchainKHR
+	// in about one start of ten: no picture, no end (Faceoff cf80e90).
+	if (resize_sync && m_handle != nullptr &&
+	    m_window.graphic_ctx.screen_width == m_extent.width &&
+	    m_window.graphic_ctx.screen_height == m_extent.height) {
+		suppressed = m_window_extent.width != m_extent.width ||
+		             m_window_extent.height != m_extent.height;
+		if (suppressed) {
+			m_window_extent = m_extent;
+			m_resize_suppressed++;
+		}
+	}
+	const bool needs_resize =
+	    m_window_extent.width != m_window.graphic_ctx.screen_width ||
+	    m_window_extent.height != m_window.graphic_ctx.screen_height;
+	if (needs_resize) {
+		m_resize_needed++;
+	}
+	if (m_resize_checks == 1 || suppressed || needs_resize ||
+	    m_resize_checks % 100000 == 0) {
+		std::printf("NHL27SWAPCHAIN mode=%s decision=%s checks=%llu suppressed=%llu "
+		            "resize=%llu extent=%ux%u window=%ux%u screen=%ux%u\n",
+		            resize_sync ? "sync" : "legacy",
+		            suppressed ? "suppressed" : (needs_resize ? "resize" : "keep"),
+		            static_cast<unsigned long long>(m_resize_checks),
+		            static_cast<unsigned long long>(m_resize_suppressed),
+		            static_cast<unsigned long long>(m_resize_needed), m_extent.width,
+		            m_extent.height, m_window_extent.width, m_window_extent.height,
+		            m_window.graphic_ctx.screen_width,
+		            m_window.graphic_ctx.screen_height);
+		std::fflush(stdout);
+	}
+	return needs_resize;
 }
 
 Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler) {

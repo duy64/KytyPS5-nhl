@@ -112,14 +112,17 @@ uint32_t LoopCapValue() {
 
 // NHL 27's hair rasterizer (compute shader ea94f09b2981eb43) can get bad input at a scene change. One of its
 // loops then runs until the loop budget ends it: 65536 passes (cfgGlobal KYTY_DBG_LOOP_CAP), 177 ms of card
-// time a frame, 5 fps for up to 10 s. A healthy run needs about 190 passes, so this one shader gets a smaller
-// budget (Faceoff 238355b, adapted to the emitter: our tree already special-cases this hash, and the budget
-// is chosen where it is emitted, so it also applies when the global cap is off).
-// KYTY_HAIR_LOOP_LIMIT=<passes> (default 1024, 0 = off).
+// time a frame, 5 fps for up to 10 s. Most healthy runs need about 190 passes, but big curly hair close to
+// the camera needs more than the first limit of 1024: 16x16 blocks of the head were missing in close-ups
+// (Faceoff 14dae01, issue 39; 8192 draws them all, and a bad-input frame can take longer than at 1024 while
+// staying far below the 65536 global cap). This one shader gets the smaller budget (Faceoff 238355b, adapted
+// to the emitter: our tree already special-cases this hash, and the budget is chosen where it is emitted, so
+// it also applies when the global cap is off).
+// KYTY_HAIR_LOOP_LIMIT=<passes> (default 8192, 1024 = legacy, 0 = off).
 uint32_t LoopBudgetFor(uint64_t shader_hash) {
 	static const uint32_t hair = [] {
 		const char* v = std::getenv("KYTY_HAIR_LOOP_LIMIT");
-		return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 1024u;
+		return v != nullptr ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 8192u;
 	}();
 	const uint32_t cap = LoopCapValue();
 	if (shader_hash == 0xea94f09b2981eb43ULL && hair != 0 && (cap == 0 || hair < cap)) {

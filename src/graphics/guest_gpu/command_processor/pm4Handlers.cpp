@@ -1154,6 +1154,31 @@ static void HwShIgnoreUserAccumulatorRegister([[maybe_unused]] uint32_t cmd_offs
 	EXIT_NOT_IMPLEMENTED((value & ~0x7fu) != 0);
 }
 
+// A command that lost its register number, like the entries of a damaged table (NHL27SHDAMAGE). Its length is good, so
+// the next command is known. No command the game really sends starts at register 0 (Faceoff report 420). It has its own
+// table entry (g_hw_sh_func[0]), and not a test in CpOpSetShaderReg: that function is the busiest one, and a new branch
+// there drops its profile. KYTY_SH_SKIP_MISSING_REG=0 restores the legacy fatal path; the check lives here, so normal
+// commands pay nothing for it. Direct IT_SET_SH_REG only: an indirect table entry at offset 0 still exits as before.
+KYTY_HW_SH_PARSER(HwShSkipMissingRegister) {
+	if (!ShSkipMissingRegisterEnabled()) {
+		EXIT("unknown shader register\n\tcmd_id = %08" PRIx32 "\n\tcmd_offset = %08" PRIx32 "\n", cmd_id,
+		     cmd_offset);
+	}
+	const auto num_values = KYTY_PM4_LEN(cmd_id) - 2u;
+	if (num_values == 0 || num_values + 1u > dw) {
+		EXIT("shader register command without a register number\n\tcmd_id = %08" PRIx32 "\n\tcmd_offset = %08" PRIx32
+		     "\n\tleft = %u\n",
+		     cmd_id, cmd_offset, dw);
+	}
+	static std::atomic<uint32_t> count {0};
+	if (const auto n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || (n & (n - 1)) == 0) {
+		std::printf("NHL27SHDAMAGE: command %08x without a register number skipped (count %u) value=%08x left=%u\n",
+		            cmd_id, n, buffer[0], dw);
+		std::fflush(stdout);
+	}
+	return num_values;
+}
+
 KYTY_HW_SH_PARSER(HwShIgnoreUserAccumulator) {
 	const auto reg_num = (cmd_id >> 16u) & 0x3fffu;
 	const bool valid_range =

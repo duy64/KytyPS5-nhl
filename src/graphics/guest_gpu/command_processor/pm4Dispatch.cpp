@@ -1,5 +1,8 @@
 #include "graphics/guest_gpu/command_processor/pm4Dispatch.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace Libs::Graphics {
 
 hw_ctx_indirect_func_t g_hw_ctx_indirect_func[Pm4::CX_NUM] = {};
@@ -148,6 +151,11 @@ constexpr auto MakeShaderDispatchTable() {
 	g_hw_sh_func[Pm4::SPI_SHADER_USER_DATA_ADDR_LO_HS] = HwShSetRegisters;
 	g_hw_sh_func[Pm4::SPI_SHADER_USER_DATA_ADDR_HI_HS] = HwShSetRegisters;
 
+	// A shader register command that lost its register number (offset 0) is skipped by its own
+	// table entry, not by a test in CpOpSetShaderReg: that is the busiest command function and a
+	// new branch there drops its profile (Faceoff 418d48b). No real command starts at register 0.
+	g_hw_sh_func[0] = HwShSkipMissingRegister;
+
 	return g_hw_sh_func;
 }
 
@@ -249,10 +257,25 @@ constinit const std::array<cp_op_parser_func_t, 256> g_cp_op_func = MakeOpcodeDi
 constinit const std::array<cp_op_parser_func_t, Pm4::R_NUM> g_cp_op_custom_func =
     MakeCustomOpcodeDispatchTable();
 
+bool ShSkipMissingRegisterEnabled() {
+	static const bool enabled = [] {
+		const char* setting = std::getenv("KYTY_SH_SKIP_MISSING_REG");
+		return setting == nullptr || setting[0] != '0';
+	}();
+	return enabled;
+}
+
 void GraphicsInitJmpTables() {
 	GraphicsInitJmpTablesCxIndirect();
 	GraphicsInitJmpTablesShIndirect();
 	GraphicsInitJmpTablesUcIndirect();
+	// Armed marker, printed once at command-processor init whether or not a damaged command ever
+	// arrives, so a clean session still proves the guard is live (the skip itself logs
+	// NHL27SHDAMAGE only when it fires). slot0 proves the table entry, enabled the kill switch.
+	std::printf("NHL27SHSKIP slot0=%d enabled=%d\n",
+	            g_hw_sh_func[0] == &HwShSkipMissingRegister ? 1 : 0,
+	            ShSkipMissingRegisterEnabled() ? 1 : 0);
+	std::fflush(stdout);
 }
 
 } // namespace Libs::Graphics

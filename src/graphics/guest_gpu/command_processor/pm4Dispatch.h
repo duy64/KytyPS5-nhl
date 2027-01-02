@@ -32,6 +32,9 @@ extern const std::array<cp_op_parser_func_t, 256>          g_cp_op_func;
 extern const std::array<cp_op_parser_func_t, Pm4::R_NUM>   g_cp_op_custom_func;
 
 void GraphicsInitJmpTables();
+// KYTY_SH_SKIP_MISSING_REG=0 restores the legacy fatal unknown-register path for a shader
+// register command whose register number is 0; unset (or any other value) skips it.
+bool ShSkipMissingRegisterEnabled();
 void GraphicsInitJmpTablesCxIndirect();
 void GraphicsInitJmpTablesShIndirect();
 void GraphicsInitJmpTablesUcIndirect();
@@ -94,6 +97,7 @@ uint32_t HwShSetPsUserSgpr(CommandProcessor&, uint32_t, uint32_t, const uint32_t
 uint32_t HwShSetGsUserSgpr(CommandProcessor&, uint32_t, uint32_t, const uint32_t*, uint32_t);
 uint32_t HwShSetHsUserSgpr(CommandProcessor&, uint32_t, uint32_t, const uint32_t*, uint32_t);
 uint32_t HwShSetCsUserSgpr(CommandProcessor&, uint32_t, uint32_t, const uint32_t*, uint32_t);
+uint32_t HwShSkipMissingRegister(CommandProcessor&, uint32_t, uint32_t, const uint32_t*, uint32_t);
 uint32_t HwShIgnoreUserAccumulator(CommandProcessor&, uint32_t, uint32_t, const uint32_t*,
                                    uint32_t);
 uint32_t HwShSetCsRegisters(CommandProcessor&, uint32_t, uint32_t, const uint32_t*, uint32_t);
